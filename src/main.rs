@@ -1,5 +1,5 @@
-//! corrodex: a small file manager. Opens the current folder (or the first argument), lists it, and
-//! walks around with the pointer or the keyboard. Folder reads run off the UI thread.
+//! corrodex: a small file manager. Opens the current folder (or the first argument), lists it,
+//! and walks around with the pointer or the keyboard.
 //!
 //! ```sh
 //! cargo run
@@ -10,37 +10,53 @@
 #![forbid(unsafe_code)]
 
 use std::borrow::Cow;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use rune::tok::{self, type_};
 use rune::{
-    AppSpec, Color, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, Tx, Waker, col, el, row,
-    text,
+    Align, AppSpec, Color, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, Side, TextEdit,
+    Tx, Waker, col, el, row, text, text_input,
 };
 
-/// One folder item, as the scanner found it.
-struct Entry {
-    name: String,
+mod files;
+
+use files::{Entry, Listing, Op};
+
+/// The app's own copy/cut clipboard; the OS clipboard holds text, not files.
+#[derive(Clone)]
+struct Clip {
     path: PathBuf,
-    dir: bool,
-    size: u64,
+    cut: bool,
 }
 
-/// What a scan of one folder answers.
-struct Listing {
-    dir: PathBuf,
-    entries: Vec<Entry>,
-    error: Option<String>,
+#[derive(Clone, Copy, PartialEq)]
+enum PromptKind {
+    NewFolder,
+    Rename,
+    Delete,
+}
+
+/// One modal: a name to type, or a permanent delete to confirm.
+struct Prompt {
+    kind: PromptKind,
+    edit: TextEdit,
+    target: Option<PathBuf>,
+    name: String,
 }
 
 struct Fnav {
     dir: PathBuf,
     entries: Vec<Entry>,
-    selected: usize,
+    selected: Option<PathBuf>,
     error: Option<String>,
     loading: bool,
     show_hidden: bool,
+    clip: Option<Clip>,
+    menu: Option<PathBuf>,
+    prompt: Option<Prompt>,
+    op: Latest<files::OpDone>,
+    op_pending: bool,
+    select_after: Option<PathBuf>,
     scan: Latest<Listing>,
 }
 
@@ -65,46 +81,17 @@ fn init() -> Fnav {
     Fnav {
         dir: start_dir(),
         entries: Vec::new(),
-        selected: 0,
+        selected: None,
         error: None,
         loading: true,
         show_hidden: false,
+        clip: None,
+        menu: None,
+        prompt: None,
+        op: Latest::default(),
+        op_pending: false,
+        select_after: None,
         scan: Latest::default(),
-    }
-}
-
-/// Reads a folder on a worker thread: folders first, then names, case-insensitively.
-fn scan(dir: PathBuf, show_hidden: bool) -> Listing {
-    let mut entries = Vec::new();
-    let mut error = None;
-    match fs::read_dir(&dir) {
-        Ok(items) => {
-            for item in items.flatten() {
-                let name = item.file_name().to_string_lossy().into_owned();
-                if !show_hidden && name.starts_with('.') {
-                    continue;
-                }
-                let path = item.path();
-                let meta = fs::metadata(&path).ok();
-                entries.push(Entry {
-                    name,
-                    path,
-                    dir: meta.as_ref().is_some_and(|m| m.is_dir()),
-                    size: meta.as_ref().map_or(0, |m| m.len()),
-                });
-            }
-        }
-        Err(e) => error = Some(format!("Can't read {}: {e}", dir.display())),
-    }
-    entries.sort_by(|a, b| {
-        b.dir
-            .cmp(&a.dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-    Listing {
-        dir,
-        entries,
-        error,
     }
 }
 
@@ -112,13 +99,15 @@ fn refresh(s: &mut Fnav) {
     s.loading = true;
     s.error = None;
     let request = (s.dir.clone(), s.show_hidden);
-    s.scan.request(request, |(dir, hidden)| scan(dir, hidden));
+    s.scan
+        .request(request, |(dir, hidden)| files::scan(dir, hidden));
 }
 
 fn navigate(s: &mut Fnav, dir: PathBuf) {
     s.dir = dir;
     s.entries.clear();
-    s.selected = 0;
+    s.selected = None;
+    s.menu = None;
     refresh(s);
 }
 
@@ -128,12 +117,35 @@ fn up(s: &mut Fnav) {
     }
 }
 
+fn selected_entry(s: &Fnav) -> Option<&Entry> {
+    let path = s.selected.as_deref()?;
+    s.entries.iter().find(|e| e.path.as_path() == path)
+}
+
 fn move_selection(s: &mut Fnav, delta: isize) {
     let len = s.entries.len() as isize;
     if len == 0 {
+        s.selected = None;
         return;
     }
-    s.selected = (s.selected as isize + delta).rem_euclid(len) as usize;
+    let current = s
+        .selected
+        .as_ref()
+        .and_then(|path| s.entries.iter().position(|e| &e.path == path));
+    let next = match (current, delta) {
+        (Some(i), _) => (i as isize + delta).rem_euclid(len) as usize,
+        (None, d) if d > 0 => 0,
+        (None, _) => (len - 1) as usize,
+    };
+    s.selected = Some(s.entries[next].path.clone());
+}
+
+fn select_first(s: &mut Fnav) {
+    s.selected = s.entries.first().map(|e| e.path.clone());
+}
+
+fn select_last(s: &mut Fnav) {
+    s.selected = s.entries.last().map(|e| e.path.clone());
 }
 
 /// The element key of a row: the name, prefixed so it can't collide with the list's own keys.
@@ -142,14 +154,14 @@ fn row_key(name: &str) -> String {
 }
 
 fn reveal_selected(s: &Fnav, tx: &mut Tx) {
-    if let Some(entry) = s.entries.get(s.selected) {
+    if let Some(entry) = selected_entry(s) {
         tx.scroll_into_view(row_key(&entry.name));
     }
 }
 
 fn select_path(s: &mut Fnav, path: &Path) {
-    if let Some(i) = s.entries.iter().position(|e| e.path == path) {
-        s.selected = i;
+    if s.entries.iter().any(|e| e.path == path) {
+        s.selected = Some(path.to_path_buf());
     }
 }
 
@@ -166,7 +178,7 @@ fn open_path(s: &mut Fnav, path: &Path) {
 }
 
 fn open_selected(s: &mut Fnav) {
-    if let Some(entry) = s.entries.get(s.selected) {
+    if let Some(entry) = selected_entry(s) {
         let path = entry.path.clone();
         open_path(s, &path);
     }
@@ -205,22 +217,253 @@ fn human_size(bytes: u64) -> String {
     format!("{size:.1} {}", UNITS[unit])
 }
 
-fn tool_button(label: &'static str, f: impl Fn(&mut Fnav) + 'static) -> El {
+// ── Operations ────────────────────────────────────────────────────────────────────────────────
+
+fn start_op(s: &mut Fnav, op: Op) {
+    if s.op_pending {
+        return;
+    }
+    s.op_pending = true;
+    s.error = None;
+    s.op.request(op, files::run_op);
+}
+
+fn copy_selected(s: &mut Fnav, cut: bool) {
+    if let Some(entry) = selected_entry(s) {
+        s.clip = Some(Clip {
+            path: entry.path.clone(),
+            cut,
+        });
+    }
+}
+
+fn paste(s: &mut Fnav) {
+    let Some(clip) = s.clip.clone() else { return };
+    let Some(name) = clip.path.file_name().map(ToOwned::to_owned) else {
+        s.error = Some("This item can't be pasted here".into());
+        return;
+    };
+    let target = s.dir.join(&name);
+    if target == clip.path {
+        s.error = Some("Already in this folder".into());
+        return;
+    }
+    if target.starts_with(&clip.path) {
+        s.error = Some("Can't paste a folder into itself".into());
+        return;
+    }
+    start_op(
+        s,
+        Op::Paste {
+            from: clip.path,
+            dir: s.dir.clone(),
+            cut: clip.cut,
+        },
+    );
+}
+
+fn copy_selected_path(s: &Fnav, tx: &mut Tx) {
+    if let Some(entry) = selected_entry(s) {
+        tx.copy(entry.path.display().to_string());
+    }
+}
+
+fn toggle_hidden(s: &mut Fnav) {
+    s.show_hidden = !s.show_hidden;
+    refresh(s);
+}
+
+// ── Prompts ───────────────────────────────────────────────────────────────────────────────────
+
+fn open_name_prompt(s: &mut Fnav, kind: PromptKind, initial: String) {
+    let mut edit = TextEdit::new(initial);
+    edit.anchor = 0;
+    edit.focus = edit.text.len();
+    edit.focused = true;
+    s.prompt = Some(Prompt {
+        kind,
+        edit,
+        target: None,
+        name: String::new(),
+    });
+}
+
+fn new_folder(s: &mut Fnav) {
+    open_name_prompt(s, PromptKind::NewFolder, String::new());
+}
+
+fn rename_selected(s: &mut Fnav) {
+    let Some(entry) = selected_entry(s) else {
+        return;
+    };
+    let name = entry.name.clone();
+    open_name_prompt(s, PromptKind::Rename, name);
+}
+
+fn delete_selected(s: &mut Fnav) {
+    let Some(entry) = selected_entry(s) else {
+        return;
+    };
+    let mut edit = TextEdit::new("");
+    edit.focused = false;
+    s.prompt = Some(Prompt {
+        kind: PromptKind::Delete,
+        edit,
+        target: Some(entry.path.clone()),
+        name: entry.name.clone(),
+    });
+}
+
+fn submit_prompt(s: &mut Fnav) {
+    let Some(prompt) = s.prompt.take() else {
+        return;
+    };
+    match prompt.kind {
+        PromptKind::Delete => {
+            let Some(path) = prompt.target else { return };
+            if s.clip.as_ref().is_some_and(|clip| clip.path == path) {
+                s.clip = None;
+            }
+            start_op(s, Op::Delete { path });
+        }
+        PromptKind::NewFolder | PromptKind::Rename => {
+            let Some(name) = files::clean_name(&prompt.edit.text) else {
+                s.error = Some("Names can't be empty or contain / or \\".into());
+                s.prompt = Some(prompt);
+                return;
+            };
+            match prompt.kind {
+                PromptKind::NewFolder => {
+                    start_op(
+                        s,
+                        Op::NewFolder {
+                            dir: s.dir.clone(),
+                            name,
+                        },
+                    );
+                }
+                PromptKind::Rename => {
+                    let Some(entry) = selected_entry(s) else {
+                        return;
+                    };
+                    if entry.name == name {
+                        return;
+                    }
+                    let from = entry.path.clone();
+                    if s.clip.as_ref().is_some_and(|clip| clip.path == from) {
+                        s.clip = None;
+                    }
+                    let to = s.dir.join(&name);
+                    start_op(s, Op::Rename { from, to });
+                }
+                PromptKind::Delete => unreachable!(),
+            }
+        }
+    }
+}
+
+// ── Views ─────────────────────────────────────────────────────────────────────────────────────
+
+fn tool_button(label: impl Into<String>, f: impl Fn(&mut Fnav) + 'static) -> El {
+    tool_button_ink(label, tok::theme(true).text, f)
+}
+
+fn tool_button_ink(label: impl Into<String>, color: Color, f: impl Fn(&mut Fnav) + 'static) -> El {
     let t = tok::theme(true);
+    let label = label.into();
     el().h(26.0)
         .px(10.0)
         .radius(6.0)
         .center()
         .hover(t.hover)
         .role("button")
-        .label(label)
-        .child(text(label).font(type_::LABEL).color(t.text))
+        .label(label.clone())
+        .child(text(label).font(type_::LABEL).color(color))
         .on_press(f)
+}
+
+fn action_button(label: &'static str, f: impl Fn(&mut Fnav, &mut Tx) + 'static) -> El {
+    let t = tok::theme(true);
+    el().h(20.0)
+        .px(6.0)
+        .radius(4.0)
+        .center()
+        .hover(t.hover)
+        .role("button")
+        .label(label)
+        .child(text(label).font(type_::LABEL).color(t.text_secondary))
+        .on_press_tx(f)
+}
+
+fn menu_item(
+    key: &'static str,
+    label: &'static str,
+    f: impl Fn(&mut Fnav, &mut Tx) + 'static,
+) -> El {
+    let t = tok::theme(true);
+    row()
+        .key(key)
+        .w_full()
+        .h(26.0)
+        .px(10.0)
+        .radius(4.0)
+        .center_y()
+        .hover(t.hover)
+        .role("menuitem")
+        .label(label)
+        .child(text(label).font(type_::BODY).color(t.text))
+        .on_press_tx(move |s: &mut Fnav, tx: &mut Tx| {
+            s.menu = None;
+            f(s, tx);
+            tx.instant();
+        })
+}
+
+fn context_menu(s: &Fnav, t: tok::Theme) -> Option<El> {
+    let path = s.menu.as_ref()?;
+    let entry = s.entries.iter().find(|e| &e.path == path)?;
+    let anchor = row_key(&entry.name);
+    let target = entry.path.clone();
+
+    let mut panel = col()
+        .key("context")
+        .w(190.0)
+        .padding(4.0)
+        .gap(1.0)
+        .radius(8.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .role("menu")
+        .label("Actions")
+        .anchored(anchor, Side::Bottom, Align::End, 4.0)
+        .child(menu_item("menu-open", "Open", move |s, _| {
+            open_path(s, &target)
+        }))
+        .child(menu_item("menu-rename", "Rename", |s, _| {
+            rename_selected(s)
+        }))
+        .child(el().h(1.0).w_full().my(4.0).fill(t.separator))
+        .child(menu_item("menu-copy", "Copy", |s, _| {
+            copy_selected(s, false)
+        }))
+        .child(menu_item("menu-cut", "Cut", |s, _| copy_selected(s, true)));
+    if s.clip.is_some() {
+        panel = panel.child(menu_item("menu-paste", "Paste", |s, _| paste(s)));
+    }
+    panel = panel
+        .child(menu_item("menu-copy-path", "Copy path", |s, tx| {
+            copy_selected_path(s, tx)
+        }))
+        .child(el().h(1.0).w_full().my(4.0).fill(t.separator))
+        .child(menu_item("menu-delete", "Delete", |s, _| {
+            delete_selected(s)
+        }));
+    Some(panel)
 }
 
 fn entry_row(s: &Fnav, i: usize, t: tok::Theme, accent: Color) -> El {
     let entry = &s.entries[i];
-    let selected = i == s.selected;
+    let selected = s.selected.as_deref() == Some(entry.path.as_path());
     let name = if entry.dir {
         format!("{}/", entry.name)
     } else {
@@ -233,6 +476,7 @@ fn entry_row(s: &Fnav, i: usize, t: tok::Theme, accent: Color) -> El {
     };
     let press_path = entry.path.clone();
     let open = entry.path.clone();
+    let menu_path = entry.path.clone();
     row()
         .w_full()
         .h(28.0)
@@ -262,23 +506,26 @@ fn entry_row(s: &Fnav, i: usize, t: tok::Theme, accent: Color) -> El {
         )
         .on_press(move |s: &mut Fnav| select_path(s, &press_path))
         .on_double_press(move |s: &mut Fnav| open_path(s, &open))
+        .on_secondary_press(move |s: &mut Fnav, _, tx: &mut Tx| {
+            select_path(s, &menu_path);
+            s.menu = Some(menu_path.clone());
+            tx.instant();
+        })
 }
 
-fn view(s: &Fnav, _: &mut Cx<Fnav>) -> El {
-    let t = tok::theme(true);
-    let accent = tok::accent(0, true);
-
-    let hidden_label = if s.show_hidden {
-        "Hide hidden"
+fn toolbar(s: &Fnav, t: tok::Theme) -> El {
+    let hidden = if s.show_hidden {
+        tool_button("Hide hidden", |s| {
+            s.show_hidden = false;
+            refresh(s);
+        })
     } else {
-        "Show hidden"
+        tool_button("Show hidden", |s| {
+            s.show_hidden = true;
+            refresh(s);
+        })
     };
-    let hidden = tool_button(hidden_label, |s| {
-        s.show_hidden = !s.show_hidden;
-        refresh(s);
-    });
-
-    let toolbar = row()
+    row()
         .w_full()
         .h(44.0)
         .px(12.0)
@@ -295,24 +542,150 @@ fn view(s: &Fnav, _: &mut Cx<Fnav>) -> El {
                 .font(type_::MONO_CAPTION)
                 .color(t.text_secondary),
         )
+        .child(tool_button("New folder", |s| new_folder(s)))
         .child(hidden)
-        .child(tool_button("Refresh", |s| refresh(s)));
+        .child(tool_button("Refresh", |s| refresh(s)))
+}
 
-    let status = row()
+fn status_bar(s: &Fnav, t: tok::Theme) -> El {
+    let left = if let Some(error) = &s.error {
+        error.clone()
+    } else if s.op_pending {
+        "Working…".into()
+    } else if s.loading {
+        "Loading…".into()
+    } else {
+        let count = s.entries.len();
+        let mut text = if count == 1 {
+            "1 item".to_owned()
+        } else {
+            format!("{count} items")
+        };
+        if let Some(clip) = &s.clip {
+            text.push_str(if clip.cut {
+                " · 1 cut"
+            } else {
+                " · 1 copied"
+            });
+        }
+        text
+    };
+
+    let mut actions = row().gap(4.0).center_y();
+    if !s.op_pending {
+        if selected_entry(s).is_some() {
+            actions = actions
+                .child(action_button("Rename", |s, _| rename_selected(s)))
+                .child(action_button("Copy", |s, _| copy_selected(s, false)))
+                .child(action_button("Cut", |s, _| copy_selected(s, true)))
+                .child(action_button("Delete", |s, _| delete_selected(s)))
+                .child(action_button("Copy path", |s, tx| {
+                    copy_selected_path(s, tx)
+                }));
+        }
+        if s.clip.is_some() {
+            actions = actions.child(action_button("Paste", |s, _| paste(s)));
+        }
+    }
+
+    row()
         .w_full()
         .h(24.0)
         .px(12.0)
+        .gap(8.0)
         .center_y()
         .fill(t.card)
         .child(
-            text(match (&s.error, s.loading) {
-                (Some(error), _) => error.clone(),
-                (None, true) => "Loading…".into(),
-                (None, false) => format!("{} items", s.entries.len()),
-            })
-            .font(type_::LABEL)
-            .color(t.text_secondary),
-        );
+            text(left)
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(actions)
+}
+
+fn prompt_overlay(s: &Fnav, t: tok::Theme) -> Option<El> {
+    let prompt = s.prompt.as_ref()?;
+    let (title, confirm) = match prompt.kind {
+        PromptKind::NewFolder => ("New folder", "Create"),
+        PromptKind::Rename => ("Rename", "Rename"),
+        PromptKind::Delete => ("Delete permanently?", "Delete"),
+    };
+    let mut sheet = col()
+        .key("prompt")
+        .w(380.0)
+        .padding(20.0)
+        .gap(12.0)
+        .radius(12.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .role("dialog")
+        .label(title)
+        .modal(true, |s: &mut Fnav| s.prompt = None)
+        .child(text(title).font(type_::TITLE).color(t.text));
+
+    match prompt.kind {
+        PromptKind::Delete => {
+            sheet = sheet.child(
+                text(format!(
+                    "“{}” will be deleted permanently. This can't be undone.",
+                    prompt.name
+                ))
+                .font(type_::BODY)
+                .color(t.text_secondary),
+            );
+        }
+        PromptKind::NewFolder | PromptKind::Rename => {
+            sheet = sheet.child(
+                text_input(&prompt.edit, type_::BODY)
+                    .key("prompt-input")
+                    .single_line()
+                    .w_full()
+                    .h(28.0)
+                    .padding(8.0)
+                    .radius(6.0)
+                    .fill(t.bg)
+                    .color(t.text)
+                    .label("Name")
+                    .placeholder("Name", t.text_secondary)
+                    .on_edit(|s: &mut Fnav| &mut s.prompt.as_mut().unwrap().edit)
+                    .on_submit(|s: &mut Fnav, _| submit_prompt(s)),
+            );
+        }
+    }
+
+    let confirm_color = if prompt.kind == PromptKind::Delete {
+        tok::accent(2, true)
+    } else {
+        t.text
+    };
+    let mut confirm_button = tool_button_ink(confirm, confirm_color, |s| submit_prompt(s));
+    if prompt.kind == PromptKind::Delete {
+        confirm_button = confirm_button.default_button();
+    }
+    sheet = sheet.child(
+        row()
+            .w_full()
+            .justify_end()
+            .gap(8.0)
+            .child(tool_button("Cancel", |s| s.prompt = None))
+            .child(confirm_button),
+    );
+
+    Some(
+        el().key("scrim")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(Color::BLACK.alpha(0.4))
+            .center()
+            .child(sheet),
+    )
+}
+
+fn view(s: &Fnav, _: &mut Cx<Fnav>) -> El {
+    let t = tok::theme(true);
+    let accent = tok::accent(0, true);
 
     let body = if s.entries.is_empty() {
         let message = match (&s.error, s.loading) {
@@ -354,12 +727,35 @@ fn view(s: &Fnav, _: &mut Cx<Fnav>) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
-        .child(toolbar)
+        .child(toolbar(s, t))
         .child(el().h(1.0).w_full().fill(t.separator))
         .child(body)
         .child(el().h(1.0).w_full().fill(t.separator))
-        .child(status)
+        .child(status_bar(s, t))
+        .children(menu_scrim(s))
+        .children(context_menu(s, t))
+        .children(prompt_overlay(s, t))
 }
+
+fn menu_scrim(s: &Fnav) -> Option<El> {
+    s.menu.as_ref()?;
+    Some(
+        el().key("menu-scrim")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(Color::TRANSPARENT)
+            .a11y_hidden()
+            .on_press_tx(|s: &mut Fnav, tx: &mut Tx| {
+                s.menu = None;
+                tx.instant();
+            })
+            .on_secondary_press(|s: &mut Fnav, _, tx: &mut Tx| {
+                s.menu = None;
+                tx.instant();
+            }),
+    )
+}
+
+// ── Lifecycle ────────────────────────────────────────────────────────────────────────────────
 
 fn setup(s: &mut Fnav, waker: Waker) {
     s.scan.set_waker(waker);
@@ -367,46 +763,96 @@ fn setup(s: &mut Fnav, waker: Waker) {
 }
 
 fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
-    let Some(listing) = s.scan.take() else {
-        return false;
-    };
-    if listing.dir != s.dir {
-        return false;
+    let mut changed = false;
+
+    if let Some(listing) = s.scan.take() {
+        if listing.dir == s.dir {
+            s.entries = listing.entries;
+            s.error = listing.error;
+            s.loading = false;
+            if let Some(path) = s.select_after.take() {
+                s.selected = s.entries.iter().any(|e| e.path == path).then_some(path);
+            } else if let Some(selected) = &s.selected {
+                if !s.entries.iter().any(|e| &e.path == selected) {
+                    s.selected = None;
+                }
+            }
+            tx.set_title(format!("corrodex — {}", s.dir.display()));
+            changed = true;
+        }
     }
-    s.entries = listing.entries;
-    s.error = listing.error;
-    s.loading = false;
-    s.selected = s.selected.min(s.entries.len().saturating_sub(1));
-    tx.set_title(format!("corrodex — {}", s.dir.display()));
-    tx.instant();
-    true
+
+    if let Some(done) = s.op.take() {
+        s.op_pending = false;
+        if let Some(error) = done.error {
+            s.error = Some(error);
+        } else {
+            if done.cut {
+                s.clip = None;
+            }
+            s.select_after = done.select;
+            refresh(s);
+        }
+        changed = true;
+    }
+
+    if changed {
+        tx.instant();
+    }
+    changed
 }
 
 fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.menu.is_some() {
+        if ev.key == Key::Escape {
+            s.menu = None;
+            tx.instant();
+        }
+        return true;
+    }
+    if s.prompt.is_some() || s.op_pending {
+        return false;
+    }
     match ev.key {
-        Key::Down => move_selection(s, 1),
-        Key::Up => move_selection(s, -1),
-        Key::Home => s.selected = 0,
-        Key::End => s.selected = s.entries.len().saturating_sub(1),
+        Key::Down => {
+            move_selection(s, 1);
+            reveal_selected(s, tx);
+        }
+        Key::Up => {
+            move_selection(s, -1);
+            reveal_selected(s, tx);
+        }
+        Key::Home => {
+            select_first(s);
+            reveal_selected(s, tx);
+        }
+        Key::End => {
+            select_last(s);
+            reveal_selected(s, tx);
+        }
         Key::Enter => open_selected(s),
         Key::Backspace => up(s),
-        Key::Command('h') => {
-            s.show_hidden = !s.show_hidden;
-            refresh(s);
-        }
+        Key::Delete => delete_selected(s),
+        Key::Function(2) => rename_selected(s),
+        Key::Command('n') if ev.mods.shift => new_folder(s),
+        Key::Command('c') if ev.mods.shift => copy_selected_path(s, tx),
+        Key::Command('c') => copy_selected(s, false),
+        Key::Command('x') => copy_selected(s, true),
+        Key::Command('v') => paste(s),
+        Key::Command('h') => toggle_hidden(s),
         Key::Command('r') => refresh(s),
         _ => return false,
     }
-    reveal_selected(s, tx);
     true
 }
 
 fn scene_files(s: &mut Fnav) {
     s.dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let listing = scan(s.dir.clone(), s.show_hidden);
+    let listing = files::scan(s.dir.clone(), s.show_hidden);
     s.entries = listing.entries;
     s.error = listing.error;
     s.loading = false;
+    s.selected = s.entries.first().map(|e| e.path.clone());
 }
 
 fn main() {
@@ -416,6 +862,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
+        min_size: Some((520.0, 400.0)),
         ..AppSpec::new("corrodex", (760.0, 520.0), init, view)
     });
 }
@@ -425,46 +872,32 @@ mod tests {
     use super::*;
     use rune::{Env, Mods, Runtime};
 
-    /// alpha/ (folder), Beta/ (folder), b.txt (5 bytes), .hidden.
     fn temp_tree(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("corrodex-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("alpha")).unwrap();
-        fs::create_dir_all(dir.join("Beta")).unwrap();
-        fs::write(dir.join("b.txt"), b"hello").unwrap();
-        fs::write(dir.join(".hidden"), b"x").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("alpha")).unwrap();
+        std::fs::create_dir_all(dir.join("Beta")).unwrap();
+        std::fs::write(dir.join("b.txt"), b"hello").unwrap();
         dir
     }
 
     #[test]
-    fn scan_puts_folders_first_and_hides_dotfiles() {
-        let dir = temp_tree("scan");
-        let listing = scan(dir.clone(), false);
-        let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, ["alpha", "Beta", "b.txt"]);
-        assert!(listing.entries[0].dir && listing.entries[1].dir && !listing.entries[2].dir);
-        assert_eq!(listing.entries[2].size, 5);
-        assert!(listing.error.is_none());
-        assert!(
-            scan(dir.clone(), true)
-                .entries
-                .iter()
-                .any(|e| e.name == ".hidden")
-        );
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn keys_move_and_open_folders() {
+    fn keys_select_prompt_copy_and_open_folders() {
         let dir = temp_tree("keys");
-        let listing = scan(dir.clone(), false);
+        let listing = files::scan(dir.clone(), false);
         let state = Fnav {
             dir: dir.clone(),
             entries: listing.entries,
-            selected: 0,
+            selected: None,
             error: None,
             loading: false,
             show_hidden: false,
+            clip: None,
+            menu: None,
+            prompt: None,
+            op: Latest::default(),
+            op_pending: false,
+            select_after: None,
             scan: Latest::default(),
         };
         let mut rt = Runtime::new(state, view, (760.0, 520.0), Env::new(true, 1.0));
@@ -479,9 +912,35 @@ mod tests {
         }
 
         press(&mut rt, Key::Down);
-        assert_eq!(rt.state.selected, 1);
-        press(&mut rt, Key::Home);
-        assert_eq!(rt.state.selected, 0);
+        assert_eq!(
+            rt.state.selected.as_deref(),
+            Some(dir.join("alpha").as_path())
+        );
+
+        // F2 opens a rename prompt prefilled with the selection; Escape dismisses it.
+        press(&mut rt, Key::Function(2));
+        let prompt = rt.state.prompt.as_ref().expect("a rename prompt");
+        assert!(matches!(prompt.kind, PromptKind::Rename));
+        assert_eq!(prompt.edit.text, "alpha");
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.prompt.is_none());
+
+        // A right-click selects the row and opens the actions menu; its Copy item copies.
+        let (row_x, row_y) = rt.find("entry-alpha").expect("the alpha row");
+        rt.secondary_down(row_x, row_y);
+        rt.secondary_up(row_x, row_y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.menu.as_deref(), Some(dir.join("alpha").as_path()));
+        let (menu_x, menu_y) = rt.find("menu-copy").expect("the Copy menu item");
+        rt.pointer_down(menu_x, menu_y);
+        rt.pointer_up(menu_x, menu_y);
+        rt.frame(0.0);
+        assert!(rt.state.menu.is_none());
+        assert!(rt.state.clip.as_ref().is_some_and(|clip| !clip.cut));
+
+        // Cmd/Ctrl+X cuts.
+        press(&mut rt, Key::Command('x'));
+        assert!(rt.state.clip.as_ref().is_some_and(|clip| clip.cut));
 
         // Enter on "alpha" walks into it; Backspace walks back out.
         press(&mut rt, Key::Enter);
@@ -490,6 +949,6 @@ mod tests {
         press(&mut rt, Key::Backspace);
         assert_eq!(rt.state.dir, dir);
 
-        fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -1,0 +1,307 @@
+//! The filesystem side: scanning a folder, validating names, and the file operations.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// One folder item, as the scanner found it.
+pub struct Entry {
+    pub name: String,
+    pub path: PathBuf,
+    pub dir: bool,
+    pub size: u64,
+}
+
+/// What a scan of one folder answers.
+pub struct Listing {
+    pub dir: PathBuf,
+    pub entries: Vec<Entry>,
+    pub error: Option<String>,
+}
+
+/// Reads a folder on a worker thread: folders first, then names, case-insensitively.
+pub fn scan(dir: PathBuf, show_hidden: bool) -> Listing {
+    let mut entries = Vec::new();
+    let mut error = None;
+    match fs::read_dir(&dir) {
+        Ok(items) => {
+            for item in items.flatten() {
+                let name = item.file_name().to_string_lossy().into_owned();
+                if !show_hidden && name.starts_with('.') {
+                    continue;
+                }
+                let path = item.path();
+                let meta = fs::metadata(&path).ok();
+                entries.push(Entry {
+                    name,
+                    path,
+                    dir: meta.as_ref().is_some_and(|m| m.is_dir()),
+                    size: meta.as_ref().map_or(0, |m| m.len()),
+                });
+            }
+        }
+        Err(e) => error = Some(format!("Can't read {}: {e}", dir.display())),
+    }
+    entries.sort_by(|a, b| {
+        b.dir
+            .cmp(&a.dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Listing {
+        dir,
+        entries,
+        error,
+    }
+}
+
+/// A name typed for a new or renamed item, or `None` when it can't be a file name.
+pub fn clean_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    let bad =
+        name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\');
+    (!bad).then(|| name.to_owned())
+}
+
+/// One file operation, run off the UI thread.
+pub enum Op {
+    NewFolder {
+        dir: PathBuf,
+        name: String,
+    },
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    Delete {
+        path: PathBuf,
+    },
+    Paste {
+        from: PathBuf,
+        dir: PathBuf,
+        cut: bool,
+    },
+}
+
+/// What an operation left behind: what to select, or why it failed.
+pub struct OpDone {
+    pub select: Option<PathBuf>,
+    pub error: Option<String>,
+    /// A cut's move succeeded, so the app's clipboard should be cleared.
+    pub cut: bool,
+}
+
+pub fn run_op(op: Op) -> OpDone {
+    let cut = matches!(&op, Op::Paste { cut: true, .. });
+    let result = match op {
+        Op::NewFolder { dir, name } => {
+            let path = dir.join(&name);
+            fs::create_dir(&path)
+                .map(|_| Some(path.clone()))
+                .map_err(|e| format!("Can't create {}: {e}", path.display()))
+        }
+        Op::Rename { from, to } => {
+            if exists(&to) {
+                Err(format!("{} already exists", to.display()))
+            } else {
+                fs::rename(&from, &to)
+                    .map(|_| Some(to.clone()))
+                    .map_err(|e| format!("Can't rename {}: {e}", from.display()))
+            }
+        }
+        Op::Delete { path } => remove(&path)
+            .map(|_| None)
+            .map_err(|e| format!("Can't delete {}: {e}", path.display())),
+        Op::Paste { from, dir, cut } => {
+            let Some(name) = from.file_name().map(ToOwned::to_owned) else {
+                return failed("This item can't be pasted here");
+            };
+            let to = dir.join(name);
+            if to == from {
+                Err("Already in this folder".into())
+            } else if to.starts_with(&from) {
+                Err("Can't paste a folder into itself".into())
+            } else if exists(&to) {
+                Err(format!("{} already exists", to.display()))
+            } else if cut {
+                move_path(&from, &to)
+                    .map(|_| Some(to.clone()))
+                    .map_err(|e| format!("Can't move {}: {e}", from.display()))
+            } else {
+                copy_path(&from, &to)
+                    .map(|_| Some(to.clone()))
+                    .map_err(|e| format!("Can't copy {}: {e}", from.display()))
+            }
+        }
+    };
+    match result {
+        Ok(select) => OpDone {
+            select,
+            error: None,
+            cut,
+        },
+        Err(error) => OpDone {
+            select: None,
+            error: Some(error),
+            cut: false,
+        },
+    }
+}
+
+fn failed(error: &str) -> OpDone {
+    OpDone {
+        select: None,
+        error: Some(error.to_owned()),
+        cut: false,
+    }
+}
+
+fn exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// Rename, falling back to a copy and delete when the two paths are on different filesystems.
+fn move_path(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+            copy_path(from, to)?;
+            remove(from)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Recursive copy. Symlinks are followed, as `fs::copy` does; a failed copy removes its partial
+/// destination.
+fn copy_path(from: &Path, to: &Path) -> io::Result<()> {
+    let meta = fs::metadata(from)?;
+    if meta.is_dir() {
+        let result = (|| {
+            fs::create_dir(to)?;
+            for item in fs::read_dir(from)? {
+                let item = item?;
+                copy_path(&item.path(), &to.join(item.file_name()))?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(to);
+        }
+        result
+    } else {
+        let result = fs::copy(from, to).map(|_| ());
+        if result.is_err() {
+            let _ = fs::remove_file(to);
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// alpha/ (folder), Beta/ (folder), b.txt (5 bytes), .hidden.
+    fn temp_tree(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("corrodex-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("alpha")).unwrap();
+        fs::create_dir_all(dir.join("Beta")).unwrap();
+        fs::write(dir.join("b.txt"), b"hello").unwrap();
+        fs::write(dir.join(".hidden"), b"x").unwrap();
+        dir
+    }
+
+    #[test]
+    fn scan_puts_folders_first_and_hides_dotfiles() {
+        let dir = temp_tree("scan");
+        let listing = scan(dir.clone(), false);
+        let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["alpha", "Beta", "b.txt"]);
+        assert!(listing.entries[0].dir && listing.entries[1].dir && !listing.entries[2].dir);
+        assert_eq!(listing.entries[2].size, 5);
+        assert!(listing.error.is_none());
+        assert!(
+            scan(dir.clone(), true)
+                .entries
+                .iter()
+                .any(|e| e.name == ".hidden")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn names_reject_separators_and_dots() {
+        assert_eq!(clean_name("  notes.txt "), Some("notes.txt".into()));
+        for bad in ["", " ", ".", "..", "a/b", "a\\b"] {
+            assert_eq!(clean_name(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn ops_create_rename_copy_cut_and_delete() {
+        let dir = temp_tree("ops");
+        let made = dir.join("made");
+        let done = run_op(Op::NewFolder {
+            dir: dir.clone(),
+            name: "made".into(),
+        });
+        assert!(done.error.is_none());
+        assert_eq!(done.select.as_deref(), Some(made.as_path()));
+        assert!(made.is_dir());
+
+        let renamed = dir.join("renamed");
+        let done = run_op(Op::Rename {
+            from: made.clone(),
+            to: renamed.clone(),
+        });
+        assert!(done.error.is_none());
+        assert_eq!(done.select.as_deref(), Some(renamed.as_path()));
+        assert!(!made.exists() && renamed.is_dir());
+
+        let done = run_op(Op::Paste {
+            from: dir.join("b.txt"),
+            dir: renamed.clone(),
+            cut: false,
+        });
+        assert!(done.error.is_none());
+        assert!(renamed.join("b.txt").is_file());
+
+        fs::write(dir.join("cut.txt"), b"x").unwrap();
+        let done = run_op(Op::Paste {
+            from: dir.join("cut.txt"),
+            dir: renamed.clone(),
+            cut: true,
+        });
+        assert!(done.error.is_none() && done.cut);
+        assert_eq!(
+            done.select.as_deref(),
+            Some(renamed.join("cut.txt").as_path())
+        );
+        assert!(!dir.join("cut.txt").exists() && renamed.join("cut.txt").is_file());
+
+        let done = run_op(Op::Paste {
+            from: dir.join("alpha"),
+            dir: renamed.clone(),
+            cut: false,
+        });
+        assert!(done.error.is_none());
+        assert!(renamed.join("alpha").is_dir());
+
+        let done = run_op(Op::Delete {
+            path: renamed.clone(),
+        });
+        assert!(done.error.is_none());
+        assert!(!renamed.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
