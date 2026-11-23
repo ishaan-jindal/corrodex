@@ -1,0 +1,19 @@
+[package]
+name = "fnav"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "A native file manager written in Rust with Rune."
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
+
+# Cargo does not inherit a dependency's patches: Rune's winit/sctk-adwaita fork is required for
+# Wayland frames, and each vendored crate must come from the same revision as Rune.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
