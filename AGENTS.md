@@ -35,7 +35,7 @@ No destructive action without confirmation.
 ## Repo rules
 
 - `src/main.rs` is state and UI; `src/files.rs` is filesystem work. Tests live beside the code.
-- Keep files under 800 non-test lines.
+- Keep files under ~1,000 non-test lines, and split when a file stops reading as one concern.
 - No I/O on the UI thread during frames, input or animation. Scans and mutations go through
   Rune's `Latest` workers and land in `poll`.
 - Rune is pinned to one `dev` revision in `Cargo.toml`; the six `[patch.crates-io]` entries must
