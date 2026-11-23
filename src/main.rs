@@ -1,10 +1,10 @@
-//! fnav: a small file manager. Opens the current folder (or the first argument), lists it, and
+//! corrodex: a small file manager. Opens the current folder (or the first argument), lists it, and
 //! walks around with the pointer or the keyboard. Folder reads run off the UI thread.
 //!
 //! ```sh
 //! cargo run
 //! cargo run -- ~/Downloads
-//! cargo run -- --snap fnav.png --scene files   # headless
+//! cargo run -- --snap corrodex.png --scene files   # headless
 //! ```
 
 #![forbid(unsafe_code)]
@@ -377,7 +377,7 @@ fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
     s.error = listing.error;
     s.loading = false;
     s.selected = s.selected.min(s.entries.len().saturating_sub(1));
-    tx.set_title(format!("fnav — {}", s.dir.display()));
+    tx.set_title(format!("corrodex — {}", s.dir.display()));
     tx.instant();
     true
 }
@@ -416,7 +416,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("fnav", (760.0, 520.0), init, view)
+        ..AppSpec::new("corrodex", (760.0, 520.0), init, view)
     });
 }
 
@@ -427,7 +427,7 @@ mod tests {
 
     /// alpha/ (folder), Beta/ (folder), b.txt (5 bytes), .hidden.
     fn temp_tree(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("fnav-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("corrodex-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("alpha")).unwrap();
         fs::create_dir_all(dir.join("Beta")).unwrap();
