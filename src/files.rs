@@ -304,4 +304,128 @@ mod tests {
         assert!(!renamed.exists());
         fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn rename_refuses_an_existing_target() {
+        let dir = temp_tree("rename-exists");
+        fs::write(dir.join("a.txt"), b"a").unwrap();
+        let done = run_op(Op::Rename {
+            from: dir.join("a.txt"),
+            to: dir.join("b.txt"),
+        });
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("already exists"))
+        );
+        assert_eq!(fs::read(dir.join("a.txt")).unwrap(), b"a");
+        assert_eq!(fs::read(dir.join("b.txt")).unwrap(), b"hello");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn new_folder_refuses_an_existing_name() {
+        let dir = temp_tree("mkdir-exists");
+        let done = run_op(Op::NewFolder {
+            dir: dir.clone(),
+            name: "alpha".into(),
+        });
+        assert!(done.error.is_some());
+        assert!(dir.join("alpha").is_dir());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn paste_refuses_an_existing_target() {
+        let dir = temp_tree("paste-exists");
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("b.txt"), b"keep").unwrap();
+        let done = run_op(Op::Paste {
+            from: dir.join("b.txt"),
+            dir: dest.clone(),
+            cut: false,
+        });
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("already exists"))
+        );
+        assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"keep");
+        assert_eq!(fs::read(dir.join("b.txt")).unwrap(), b"hello");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn paste_refuses_a_folder_into_itself() {
+        let dir = temp_tree("paste-self");
+        let inside = dir.join("alpha").join("inside");
+        fs::create_dir(&inside).unwrap();
+        let done = run_op(Op::Paste {
+            from: dir.join("alpha"),
+            dir: inside.clone(),
+            cut: false,
+        });
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("itself"))
+        );
+        assert!(!inside.join("alpha").exists());
+        assert!(dir.join("alpha").is_dir());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn copy_copies_nested_folders_and_files() {
+        let dir = temp_tree("copy-tree");
+        let nested = dir.join("alpha").join("nested");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("note.txt"), b"hi").unwrap();
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+        let done = run_op(Op::Paste {
+            from: dir.join("alpha"),
+            dir: dest.clone(),
+            cut: false,
+        });
+        assert!(done.error.is_none());
+        assert_eq!(
+            fs::read_to_string(dest.join("alpha").join("nested").join("note.txt")).unwrap(),
+            "hi"
+        );
+        assert!(dir.join("alpha").join("nested").join("note.txt").is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cut_paste_moves_a_folder() {
+        let dir = temp_tree("cut-folder");
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+        let done = run_op(Op::Paste {
+            from: dir.join("alpha"),
+            dir: dest.clone(),
+            cut: true,
+        });
+        assert!(done.error.is_none() && done.cut);
+        assert_eq!(done.select.as_deref(), Some(dest.join("alpha").as_path()));
+        assert!(!dir.join("alpha").exists() && dest.join("alpha").is_dir());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_removes_a_symlink_without_following_it() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_tree("delete-link");
+        fs::write(dir.join("target.txt"), b"keep").unwrap();
+        let link = dir.join("link.txt");
+        symlink(dir.join("target.txt"), &link).unwrap();
+        let done = run_op(Op::Delete { path: link.clone() });
+        assert!(done.error.is_none());
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert_eq!(fs::read(dir.join("target.txt")).unwrap(), b"keep");
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
