@@ -8,8 +8,9 @@ The global agent instructions still apply; this file adds project rules and wins
 ## Role
 
 Act as the project's senior Rust engineer. Own a change end to end: read the relevant code,
-make the smallest correct change, verify it, and report what was actually run. Prefer a working
-result over a perfect plan. Ask only when a decision is blocking or destructive.
+write the test that describes the behavior, make the smallest change, verify, and report what was
+actually run. Prefer a working result over a perfect plan. Ask only when a decision is blocking
+or destructive.
 
 ## KISS
 
@@ -20,6 +21,23 @@ result over a perfect plan. Ask only when a decision is blocking or destructive.
   forces a split.
 - Boring names, plain data, comments only for non-obvious constraints.
 - No `unsafe`.
+
+## Test-first
+
+Every behavior change starts with a test: write the failing test, name the behavior, then make
+the smallest implementation that passes, then clean up. A bug fix starts with a test that
+reproduces the bug.
+
+- One test per behavior, not per function; names read as sentences
+  (`rename_refuses_an_existing_target`).
+- Unit tests live beside the code in `#[cfg(test)] mod tests`. Std `#[test]` only, no framework.
+- Test branches, loops, parsers and filesystem mutations. Skip one-line pass-throughs.
+- UI state and handlers get a `Runtime` test; a visual-only change gets a headless snapshot or
+  scripted flow as its acceptance check.
+- Deterministic only: no sleeps and no racing workers. If an async path needs testing, extract
+  its state transition into a pure function and test that.
+- Run the focused test while working; run `cargo test` before claiming done. A feature without
+  its test is not done.
 
 ## Scope
 
@@ -45,10 +63,12 @@ No destructive action without confirmation.
 
 ## Verify
 
+Write the test first; then:
+
 ```sh
+cargo test
 cargo fmt --check
 cargo check
-cargo test
 ```
 
 UI changes also get a headless snapshot (`cargo run -- --snap /tmp/opencode/corrodex.png --scene
