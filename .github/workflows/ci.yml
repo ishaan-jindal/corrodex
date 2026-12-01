@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install Linux build dependencies
         run: |
@@ -54,7 +54,7 @@ jobs:
 
       - name: Upload snapshot
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: corrodex-headless
           path: ${{ runner.temp }}/corrodex.png
