@@ -1,0 +1,561 @@
+//! Runtime and state tests for the window, its keys, menus and prompts.
+
+use std::path::{Path, PathBuf};
+
+use rune::{Env, Key, KeyEvent, Latest, Mods, Runtime};
+
+use crate::actions::{
+    copy_selected, delete_selected, on_key, paste, rename_selected, select_path, submit_prompt,
+};
+use crate::app::{Clip, Fnav, PromptKind, apply_listing, apply_op_done};
+use crate::files::{Entry, Listing, OpDone};
+use crate::ui::view;
+
+fn entry(dir: &Path, name: &str) -> Entry {
+    Entry {
+        name: name.to_owned(),
+        path: dir.join(name),
+        dir: false,
+        size: 0,
+    }
+}
+
+fn fnav(dir: PathBuf, entries: Vec<Entry>) -> Fnav {
+    Fnav {
+        dir,
+        entries,
+        selected: None,
+        error: None,
+        loading: false,
+        show_hidden: false,
+        clip: None,
+        menu: None,
+        prompt: None,
+        op: Latest::default(),
+        op_pending: false,
+        select_after: None,
+        scan: Latest::default(),
+        revision: 0,
+    }
+}
+
+fn runtime(state: Fnav) -> Runtime<Fnav> {
+    let mut rt = Runtime::new(state, view, (760.0, 520.0), Env::new(true, 1.0));
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    rt
+}
+
+fn press(rt: &mut Runtime<Fnav>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+}
+
+fn right_click_at(rt: &mut Runtime<Fnav>, x: f32, y: f32) {
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.0);
+}
+
+fn right_click(rt: &mut Runtime<Fnav>, key: &str) {
+    let (x, y) = rt.find(key).expect(key);
+    right_click_at(rt, x, y);
+}
+
+fn click(rt: &mut Runtime<Fnav>, key: &str) {
+    let (x, y) = rt.find(key).expect(key);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+}
+
+#[test]
+fn arrow_keys_move_the_selection_and_wrap_at_the_edges() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![
+            entry(&dir, "a.txt"),
+            entry(&dir, "b.txt"),
+            entry(&dir, "c.txt"),
+        ],
+    ));
+    let selected = |rt: &Runtime<Fnav>| rt.state.selected.clone();
+
+    press(&mut rt, Key::Down);
+    assert_eq!(selected(&rt), Some(dir.join("a.txt")));
+    press(&mut rt, Key::Down);
+    assert_eq!(selected(&rt), Some(dir.join("b.txt")));
+    press(&mut rt, Key::Up);
+    assert_eq!(selected(&rt), Some(dir.join("a.txt")));
+    press(&mut rt, Key::Up);
+    assert_eq!(selected(&rt), Some(dir.join("c.txt")));
+    press(&mut rt, Key::Down);
+    assert_eq!(selected(&rt), Some(dir.join("a.txt")));
+    press(&mut rt, Key::End);
+    assert_eq!(selected(&rt), Some(dir.join("c.txt")));
+    press(&mut rt, Key::Home);
+    assert_eq!(selected(&rt), Some(dir.join("a.txt")));
+}
+
+#[test]
+fn f2_prefills_the_rename_prompt_with_the_selected_name() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    state.selected = Some(dir.join("b.txt"));
+    let mut rt = runtime(state);
+
+    press(&mut rt, Key::Function(2));
+    let prompt = rt.state.prompt.as_ref().expect("a rename prompt");
+    assert!(matches!(prompt.kind, PromptKind::Rename));
+    assert_eq!(prompt.edit.text, "b.txt");
+
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.prompt.is_none());
+}
+
+#[test]
+fn cmd_shift_n_opens_an_empty_new_folder_prompt() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir, Vec::new()));
+
+    rt.key(KeyEvent {
+        key: Key::Command('n'),
+        mods: Mods {
+            shift: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(0.0);
+
+    let prompt = rt.state.prompt.as_ref().expect("a new folder prompt");
+    assert!(matches!(prompt.kind, PromptKind::NewFolder));
+    assert!(prompt.edit.text.is_empty());
+}
+
+#[test]
+fn delete_asks_to_confirm_the_selected_path_and_escape_cancels() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    state.selected = Some(dir.join("a.txt"));
+    let mut rt = runtime(state);
+
+    press(&mut rt, Key::Delete);
+    let prompt = rt.state.prompt.as_ref().expect("a delete prompt");
+    assert!(matches!(prompt.kind, PromptKind::Delete));
+    assert_eq!(prompt.target.as_deref(), Some(dir.join("a.txt").as_path()));
+    assert_eq!(prompt.name, "a.txt");
+
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.prompt.is_none());
+    assert!(!rt.state.op_pending);
+}
+
+#[test]
+fn menu_copy_copies_the_right_clicked_row() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    state.selected = Some(dir.join("b.txt"));
+    let mut rt = runtime(state);
+
+    right_click(&mut rt, "entry-a.txt");
+    assert_eq!(
+        rt.state
+            .menu
+            .as_ref()
+            .and_then(|menu| menu.target.as_deref()),
+        Some(dir.join("a.txt").as_path())
+    );
+    assert_eq!(
+        rt.state.selected.as_deref(),
+        Some(dir.join("a.txt").as_path())
+    );
+
+    click(&mut rt, "menu-copy");
+    assert!(rt.state.menu.is_none());
+    let clip = rt.state.clip.as_ref().expect("a clipboard");
+    assert_eq!(clip.path, dir.join("a.txt"));
+    assert!(!clip.cut);
+}
+
+#[test]
+fn the_row_menu_offers_paste_only_with_a_clipboard() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    ));
+
+    right_click(&mut rt, "entry-a.txt");
+    assert!(rt.find("menu-paste").is_none());
+
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.menu.is_none());
+
+    rt.update(|s, _| {
+        s.clip = Some(Clip {
+            path: dir.join("b.txt"),
+            cut: false,
+        });
+    });
+    rt.frame(0.0);
+    right_click(&mut rt, "entry-a.txt");
+    assert!(rt.find("menu-paste").is_some());
+}
+
+#[test]
+fn menu_rename_targets_the_right_clicked_row() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    state.selected = Some(dir.join("b.txt"));
+    let mut rt = runtime(state);
+
+    right_click(&mut rt, "entry-a.txt");
+    click(&mut rt, "menu-rename");
+
+    let prompt = rt.state.prompt.as_ref().expect("a rename prompt");
+    assert!(matches!(prompt.kind, PromptKind::Rename));
+    assert_eq!(prompt.edit.text, "a.txt");
+}
+
+#[test]
+fn the_row_menu_opens_at_the_pointer() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir.clone(), vec![entry(&dir, "a.txt")]));
+
+    let (x, y) = rt.find("entry-a.txt").expect("the row");
+    right_click_at(&mut rt, x, y);
+
+    let menu = rt.state.menu.as_ref().expect("a row menu");
+    assert_eq!(menu.target.as_deref(), Some(dir.join("a.txt").as_path()));
+    assert_eq!((menu.x, menu.y), (x, y));
+
+    let (rect, _) = rt.presented("context").expect("the drawn menu");
+    assert!(
+        (rect[0] - x).abs() <= 1.0,
+        "menu x {} vs pointer {x}",
+        rect[0]
+    );
+    assert!(
+        (rect[1] - y).abs() <= 1.0,
+        "menu y {} vs pointer {y}",
+        rect[1]
+    );
+}
+
+#[test]
+fn right_click_on_empty_space_offers_and_creates_a_folder() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir.clone(), vec![entry(&dir, "a.txt")]));
+
+    right_click_at(&mut rt, 100.0, 200.0);
+
+    let menu = rt.state.menu.as_ref().expect("an empty-space menu");
+    assert!(menu.target.is_none());
+    assert_eq!((menu.x, menu.y), (100.0, 200.0));
+    assert!(rt.find("menu-open").is_none());
+    assert!(rt.find("menu-new-folder").is_some());
+
+    click(&mut rt, "menu-new-folder");
+    assert!(rt.state.menu.is_none());
+    let prompt = rt.state.prompt.as_ref().expect("a new folder prompt");
+    assert!(matches!(prompt.kind, PromptKind::NewFolder));
+}
+
+#[test]
+fn a_menu_at_the_window_edge_stays_inside() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir.clone(), vec![entry(&dir, "a.txt")]));
+
+    right_click_at(&mut rt, 755.0, 515.0);
+
+    let (rect, _) = rt.presented("context").expect("the drawn menu");
+    assert!(rect[0] >= 8.0, "left {}", rect[0]);
+    assert!(rect[1] >= 8.0, "top {}", rect[1]);
+    assert!(rect[0] + rect[2] <= 760.0, "right {}", rect[0] + rect[2]);
+    assert!(rect[1] + rect[3] <= 520.0, "bottom {}", rect[1] + rect[3]);
+    assert!(rect[1] < 515.0, "the menu flips above the pointer");
+}
+
+#[test]
+fn escape_closes_the_row_menu_and_frees_the_keys() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    ));
+
+    right_click(&mut rt, "entry-a.txt");
+    assert!(rt.state.menu.is_some());
+
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.menu.is_none());
+
+    press(&mut rt, Key::Down);
+    assert_eq!(
+        rt.state.selected.as_deref(),
+        Some(dir.join("b.txt").as_path())
+    );
+}
+
+#[test]
+fn enter_opens_a_folder_and_backspace_returns() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![
+            Entry {
+                dir: true,
+                ..entry(&dir, "sub")
+            },
+            entry(&dir, "a.txt"),
+        ],
+    );
+    state.selected = Some(dir.join("sub"));
+    let mut rt = runtime(state);
+
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.dir, dir.join("sub"));
+    assert!(rt.state.entries.is_empty());
+    assert!(rt.state.loading);
+    assert!(rt.state.selected.is_none());
+
+    press(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.dir, dir);
+    assert!(rt.state.loading);
+}
+
+#[test]
+fn command_x_cuts_the_selected_item() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    state.selected = Some(dir.join("a.txt"));
+    let mut rt = runtime(state);
+
+    press(&mut rt, Key::Command('x'));
+
+    let clip = rt.state.clip.as_ref().expect("a clipboard");
+    assert_eq!(clip.path, dir.join("a.txt"));
+    assert!(clip.cut);
+}
+
+#[test]
+fn listing_keeps_selection_only_while_it_still_exists() {
+    let dir = PathBuf::from("/corrodex/a");
+    let kept = dir.join("a.txt");
+    let gone = dir.join("b.txt");
+    let mut s = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    s.selected = Some(kept.clone());
+    s.loading = true;
+
+    let listing = Listing {
+        dir: dir.clone(),
+        entries: vec![entry(&dir, "a.txt"), entry(&dir, "c.txt")],
+        error: Some("nope".into()),
+    };
+    assert!(apply_listing(&mut s, listing));
+    assert_eq!(s.selected.as_deref(), Some(kept.as_path()));
+    assert!(!s.loading);
+    assert_eq!(s.error.as_deref(), Some("nope"));
+
+    // The selected path is gone from the new listing, so nothing stays selected.
+    s.selected = Some(gone.clone());
+    let listing = Listing {
+        dir: dir.clone(),
+        entries: vec![entry(&dir, "a.txt")],
+        error: None,
+    };
+    assert!(apply_listing(&mut s, listing));
+    assert!(s.selected.is_none());
+
+    // A listing for another folder changes nothing.
+    s.selected = Some(kept.clone());
+    s.loading = true;
+    let stale = Listing {
+        dir: PathBuf::from("/corrodex/b"),
+        entries: vec![entry(&dir, "z.txt")],
+        error: Some("stale".into()),
+    };
+    assert!(!apply_listing(&mut s, stale));
+    assert_eq!(s.entries.len(), 1);
+    assert_eq!(s.entries[0].name, "a.txt");
+    assert_eq!(s.selected.as_deref(), Some(kept.as_path()));
+    assert!(s.loading);
+    assert!(s.error.is_none());
+}
+
+#[test]
+fn finished_cut_clears_the_clipboard() {
+    let dir = PathBuf::from("/corrodex/a");
+    let path = dir.join("a.txt");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    s.clip = Some(Clip {
+        path: path.clone(),
+        cut: true,
+    });
+    s.op_pending = true;
+
+    let done = OpDone {
+        cut: true,
+        error: None,
+        select: Some(path.clone()),
+    };
+    assert!(apply_op_done(&mut s, done));
+    assert!(s.clip.is_none());
+    assert!(!s.op_pending);
+    assert_eq!(s.select_after.as_deref(), Some(path.as_path()));
+}
+
+#[test]
+fn operation_error_keeps_the_clipboard_and_sets_the_error() {
+    let dir = PathBuf::from("/corrodex/a");
+    let path = dir.join("a.txt");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    s.clip = Some(Clip {
+        path: path.clone(),
+        cut: true,
+    });
+    s.op_pending = true;
+
+    let done = OpDone {
+        cut: true,
+        error: Some("Can't paste".into()),
+        select: Some(path),
+    };
+    assert!(!apply_op_done(&mut s, done));
+    assert!(s.clip.is_some());
+    assert_eq!(s.error.as_deref(), Some("Can't paste"));
+    assert!(s.select_after.is_none());
+    assert!(!s.op_pending);
+}
+
+#[test]
+fn select_after_lands_after_the_next_listing() {
+    let dir = PathBuf::from("/corrodex/a");
+    let old = dir.join("old.txt");
+    let fresh = dir.join("fresh.txt");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "old.txt")]);
+    s.selected = Some(old.clone());
+
+    let done = OpDone {
+        cut: false,
+        error: None,
+        select: Some(fresh.clone()),
+    };
+    assert!(apply_op_done(&mut s, done));
+    let listing = Listing {
+        dir: dir.clone(),
+        entries: vec![entry(&dir, "old.txt"), entry(&dir, "fresh.txt")],
+        error: None,
+    };
+    assert!(apply_listing(&mut s, listing));
+    assert_eq!(s.selected.as_deref(), Some(fresh.as_path()));
+
+    // A select_after the listing lacks clears the selection, even if the old path survived.
+    s.selected = Some(old.clone());
+    let done = OpDone {
+        cut: false,
+        error: None,
+        select: Some(dir.join("vanished.txt")),
+    };
+    assert!(apply_op_done(&mut s, done));
+    let listing = Listing {
+        dir: dir.clone(),
+        entries: vec![entry(&dir, "old.txt")],
+        error: None,
+    };
+    assert!(apply_listing(&mut s, listing));
+    assert!(s.selected.is_none());
+}
+
+#[test]
+fn invalid_rename_keeps_the_prompt_open() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    s.selected = Some(dir.join("a.txt"));
+
+    rename_selected(&mut s);
+    let prompt = s.prompt.as_mut().expect("a rename prompt");
+    prompt.edit.text = "a/b".into();
+    submit_prompt(&mut s);
+
+    let prompt = s.prompt.as_ref().expect("the prompt stays open");
+    assert!(matches!(prompt.kind, PromptKind::Rename));
+    assert!(s.error.is_some());
+    assert!(!s.op_pending);
+}
+
+#[test]
+fn delete_prompt_targets_the_selected_path() {
+    let dir = PathBuf::from("/corrodex/a");
+    let target = dir.join("a.txt");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+
+    select_path(&mut s, &target);
+    delete_selected(&mut s);
+
+    let prompt = s.prompt.as_ref().expect("a delete prompt");
+    assert!(matches!(prompt.kind, PromptKind::Delete));
+    assert_eq!(prompt.target.as_deref(), Some(target.as_path()));
+    assert_eq!(prompt.name, "a.txt");
+}
+
+#[test]
+fn copy_and_cut_set_a_single_item_clipboard() {
+    let dir = PathBuf::from("/corrodex/a");
+    let target = dir.join("a.txt");
+    let mut s = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    select_path(&mut s, &target);
+
+    copy_selected(&mut s, false);
+    copy_selected(&mut s, false);
+    let clip = s.clip.as_ref().expect("a clipboard");
+    assert_eq!(clip.path, target);
+    assert!(!clip.cut);
+
+    copy_selected(&mut s, true);
+    let clip = s.clip.as_ref().expect("a clipboard");
+    assert_eq!(clip.path, target);
+    assert!(clip.cut);
+}
+
+#[test]
+fn same_folder_paste_is_refused_before_starting_work() {
+    let dir = PathBuf::from("/corrodex/a");
+    let path = dir.join("a.txt");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    s.clip = Some(Clip {
+        path: path.clone(),
+        cut: false,
+    });
+
+    paste(&mut s);
+
+    assert_eq!(s.error.as_deref(), Some("Already in this folder"));
+    assert!(!s.op_pending);
+    assert_eq!(s.clip.as_ref().map(|clip| &clip.path), Some(&path));
+}

@@ -52,7 +52,9 @@ No destructive action without confirmation.
 
 ## Repo rules
 
-- `src/main.rs` is state and UI; `src/files.rs` is filesystem work. Tests live beside the code.
+- `src/main.rs` only wires the app; `src/app.rs` holds state and lifecycle, `src/actions.rs`
+  selection/operations/prompts, `src/ui/` the view by surface, and `src/files.rs` filesystem work.
+  Tests live in `src/tests.rs`, plus filesystem tests beside the code.
 - Keep files under ~1,000 non-test lines, and split when a file stops reading as one concern.
 - No I/O on the UI thread during frames, input or animation. Scans and mutations go through
   Rune's `Latest` workers and land in `poll`.
