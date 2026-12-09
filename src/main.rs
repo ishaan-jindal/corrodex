@@ -12,15 +12,35 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use rune::tok::{self, type_};
+use rune::tok::{self, TextStyle, type_};
 use rune::{
-    Align, AppSpec, Color, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, Side, TextEdit,
-    Tx, Waker, col, el, row, text, text_input,
+    Align, AppSpec, Color, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, Side, Spring,
+    TextEdit, Transition, Tx, Vec2, Waker, col, el, oklch, oklcha, row, text, text_input,
 };
 
 mod files;
 
 use files::{Entry, Listing, Op, OpDone};
+
+/// Row pitch, shared by the row builder and the virtual list's estimate.
+const ROW_HEIGHT: f32 = 36.0;
+
+/// Folder names carry a little more weight than file names.
+const FOLDER: TextStyle = TextStyle::new(13.0, 500.0);
+
+/// Pure black and monochrome: white overlays on black, hairline separators, no hue.
+fn theme() -> tok::Theme {
+    let mut t = tok::theme(true);
+    t.bg = Color::BLACK;
+    t.card = oklch(0.19, 0.0, 0.0);
+    t.card_border = oklcha(1.0, 0.0, 0.0, 0.07);
+    t.text = oklch(0.955, 0.0, 0.0);
+    t.text_secondary = oklch(0.72, 0.0, 0.0);
+    t.separator = oklcha(1.0, 0.0, 0.0, 0.06);
+    t.hover = oklcha(1.0, 0.0, 0.0, 0.04);
+    t.press = oklcha(1.0, 0.0, 0.0, 0.07);
+    t
+}
 
 /// The app's own copy/cut clipboard; the OS clipboard holds text, not files.
 #[derive(Clone)]
@@ -58,6 +78,8 @@ struct Fnav {
     op_pending: bool,
     select_after: Option<PathBuf>,
     scan: Latest<Listing>,
+    /// Bumped per landed listing so the virtual list re-reads same-folder refreshes.
+    revision: u64,
 }
 
 fn start_dir() -> PathBuf {
@@ -92,6 +114,7 @@ fn init() -> Fnav {
         op_pending: false,
         select_after: None,
         scan: Latest::default(),
+        revision: 0,
     }
 }
 
@@ -364,31 +387,31 @@ fn submit_prompt(s: &mut Fnav) {
 
 // ── Views ─────────────────────────────────────────────────────────────────────────────────────
 
+/// A ghost button: no fill at rest, white overlay on hover and press.
 fn tool_button(label: impl Into<String>, f: impl Fn(&mut Fnav) + 'static) -> El {
-    tool_button_ink(label, tok::theme(true).text, f)
-}
-
-fn tool_button_ink(label: impl Into<String>, color: Color, f: impl Fn(&mut Fnav) + 'static) -> El {
-    let t = tok::theme(true);
+    let t = theme();
     let label = label.into();
-    el().h(26.0)
+    el().h(28.0)
         .px(10.0)
         .radius(6.0)
         .center()
         .hover(t.hover)
+        .press(t.press)
+        .press_scale(0.97)
         .role("button")
         .label(label.clone())
-        .child(text(label).font(type_::LABEL).color(color))
+        .child(text(label).font(type_::LABEL).color(t.text))
         .on_press(f)
 }
 
 fn action_button(label: &'static str, f: impl Fn(&mut Fnav, &mut Tx) + 'static) -> El {
-    let t = tok::theme(true);
-    el().h(20.0)
+    let t = theme();
+    el().h(22.0)
         .px(6.0)
         .radius(4.0)
         .center()
         .hover(t.hover)
+        .press(t.press)
         .role("button")
         .label(label)
         .child(text(label).font(type_::LABEL).color(t.text_secondary))
@@ -400,22 +423,23 @@ fn menu_item(
     label: &'static str,
     f: impl Fn(&mut Fnav, &mut Tx) + 'static,
 ) -> El {
-    let t = tok::theme(true);
+    let t = theme();
     row()
         .key(key)
         .w_full()
-        .h(26.0)
+        .h(28.0)
         .px(10.0)
-        .radius(4.0)
+        .radius(5.0)
         .center_y()
         .hover(t.hover)
+        .press(t.press)
         .role("menuitem")
         .label(label)
         .child(text(label).font(type_::BODY).color(t.text))
+        // No tx.instant(): the menu's exit scale/fade plays on close.
         .on_press_tx(move |s: &mut Fnav, tx: &mut Tx| {
             s.menu = None;
             f(s, tx);
-            tx.instant();
         })
 }
 
@@ -433,9 +457,12 @@ fn context_menu(s: &Fnav, t: tok::Theme) -> Option<El> {
         .radius(8.0)
         .fill(t.card)
         .border(1.0, t.card_border)
+        .shadow(8.0, 24.0, t.shadow)
         .role("menu")
         .label("Actions")
         .anchored(anchor, Side::Bottom, Align::End, 4.0)
+        // Opens instantly (a press must land on it at once); closes toward its anchor.
+        .transition(Transition::scale_anchor(0.96, Vec2::new(1.0, 0.0)))
         .child(menu_item("menu-open", "Open", move |s, _| {
             open_path(s, &target)
         }))
@@ -461,7 +488,7 @@ fn context_menu(s: &Fnav, t: tok::Theme) -> Option<El> {
     Some(panel)
 }
 
-fn entry_row(s: &Fnav, i: usize, t: tok::Theme, accent: Color) -> El {
+fn entry_row(s: &Fnav, i: usize, t: tok::Theme) -> El {
     let entry = &s.entries[i];
     let selected = s.selected.as_deref() == Some(entry.path.as_path());
     let name = if entry.dir {
@@ -479,30 +506,44 @@ fn entry_row(s: &Fnav, i: usize, t: tok::Theme, accent: Color) -> El {
     let menu_path = entry.path.clone();
     row()
         .w_full()
-        .h(28.0)
-        .px(12.0)
-        .gap(12.0)
+        .h(ROW_HEIGHT)
         .center_y()
         .fill(if selected {
-            accent.alpha(0.18)
+            oklcha(1.0, 0.0, 0.0, 0.06)
         } else {
             Color::TRANSPARENT
         })
         .hover(t.hover)
+        .press(t.press)
+        .motion(tok::motion::SNAP)
         .role("button")
         .label(entry.name.clone())
+        .child(
+            // The selection cue lands at once so keyboard repeat stays legible;
+            // the row fill behind it eases on the row's spring.
+            el().w(2.0)
+                .h_full()
+                .fill(if selected {
+                    Color::WHITE
+                } else {
+                    Color::TRANSPARENT
+                })
+                .motion(Spring::NONE),
+        )
         .child(
             text(name)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate()
-                .font(type_::BODY)
+                .pl(12.0)
+                .font(if entry.dir { FOLDER } else { type_::BODY })
                 .color(t.text),
         )
         .child(
             text(detail)
                 .font(type_::MONO_CAPTION)
-                .color(t.text_secondary),
+                .color(t.text_secondary)
+                .pr(14.0),
         )
         .on_press(move |s: &mut Fnav| select_path(s, &press_path))
         .on_double_press(move |s: &mut Fnav| open_path(s, &open))
@@ -527,11 +568,10 @@ fn toolbar(s: &Fnav, t: tok::Theme) -> El {
     };
     row()
         .w_full()
-        .h(44.0)
-        .px(12.0)
-        .gap(8.0)
+        .h(46.0)
+        .px(14.0)
+        .gap(6.0)
         .center_y()
-        .fill(t.card)
         .child(tool_button("Up", |s| up(s)))
         .child(tool_button("Home", |s| navigate(s, home())))
         .child(
@@ -539,6 +579,7 @@ fn toolbar(s: &Fnav, t: tok::Theme) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate_head()
+                .pl(6.0)
                 .font(type_::MONO_CAPTION)
                 .color(t.text_secondary),
         )
@@ -590,15 +631,18 @@ fn status_bar(s: &Fnav, t: tok::Theme) -> El {
 
     row()
         .w_full()
-        .h(24.0)
-        .px(12.0)
+        .h(26.0)
+        .px(14.0)
         .gap(8.0)
         .center_y()
-        .fill(t.card)
         .child(
             text(left)
                 .font(type_::LABEL)
-                .color(t.text_secondary)
+                .color(if s.error.is_some() {
+                    t.text
+                } else {
+                    t.text_secondary
+                })
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
@@ -606,7 +650,19 @@ fn status_bar(s: &Fnav, t: tok::Theme) -> El {
         .child(actions)
 }
 
-fn prompt_overlay(s: &Fnav, t: tok::Theme) -> Option<El> {
+/// The dimming layer, a sibling of the sheet so the two fades don't multiply.
+fn prompt_scrim(s: &Fnav) -> Option<El> {
+    s.prompt.as_ref()?;
+    Some(
+        el().key("scrim")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(Color::BLACK.alpha(0.55))
+            .a11y_hidden()
+            .transition(Transition::opacity()),
+    )
+}
+
+fn prompt_sheet(s: &Fnav, t: tok::Theme) -> Option<El> {
     let prompt = s.prompt.as_ref()?;
     let (title, confirm) = match prompt.kind {
         PromptKind::NewFolder => ("New folder", "Create"),
@@ -621,9 +677,11 @@ fn prompt_overlay(s: &Fnav, t: tok::Theme) -> Option<El> {
         .radius(12.0)
         .fill(t.card)
         .border(1.0, t.card_border)
+        .shadow(12.0, 32.0, t.shadow)
         .role("dialog")
         .label(title)
         .modal(true, |s: &mut Fnav| s.prompt = None)
+        .transition(Transition::scale(0.96).springs(tok::motion::pair::GLIDE))
         .child(text(title).font(type_::TITLE).color(t.text));
 
     match prompt.kind {
@@ -643,10 +701,11 @@ fn prompt_overlay(s: &Fnav, t: tok::Theme) -> Option<El> {
                     .key("prompt-input")
                     .single_line()
                     .w_full()
-                    .h(28.0)
+                    .h(30.0)
                     .padding(8.0)
                     .radius(6.0)
                     .fill(t.bg)
+                    .border(1.0, t.card_border)
                     .color(t.text)
                     .label("Name")
                     .placeholder("Name", t.text_secondary)
@@ -656,12 +715,20 @@ fn prompt_overlay(s: &Fnav, t: tok::Theme) -> Option<El> {
         }
     }
 
-    let confirm_color = if prompt.kind == PromptKind::Delete {
-        tok::accent(2, true)
-    } else {
-        t.text
-    };
-    let mut confirm_button = tool_button_ink(confirm, confirm_color, |s| submit_prompt(s));
+    // The one solid control in the app: inverted white, so the default action reads at a glance.
+    let mut confirm_button = el()
+        .h(28.0)
+        .px(12.0)
+        .radius(6.0)
+        .center()
+        .fill(t.text)
+        .hover(oklch(0.85, 0.0, 0.0))
+        .press(oklch(0.75, 0.0, 0.0))
+        .press_scale(0.97)
+        .role("button")
+        .label(confirm)
+        .child(text(confirm).font(type_::LABEL).color(Color::BLACK))
+        .on_press(|s| submit_prompt(s));
     if prompt.kind == PromptKind::Delete {
         confirm_button = confirm_button.default_button();
     }
@@ -674,18 +741,18 @@ fn prompt_overlay(s: &Fnav, t: tok::Theme) -> Option<El> {
             .child(confirm_button),
     );
 
+    // Instant presence boundary: the sheet animates inside it, the scrim fades beside it.
     Some(
-        el().key("scrim")
+        el().key("prompt-layer")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .fill(Color::BLACK.alpha(0.4))
             .center()
+            .transition(Transition::none())
             .child(sheet),
     )
 }
 
 fn view(s: &Fnav, _: &mut Cx<Fnav>) -> El {
-    let t = tok::theme(true);
-    let accent = tok::accent(0, true);
+    let t = theme();
 
     let body = if s.entries.is_empty() {
         let message = match (&s.error, s.loading) {
@@ -713,12 +780,12 @@ fn view(s: &Fnav, _: &mut Cx<Fnav>) -> El {
                     .key("rows")
                     .w_full()
                     .growth(GrowthSpec::default())
-                    .virtual_rows_version(&s.dir)
+                    .virtual_rows_version(s.revision)
                     .virtual_rows(
                         s.entries.len(),
-                        28.0,
+                        ROW_HEIGHT,
                         |s: &Fnav, i| Cow::Owned(row_key(&s.entries[i].name)),
-                        move |s: &Fnav, i| entry_row(s, i, t, accent),
+                        move |s: &Fnav, i| entry_row(s, i, t),
                     ),
             )
     };
@@ -727,6 +794,7 @@ fn view(s: &Fnav, _: &mut Cx<Fnav>) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
+        .hover_motion_within(tok::motion::SNAPPY, tok::motion::SNAP_EXIT)
         .child(toolbar(s, t))
         .child(el().h(1.0).w_full().fill(t.separator))
         .child(body)
@@ -734,7 +802,8 @@ fn view(s: &Fnav, _: &mut Cx<Fnav>) -> El {
         .child(status_bar(s, t))
         .children(menu_scrim(s))
         .children(context_menu(s, t))
-        .children(prompt_overlay(s, t))
+        .children(prompt_scrim(s))
+        .children(prompt_sheet(s, t))
 }
 
 fn menu_scrim(s: &Fnav) -> Option<El> {
@@ -744,14 +813,8 @@ fn menu_scrim(s: &Fnav) -> Option<El> {
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .fill(Color::TRANSPARENT)
             .a11y_hidden()
-            .on_press_tx(|s: &mut Fnav, tx: &mut Tx| {
-                s.menu = None;
-                tx.instant();
-            })
-            .on_secondary_press(|s: &mut Fnav, _, tx: &mut Tx| {
-                s.menu = None;
-                tx.instant();
-            }),
+            .on_press_tx(|s: &mut Fnav, _: &mut Tx| s.menu = None)
+            .on_secondary_press(|s: &mut Fnav, _, _: &mut Tx| s.menu = None),
     )
 }
 
@@ -767,6 +830,7 @@ fn apply_listing(s: &mut Fnav, listing: Listing) -> bool {
     if listing.dir != s.dir {
         return false;
     }
+    s.revision = s.revision.wrapping_add(1);
     s.entries = listing.entries;
     s.error = listing.error;
     s.loading = false;
@@ -822,7 +886,6 @@ fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.menu.is_some() {
         if ev.key == Key::Escape {
             s.menu = None;
-            tx.instant();
         }
         return true;
     }
@@ -912,6 +975,7 @@ mod tests {
             op_pending: false,
             select_after: None,
             scan: Latest::default(),
+            revision: 0,
         }
     }
 
