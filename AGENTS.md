@@ -77,7 +77,7 @@ command and its exit status.
 
 ## Git
 
-- `master` on the private `origin`; never force-push or rewrite it.
+- `main` on the private `origin`; never force-push or rewrite it.
 - Conventional Commits, imperative subject; `git commit -s -S`.
 - Ask before committing or pushing.
 - Never commit `target/`, screenshots or scratch fixtures.
