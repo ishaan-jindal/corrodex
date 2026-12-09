@@ -14,8 +14,9 @@ use std::path::{Path, PathBuf};
 
 use rune::tok::{self, TextStyle, type_};
 use rune::{
-    Align, AppSpec, Color, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, Side, Spring,
-    TextEdit, Transition, Tx, Vec2, Waker, col, el, oklch, oklcha, row, text, text_input,
+    Align, AppSpec, Color, Cx, El, GrowthSpec, Key, KeyEvent, Latest, PointerPress, ScrollSpec,
+    Side, Spring, TextEdit, Transition, Tx, Vec2, Waker, col, el, oklch, oklcha, row, text,
+    text_input,
 };
 
 mod files;
@@ -49,6 +50,13 @@ struct Clip {
     cut: bool,
 }
 
+/// An open context menu: a row's actions, or the empty-space actions, at a window point.
+struct Menu {
+    target: Option<PathBuf>,
+    x: f32,
+    y: f32,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum PromptKind {
     NewFolder,
@@ -72,7 +80,7 @@ struct Fnav {
     loading: bool,
     show_hidden: bool,
     clip: Option<Clip>,
-    menu: Option<PathBuf>,
+    menu: Option<Menu>,
     prompt: Option<Prompt>,
     op: Latest<files::OpDone>,
     op_pending: bool,
@@ -443,12 +451,20 @@ fn menu_item(
         })
 }
 
-fn context_menu(s: &Fnav, t: tok::Theme) -> Option<El> {
-    let path = s.menu.as_ref()?;
-    let entry = s.entries.iter().find(|e| &e.path == path)?;
-    let anchor = row_key(&entry.name);
-    let target = entry.path.clone();
+/// An out-of-flow zero-size element at the pointer; the menu anchors to it and Rune flips and
+/// clamps the overlay to the window edges.
+fn menu_anchor(s: &Fnav) -> Option<El> {
+    let menu = s.menu.as_ref()?;
+    Some(
+        el().key("menu-anchor")
+            .absolute(menu.x, menu.y)
+            .size(0.0, 0.0)
+            .a11y_hidden(),
+    )
+}
 
+fn context_menu(s: &Fnav, t: tok::Theme) -> Option<El> {
+    let menu = s.menu.as_ref()?;
     let mut panel = col()
         .key("context")
         .w(190.0)
@@ -459,32 +475,67 @@ fn context_menu(s: &Fnav, t: tok::Theme) -> Option<El> {
         .border(1.0, t.card_border)
         .shadow(8.0, 24.0, t.shadow)
         .role("menu")
-        .label("Actions")
-        .anchored(anchor, Side::Bottom, Align::End, 4.0)
+        .label(if menu.target.is_some() {
+            "Actions"
+        } else {
+            "Folder actions"
+        })
+        .anchored("menu-anchor", Side::Bottom, Align::Start, 0.0)
+        // A secondary press inside the panel must not reach the window's empty-space handler.
+        .on_secondary_press(|_: &mut Fnav, _, _: &mut Tx| {})
         // Opens instantly (a press must land on it at once); closes toward its anchor.
-        .transition(Transition::scale_anchor(0.96, Vec2::new(1.0, 0.0)))
-        .child(menu_item("menu-open", "Open", move |s, _| {
-            open_path(s, &target)
-        }))
-        .child(menu_item("menu-rename", "Rename", |s, _| {
-            rename_selected(s)
-        }))
-        .child(el().h(1.0).w_full().my(4.0).fill(t.separator))
-        .child(menu_item("menu-copy", "Copy", |s, _| {
-            copy_selected(s, false)
-        }))
-        .child(menu_item("menu-cut", "Cut", |s, _| copy_selected(s, true)));
-    if s.clip.is_some() {
-        panel = panel.child(menu_item("menu-paste", "Paste", |s, _| paste(s)));
+        .transition(Transition::scale_anchor(0.96, Vec2::new(1.0, 0.0)));
+
+    match &menu.target {
+        Some(path) => {
+            let entry = s.entries.iter().find(|e| &e.path == path)?;
+            let target = entry.path.clone();
+            panel = panel
+                .child(menu_item("menu-open", "Open", move |s, _| {
+                    open_path(s, &target)
+                }))
+                .child(menu_item("menu-rename", "Rename", |s, _| {
+                    rename_selected(s)
+                }))
+                .child(el().h(1.0).w_full().my(4.0).fill(t.separator))
+                .child(menu_item("menu-copy", "Copy", |s, _| {
+                    copy_selected(s, false)
+                }))
+                .child(menu_item("menu-cut", "Cut", |s, _| copy_selected(s, true)));
+            if s.clip.is_some() {
+                panel = panel.child(menu_item("menu-paste", "Paste", |s, _| paste(s)));
+            }
+            panel = panel
+                .child(menu_item("menu-copy-path", "Copy path", |s, tx| {
+                    copy_selected_path(s, tx)
+                }))
+                .child(el().h(1.0).w_full().my(4.0).fill(t.separator))
+                .child(menu_item("menu-delete", "Delete", |s, _| {
+                    delete_selected(s)
+                }));
+        }
+        None => {
+            panel = panel.child(menu_item("menu-new-folder", "New folder", |s, _| {
+                new_folder(s)
+            }));
+            if s.clip.is_some() {
+                panel = panel.child(menu_item("menu-paste", "Paste", |s, _| paste(s)));
+            }
+            panel = panel
+                .child(el().h(1.0).w_full().my(4.0).fill(t.separator))
+                .child(menu_item(
+                    "menu-hidden",
+                    if s.show_hidden {
+                        "Hide hidden"
+                    } else {
+                        "Show hidden"
+                    },
+                    |s, _| toggle_hidden(s),
+                ))
+                .child(menu_item("menu-refresh", "Refresh", |s, _| refresh(s)));
+        }
     }
-    panel = panel
-        .child(menu_item("menu-copy-path", "Copy path", |s, tx| {
-            copy_selected_path(s, tx)
-        }))
-        .child(el().h(1.0).w_full().my(4.0).fill(t.separator))
-        .child(menu_item("menu-delete", "Delete", |s, _| {
-            delete_selected(s)
-        }));
+
     Some(panel)
 }
 
@@ -547,9 +598,13 @@ fn entry_row(s: &Fnav, i: usize, t: tok::Theme) -> El {
         )
         .on_press(move |s: &mut Fnav| select_path(s, &press_path))
         .on_double_press(move |s: &mut Fnav| open_path(s, &open))
-        .on_secondary_press(move |s: &mut Fnav, _, tx: &mut Tx| {
+        .on_secondary_press(move |s: &mut Fnav, p: PointerPress, tx: &mut Tx| {
             select_path(s, &menu_path);
-            s.menu = Some(menu_path.clone());
+            s.menu = Some(Menu {
+                target: Some(menu_path.clone()),
+                x: p.x,
+                y: p.y,
+            });
             tx.instant();
         })
 }
@@ -795,11 +850,21 @@ fn view(s: &Fnav, _: &mut Cx<Fnav>) -> El {
         .h_full()
         .fill(t.bg)
         .hover_motion_within(tok::motion::SNAPPY, tok::motion::SNAP_EXIT)
+        // Rows and other handlers win; this catches the rest of the window.
+        .on_secondary_press(|s: &mut Fnav, p: PointerPress, tx: &mut Tx| {
+            s.menu = Some(Menu {
+                target: None,
+                x: p.x,
+                y: p.y,
+            });
+            tx.instant();
+        })
         .child(toolbar(s, t))
         .child(el().h(1.0).w_full().fill(t.separator))
         .child(body)
         .child(el().h(1.0).w_full().fill(t.separator))
         .child(status_bar(s, t))
+        .children(menu_anchor(s))
         .children(menu_scrim(s))
         .children(context_menu(s, t))
         .children(prompt_scrim(s))
@@ -994,11 +1059,15 @@ mod tests {
         rt.frame(0.0);
     }
 
-    fn right_click(rt: &mut Runtime<Fnav>, key: &str) {
-        let (x, y) = rt.find(key).expect(key);
+    fn right_click_at(rt: &mut Runtime<Fnav>, x: f32, y: f32) {
         rt.secondary_down(x, y);
         rt.secondary_up(x, y);
         rt.frame(0.0);
+    }
+
+    fn right_click(rt: &mut Runtime<Fnav>, key: &str) {
+        let (x, y) = rt.find(key).expect(key);
+        right_click_at(rt, x, y);
     }
 
     fn click(rt: &mut Runtime<Fnav>, key: &str) {
@@ -1107,7 +1176,13 @@ mod tests {
         let mut rt = runtime(state);
 
         right_click(&mut rt, "entry-a.txt");
-        assert_eq!(rt.state.menu.as_deref(), Some(dir.join("a.txt").as_path()));
+        assert_eq!(
+            rt.state
+                .menu
+                .as_ref()
+                .and_then(|menu| menu.target.as_deref()),
+            Some(dir.join("a.txt").as_path())
+        );
         assert_eq!(
             rt.state.selected.as_deref(),
             Some(dir.join("a.txt").as_path())
@@ -1161,6 +1236,65 @@ mod tests {
         let prompt = rt.state.prompt.as_ref().expect("a rename prompt");
         assert!(matches!(prompt.kind, PromptKind::Rename));
         assert_eq!(prompt.edit.text, "a.txt");
+    }
+
+    #[test]
+    fn the_row_menu_opens_at_the_pointer() {
+        let dir = PathBuf::from("/corrodex/a");
+        let mut rt = runtime(fnav(dir.clone(), vec![entry(&dir, "a.txt")]));
+
+        let (x, y) = rt.find("entry-a.txt").expect("the row");
+        right_click_at(&mut rt, x, y);
+
+        let menu = rt.state.menu.as_ref().expect("a row menu");
+        assert_eq!(menu.target.as_deref(), Some(dir.join("a.txt").as_path()));
+        assert_eq!((menu.x, menu.y), (x, y));
+
+        let (rect, _) = rt.presented("context").expect("the drawn menu");
+        assert!(
+            (rect[0] - x).abs() <= 1.0,
+            "menu x {} vs pointer {x}",
+            rect[0]
+        );
+        assert!(
+            (rect[1] - y).abs() <= 1.0,
+            "menu y {} vs pointer {y}",
+            rect[1]
+        );
+    }
+
+    #[test]
+    fn right_click_on_empty_space_offers_and_creates_a_folder() {
+        let dir = PathBuf::from("/corrodex/a");
+        let mut rt = runtime(fnav(dir.clone(), vec![entry(&dir, "a.txt")]));
+
+        right_click_at(&mut rt, 100.0, 200.0);
+
+        let menu = rt.state.menu.as_ref().expect("an empty-space menu");
+        assert!(menu.target.is_none());
+        assert_eq!((menu.x, menu.y), (100.0, 200.0));
+        assert!(rt.find("menu-open").is_none());
+        assert!(rt.find("menu-new-folder").is_some());
+
+        click(&mut rt, "menu-new-folder");
+        assert!(rt.state.menu.is_none());
+        let prompt = rt.state.prompt.as_ref().expect("a new folder prompt");
+        assert!(matches!(prompt.kind, PromptKind::NewFolder));
+    }
+
+    #[test]
+    fn a_menu_at_the_window_edge_stays_inside() {
+        let dir = PathBuf::from("/corrodex/a");
+        let mut rt = runtime(fnav(dir.clone(), vec![entry(&dir, "a.txt")]));
+
+        right_click_at(&mut rt, 755.0, 515.0);
+
+        let (rect, _) = rt.presented("context").expect("the drawn menu");
+        assert!(rect[0] >= 8.0, "left {}", rect[0]);
+        assert!(rect[1] >= 8.0, "top {}", rect[1]);
+        assert!(rect[0] + rect[2] <= 760.0, "right {}", rect[0] + rect[2]);
+        assert!(rect[1] + rect[3] <= 520.0, "bottom {}", rect[1] + rect[3]);
+        assert!(rect[1] < 515.0, "the menu flips above the pointer");
     }
 
     #[test]
