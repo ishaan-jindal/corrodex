@@ -9,6 +9,7 @@ use crate::actions::{
 };
 use crate::app::{Clip, Fnav, PromptKind, absolute, apply_listing, apply_op_done, places_in};
 use crate::files::{Entry, Listing, OpDone};
+use crate::ui::icons;
 use crate::ui::view;
 
 fn entry(dir: &Path, name: &str) -> Entry {
@@ -406,6 +407,18 @@ fn a_relative_folder_argument_resolves_to_an_absolute_path() {
     assert_eq!(absolute(missing.clone()), missing);
 
     std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn files_get_an_icon_by_extension() {
+    assert_eq!(icons::file("main.rs").name, "code");
+    assert_eq!(icons::file("photo.PNG").name, "image");
+    assert_eq!(icons::file("song.mp3").name, "audio");
+    assert_eq!(icons::file("clip.mp4").name, "video");
+    assert_eq!(icons::file("bundle.tar.gz").name, "archive");
+    assert_eq!(icons::file("notes.md").name, "doc");
+    assert_eq!(icons::file("mystery.zzz").name, "file");
+    assert_eq!(icons::file("README").name, "file");
 }
 
 #[test]

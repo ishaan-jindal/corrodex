@@ -4,11 +4,12 @@ use std::borrow::Cow;
 
 use rune::tok::{self, type_};
 use rune::{
-    Color, El, GrowthSpec, PointerPress, ScrollSpec, Spring, Tx, col, el, oklcha, row, text,
+    Color, El, GrowthSpec, PointerPress, ScrollSpec, Spring, Tx, col, el, icon, oklcha, row, text,
 };
 
 use crate::actions::{open_path, select_path};
 use crate::app::{Fnav, Menu, row_key};
+use crate::ui::icons;
 use crate::ui::theme::{FOLDER, ROW_HEIGHT};
 
 pub(crate) fn body(s: &Fnav, t: tok::Theme) -> El {
@@ -65,6 +66,11 @@ fn entry_row(s: &Fnav, i: usize, t: tok::Theme) -> El {
     let press_path = entry.path.clone();
     let open = entry.path.clone();
     let menu_path = entry.path.clone();
+    let glyph = if entry.dir {
+        &icons::FOLDER
+    } else {
+        icons::file(&entry.name)
+    };
     row()
         .w_full()
         .h(ROW_HEIGHT)
@@ -91,12 +97,13 @@ fn entry_row(s: &Fnav, i: usize, t: tok::Theme) -> El {
                 })
                 .motion(Spring::NONE),
         )
+        .child(icon(glyph, 14.0).ml(12.0).color(t.text_secondary))
         .child(
             text(name)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate()
-                .pl(12.0)
+                .pl(8.0)
                 .font(if entry.dir { FOLDER } else { type_::BODY })
                 .color(t.text),
         )

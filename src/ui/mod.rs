@@ -1,7 +1,7 @@
 //! The view layer, split by surface: chrome, list, menu and modal.
 
 mod dialog;
-mod icons;
+pub(crate) mod icons;
 mod list;
 mod menu;
 mod sidebar;
