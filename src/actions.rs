@@ -51,7 +51,9 @@ pub(crate) fn select_path(s: &mut Fnav, path: &Path) {
 }
 
 pub(crate) fn up(s: &mut Fnav) {
-    if let Some(parent) = s.dir.parent().map(Path::to_path_buf) {
+    // A relative folder like "." has an empty parent; navigating there can't be scanned.
+    if let Some(parent) = s.dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let parent = parent.to_path_buf();
         navigate(s, parent);
     }
 }

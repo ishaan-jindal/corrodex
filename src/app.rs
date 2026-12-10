@@ -56,9 +56,15 @@ pub(crate) struct Fnav {
     pub(crate) revision: u64,
 }
 
+/// A folder argument as an absolute path, so going up always has a real parent: `.` and
+/// relative names resolve against the current folder.
+pub(crate) fn absolute(path: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&path).unwrap_or(path)
+}
+
 fn start_dir() -> PathBuf {
     if let Some(arg) = rune::extra_args().first() {
-        let path = PathBuf::from(arg);
+        let path = absolute(PathBuf::from(arg));
         if path.is_dir() {
             return path;
         }

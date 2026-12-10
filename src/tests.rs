@@ -7,7 +7,7 @@ use rune::{Env, Key, KeyEvent, Latest, Mods, Runtime};
 use crate::actions::{
     copy_selected, delete_selected, on_key, paste, rename_selected, select_path, submit_prompt,
 };
-use crate::app::{Clip, Fnav, PromptKind, apply_listing, apply_op_done, places_in};
+use crate::app::{Clip, Fnav, PromptKind, absolute, apply_listing, apply_op_done, places_in};
 use crate::files::{Entry, Listing, OpDone};
 use crate::ui::view;
 
@@ -378,6 +378,32 @@ fn places_only_include_dirs_that_exist() {
         .map(|place| place.name)
         .collect();
     assert_eq!(names, ["Home", "Downloads"]);
+
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn going_up_from_a_relative_folder_never_navigates_to_an_empty_path() {
+    let mut rt = runtime(fnav(PathBuf::from("."), Vec::new()));
+
+    press(&mut rt, Key::Backspace);
+
+    assert_eq!(rt.state.dir, PathBuf::from("."));
+    assert!(!rt.state.loading);
+}
+
+#[test]
+fn a_relative_folder_argument_resolves_to_an_absolute_path() {
+    let base = std::env::temp_dir().join(format!("corrodex-abs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("sub")).unwrap();
+    let real = std::fs::canonicalize(&base).unwrap();
+
+    assert_eq!(absolute(base.join("sub").join("..")), real);
+
+    // A path that can't be resolved is left as it was.
+    let missing = base.join("nope");
+    assert_eq!(absolute(missing.clone()), missing);
 
     std::fs::remove_dir_all(base).unwrap();
 }
