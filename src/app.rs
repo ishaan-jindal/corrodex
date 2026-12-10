@@ -1,7 +1,7 @@
 //! Application state and the frame lifecycle: the open folder, its listing, and the two
 //! latest-wins workers.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rune::{Latest, TextEdit, Tx, Waker};
 
@@ -40,6 +40,8 @@ pub(crate) struct Fnav {
     pub(crate) dir: PathBuf,
     pub(crate) entries: Vec<Entry>,
     pub(crate) selected: Option<PathBuf>,
+    /// The sidebar's shortcuts, resolved once at startup.
+    pub(crate) places: Vec<Entry>,
     pub(crate) error: Option<String>,
     pub(crate) loading: bool,
     pub(crate) show_hidden: bool,
@@ -64,6 +66,34 @@ fn start_dir() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| home())
 }
 
+fn place(name: &str, path: PathBuf) -> Entry {
+    Entry {
+        name: name.to_owned(),
+        path,
+        dir: true,
+        size: 0,
+    }
+}
+
+/// Home plus the usual subfolders that actually exist, in display order.
+pub(crate) fn places_in(home: &Path) -> Vec<Entry> {
+    let mut places = vec![place("Home", home.to_path_buf())];
+    for name in ["Downloads", "Documents", "Desktop"] {
+        let path = home.join(name);
+        if path.is_dir() {
+            places.push(place(name, path));
+        }
+    }
+    places
+}
+
+/// The sidebar's places: the home shortcuts plus the filesystem root.
+pub(crate) fn places() -> Vec<Entry> {
+    let mut places = places_in(&home());
+    places.push(place("Root", PathBuf::from("/")));
+    places
+}
+
 pub(crate) fn home() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -76,6 +106,7 @@ pub(crate) fn init() -> Fnav {
         dir: start_dir(),
         entries: Vec::new(),
         selected: None,
+        places: places(),
         error: None,
         loading: true,
         show_hidden: false,

@@ -19,16 +19,16 @@ pub(crate) fn body(s: &Fnav, t: tok::Theme) -> El {
             (None, false) => "This folder is empty".into(),
         };
         col()
-            .w_full()
             .grow(1.0)
+            .min_w(0.0)
             .min_h(0.0)
             .center()
             .child(text(message).font(type_::BODY).color(t.text_secondary))
     } else {
         col()
             .key("scroll")
-            .w_full()
             .grow(1.0)
+            .min_w(0.0)
             .min_h(0.0)
             .scroll(ScrollSpec {
                 stick_bottom: false,

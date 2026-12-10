@@ -4,7 +4,7 @@ use std::path::Path;
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
-use crate::app::{Clip, Fnav, Prompt, PromptKind, home, navigate, refresh, row_key};
+use crate::app::{Clip, Fnav, Prompt, PromptKind, navigate, refresh, row_key};
 use crate::files::{self, Entry, Op};
 
 pub(crate) fn selected_entry(s: &Fnav) -> Option<&Entry> {
@@ -54,10 +54,6 @@ pub(crate) fn up(s: &mut Fnav) {
     if let Some(parent) = s.dir.parent().map(Path::to_path_buf) {
         navigate(s, parent);
     }
-}
-
-pub(crate) fn go_home(s: &mut Fnav) {
-    navigate(s, home());
 }
 
 pub(crate) fn open_path(s: &mut Fnav, path: &Path) {

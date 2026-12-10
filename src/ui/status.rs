@@ -1,26 +1,22 @@
 //! The bottom bar: item count or status, and the selected item's actions.
 
 use rune::tok::{self, type_};
-use rune::{El, Tx, el, row, text};
+use rune::{El, Tx, row, text};
 
 use crate::actions::{
     copy_selected, copy_selected_path, delete_selected, paste, rename_selected, selected_entry,
 };
 use crate::app::Fnav;
+use crate::ui::icons;
 use crate::ui::theme::theme;
+use crate::ui::widgets::icon_button;
 
-fn action_button(label: &'static str, f: impl Fn(&mut Fnav, &mut Tx) + 'static) -> El {
-    let t = theme();
-    el().h(22.0)
-        .px(6.0)
-        .radius(4.0)
-        .center()
-        .hover(t.hover)
-        .press(t.press)
-        .role("button")
-        .label(label)
-        .child(text(label).font(type_::LABEL).color(t.text_secondary))
-        .on_press_tx(f)
+fn action_button(
+    label: &'static str,
+    glyph: &'static rune::Icon,
+    f: impl Fn(&mut Fnav, &mut Tx) + 'static,
+) -> El {
+    icon_button(label, glyph, theme().text_secondary, f)
 }
 
 pub(crate) fn status_bar(s: &Fnav, t: tok::Theme) -> El {
@@ -51,16 +47,24 @@ pub(crate) fn status_bar(s: &Fnav, t: tok::Theme) -> El {
     if !s.op_pending {
         if selected_entry(s).is_some() {
             actions = actions
-                .child(action_button("Rename", |s, _| rename_selected(s)))
-                .child(action_button("Copy", |s, _| copy_selected(s, false)))
-                .child(action_button("Cut", |s, _| copy_selected(s, true)))
-                .child(action_button("Delete", |s, _| delete_selected(s)))
-                .child(action_button("Copy path", |s, tx| {
+                .child(action_button("Rename", &icons::RENAME, |s, _| {
+                    rename_selected(s)
+                }))
+                .child(action_button("Copy", &icons::COPY, |s, _| {
+                    copy_selected(s, false)
+                }))
+                .child(action_button("Cut", &icons::CUT, |s, _| {
+                    copy_selected(s, true)
+                }))
+                .child(action_button("Delete", &icons::DELETE, |s, _| {
+                    delete_selected(s)
+                }))
+                .child(action_button("Copy path", &icons::LINK, |s, tx| {
                     copy_selected_path(s, tx)
                 }));
         }
         if s.clip.is_some() {
-            actions = actions.child(action_button("Paste", |s, _| paste(s)));
+            actions = actions.child(action_button("Paste", &icons::PASTE, |s, _| paste(s)));
         }
     }
 

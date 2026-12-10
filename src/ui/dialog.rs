@@ -5,7 +5,6 @@ use rune::{Color, El, Transition, col, el, oklch, row, text, text_input};
 
 use crate::actions::submit_prompt;
 use crate::app::{Fnav, PromptKind};
-use crate::ui::widgets::tool_button;
 
 /// The dimming layer, a sibling of the sheet so the two fades don't multiply.
 pub(crate) fn prompt_scrim(s: &Fnav) -> Option<El> {
@@ -94,7 +93,19 @@ pub(crate) fn prompt_sheet(s: &Fnav, t: tok::Theme) -> Option<El> {
             .w_full()
             .justify_end()
             .gap(8.0)
-            .child(tool_button("Cancel", |s| s.prompt = None))
+            .child(
+                el().h(28.0)
+                    .px(10.0)
+                    .radius(6.0)
+                    .center()
+                    .hover(t.hover)
+                    .press(t.press)
+                    .press_scale(0.97)
+                    .role("button")
+                    .label("Cancel")
+                    .child(text("Cancel").font(type_::LABEL).color(t.text))
+                    .on_press(|s: &mut Fnav| s.prompt = None),
+            )
             .child(confirm_button),
     );
 

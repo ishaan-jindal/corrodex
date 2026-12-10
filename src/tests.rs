@@ -7,7 +7,7 @@ use rune::{Env, Key, KeyEvent, Latest, Mods, Runtime};
 use crate::actions::{
     copy_selected, delete_selected, on_key, paste, rename_selected, select_path, submit_prompt,
 };
-use crate::app::{Clip, Fnav, PromptKind, apply_listing, apply_op_done};
+use crate::app::{Clip, Fnav, PromptKind, apply_listing, apply_op_done, places_in};
 use crate::files::{Entry, Listing, OpDone};
 use crate::ui::view;
 
@@ -20,11 +20,21 @@ fn entry(dir: &Path, name: &str) -> Entry {
     }
 }
 
+fn place(name: &str, path: &Path) -> Entry {
+    Entry {
+        name: name.to_owned(),
+        path: path.to_path_buf(),
+        dir: true,
+        size: 0,
+    }
+}
+
 fn fnav(dir: PathBuf, entries: Vec<Entry>) -> Fnav {
     Fnav {
         dir,
         entries,
         selected: None,
+        places: Vec::new(),
         error: None,
         loading: false,
         show_hidden: false,
@@ -338,6 +348,38 @@ fn enter_opens_a_folder_and_backspace_returns() {
     press(&mut rt, Key::Backspace);
     assert_eq!(rt.state.dir, dir);
     assert!(rt.state.loading);
+}
+
+#[test]
+fn clicking_a_place_navigates_to_it() {
+    let dir = PathBuf::from("/corrodex/a");
+    let other = PathBuf::from("/corrodex/b");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    state.selected = Some(dir.join("a.txt"));
+    state.places = vec![place("Home", &dir), place("Other", &other)];
+    let mut rt = runtime(state);
+
+    click(&mut rt, "place-Other");
+
+    assert_eq!(rt.state.dir, other);
+    assert!(rt.state.entries.is_empty());
+    assert!(rt.state.selected.is_none());
+    assert!(rt.state.loading);
+}
+
+#[test]
+fn places_only_include_dirs_that_exist() {
+    let base = std::env::temp_dir().join(format!("corrodex-places-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("Downloads")).unwrap();
+
+    let names: Vec<String> = places_in(&base)
+        .into_iter()
+        .map(|place| place.name)
+        .collect();
+    assert_eq!(names, ["Home", "Downloads"]);
+
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 #[test]
