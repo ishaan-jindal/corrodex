@@ -1,24 +1,27 @@
 //! Small controls shared by more than one surface.
 
-use rune::tok::type_;
-use rune::{El, el, text};
+use rune::{Color, El, Icon, Tx, el, icon};
 
 use crate::app::Fnav;
 use crate::ui::theme::theme;
 
-/// A ghost button: no fill at rest, white overlay on hover and press.
-pub(crate) fn tool_button(label: impl Into<String>, f: impl Fn(&mut Fnav) + 'static) -> El {
+/// A ghost icon button: no fill at rest, white overlay on hover and press. The label is for
+/// assistive tech; the glyph is the only visible content.
+pub(crate) fn icon_button(
+    label: &'static str,
+    glyph: &'static Icon,
+    color: Color,
+    f: impl Fn(&mut Fnav, &mut Tx) + 'static,
+) -> El {
     let t = theme();
-    let label = label.into();
-    el().h(28.0)
-        .px(10.0)
+    el().size(26.0, 26.0)
         .radius(6.0)
         .center()
         .hover(t.hover)
         .press(t.press)
-        .press_scale(0.97)
+        .press_scale(0.94)
         .role("button")
-        .label(label.clone())
-        .child(text(label).font(type_::LABEL).color(t.text))
-        .on_press(f)
+        .label(label)
+        .child(icon(glyph, 16.0).color(color))
+        .on_press_tx(f)
 }

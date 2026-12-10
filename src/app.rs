@@ -1,7 +1,7 @@
 //! Application state and the frame lifecycle: the open folder, its listing, and the two
 //! latest-wins workers.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rune::{Latest, TextEdit, Tx, Waker};
 
@@ -40,6 +40,8 @@ pub(crate) struct Fnav {
     pub(crate) dir: PathBuf,
     pub(crate) entries: Vec<Entry>,
     pub(crate) selected: Option<PathBuf>,
+    /// The sidebar's shortcuts, resolved once at startup.
+    pub(crate) places: Vec<Entry>,
     pub(crate) error: Option<String>,
     pub(crate) loading: bool,
     pub(crate) show_hidden: bool,
@@ -54,14 +56,48 @@ pub(crate) struct Fnav {
     pub(crate) revision: u64,
 }
 
+/// A folder argument as an absolute path, so going up always has a real parent: `.` and
+/// relative names resolve against the current folder.
+pub(crate) fn absolute(path: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&path).unwrap_or(path)
+}
+
 fn start_dir() -> PathBuf {
     if let Some(arg) = rune::extra_args().first() {
-        let path = PathBuf::from(arg);
+        let path = absolute(PathBuf::from(arg));
         if path.is_dir() {
             return path;
         }
     }
     std::env::current_dir().unwrap_or_else(|_| home())
+}
+
+fn place(name: &str, path: PathBuf) -> Entry {
+    Entry {
+        name: name.to_owned(),
+        path,
+        dir: true,
+        size: 0,
+    }
+}
+
+/// Home plus the usual subfolders that actually exist, in display order.
+pub(crate) fn places_in(home: &Path) -> Vec<Entry> {
+    let mut places = vec![place("Home", home.to_path_buf())];
+    for name in ["Downloads", "Documents", "Desktop"] {
+        let path = home.join(name);
+        if path.is_dir() {
+            places.push(place(name, path));
+        }
+    }
+    places
+}
+
+/// The sidebar's places: the home shortcuts plus the filesystem root.
+pub(crate) fn places() -> Vec<Entry> {
+    let mut places = places_in(&home());
+    places.push(place("Root", PathBuf::from("/")));
+    places
 }
 
 pub(crate) fn home() -> PathBuf {
@@ -76,6 +112,7 @@ pub(crate) fn init() -> Fnav {
         dir: start_dir(),
         entries: Vec::new(),
         selected: None,
+        places: places(),
         error: None,
         loading: true,
         show_hidden: false,
