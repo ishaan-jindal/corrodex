@@ -13,7 +13,8 @@ pub(crate) fn selected_entry(s: &Fnav) -> Option<&Entry> {
 }
 
 pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
-    let len = s.entries.len() as isize;
+    let visible = s.visible_indices();
+    let len = visible.len() as isize;
     if len == 0 {
         s.selected = None;
         return;
@@ -21,13 +22,13 @@ pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
     let current = s
         .selected
         .as_ref()
-        .and_then(|path| s.entries.iter().position(|e| &e.path == path));
+        .and_then(|path| visible.iter().position(|&i| &s.entries[i].path == path));
     let next = match (current, delta) {
         (Some(i), _) => (i as isize + delta).rem_euclid(len) as usize,
         (None, d) if d > 0 => 0,
         (None, _) => (len - 1) as usize,
     };
-    s.selected = Some(s.entries[next].path.clone());
+    s.selected = Some(s.entries[visible[next]].path.clone());
 }
 
 pub(crate) fn reveal_selected(s: &Fnav, tx: &mut Tx) {
@@ -131,6 +132,15 @@ pub(crate) fn toggle_hidden(s: &mut Fnav) {
     refresh(s);
 }
 
+pub(crate) fn focus_search(s: &mut Fnav) {
+    s.search.focused = true;
+    s.search.set_selection(0, s.search.text.len());
+}
+
+pub(crate) fn clear_search(s: &mut Fnav) {
+    s.search.clear();
+}
+
 // ── Prompts ───────────────────────────────────────────────────────────────────────────────────
 
 fn open_name_prompt(s: &mut Fnav, kind: PromptKind, initial: String) {
@@ -232,6 +242,10 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.prompt.is_some() || s.op_pending {
         return false;
     }
+    if ev.key == Key::Escape && !s.search.text.is_empty() {
+        clear_search(s);
+        return true;
+    }
     match ev.key {
         Key::Down => {
             move_selection(s, 1);
@@ -260,6 +274,7 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('v') => paste(s),
         Key::Command('h') => toggle_hidden(s),
         Key::Command('r') => refresh(s),
+        Key::Command('f') => focus_search(s),
         _ => return false,
     }
     true

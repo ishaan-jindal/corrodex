@@ -45,6 +45,8 @@ pub(crate) struct Fnav {
     pub(crate) error: Option<String>,
     pub(crate) loading: bool,
     pub(crate) show_hidden: bool,
+    /// The search field: its text filters the listing, its focus routes typing to it.
+    pub(crate) search: TextEdit,
     pub(crate) clip: Option<Clip>,
     pub(crate) menu: Option<Menu>,
     pub(crate) prompt: Option<Prompt>,
@@ -54,6 +56,16 @@ pub(crate) struct Fnav {
     pub(crate) scan: Latest<Listing>,
     /// Bumped per landed listing so the virtual list re-reads same-folder refreshes.
     pub(crate) revision: u64,
+}
+
+impl Fnav {
+    /// The indices of the entries the search text matches, in listing order.
+    pub(crate) fn visible_indices(&self) -> Vec<usize> {
+        let query = self.search.text.to_lowercase();
+        (0..self.entries.len())
+            .filter(|&i| self.entries[i].name.to_lowercase().contains(&query))
+            .collect()
+    }
 }
 
 /// A folder argument as an absolute path, so going up always has a real parent: `.` and
@@ -107,6 +119,7 @@ pub(crate) fn init() -> Fnav {
         error: None,
         loading: true,
         show_hidden: false,
+        search: TextEdit::default(),
         clip: None,
         menu: None,
         prompt: None,
@@ -194,6 +207,16 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
         if apply_op_done(s, done) {
             refresh(s);
         }
+        changed = true;
+    }
+
+    // A selection the search hides is cleared, so it never acts on an invisible row.
+    let visible = s.visible_indices();
+    if s.selected
+        .as_ref()
+        .is_some_and(|selected| !visible.iter().any(|&i| &s.entries[i].path == selected))
+    {
+        s.selected = None;
         changed = true;
     }
 

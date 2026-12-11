@@ -27,7 +27,7 @@ pub(crate) fn status_bar(s: &Fnav, t: tok::Theme) -> El {
     } else if s.loading {
         "Loading…".into()
     } else {
-        let count = s.entries.len();
+        let count = s.visible_indices().len();
         let mut text = if count == 1 {
             "1 item".to_owned()
         } else {

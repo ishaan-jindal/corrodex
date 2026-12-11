@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rune::{Env, Key, KeyEvent, Latest, Mods, Runtime};
+use rune::{Env, Key, KeyEvent, Latest, Mods, Runtime, TextEdit};
 
 use crate::actions::{
     copy_selected, delete_selected, on_key, rename_selected, select_path, submit_prompt,
@@ -30,6 +30,7 @@ fn fnav(dir: PathBuf, entries: Vec<Entry>) -> Fnav {
         error: None,
         loading: false,
         show_hidden: false,
+        search: TextEdit::default(),
         clip: None,
         menu: None,
         prompt: None,
@@ -44,6 +45,7 @@ fn fnav(dir: PathBuf, entries: Vec<Entry>) -> Fnav {
 fn runtime(state: Fnav) -> Runtime<Fnav> {
     let mut rt = Runtime::new(state, view, (760.0, 520.0), Env::new(true, 1.0));
     rt.on_key = Some(on_key);
+    rt.poll = Some(crate::app::poll);
     rt.frame(0.0);
     rt
 }
@@ -613,4 +615,68 @@ fn copy_and_cut_set_a_single_item_clipboard() {
     let clip = s.clip.as_ref().expect("a clipboard");
     assert_eq!(clip.path, target);
     assert!(clip.cut);
+}
+
+#[test]
+fn search_clears_a_selection_it_hides() {
+    let dir = PathBuf::from("/corrodex/a");
+    let entries = || vec![entry(&dir, "alpha.txt"), entry(&dir, "beta.txt")];
+
+    let mut state = fnav(dir.clone(), entries());
+    state.selected = Some(dir.join("beta.txt"));
+    state.search.text = "be".into();
+    let rt = runtime(state);
+    assert_eq!(
+        rt.state.selected.as_deref(),
+        Some(dir.join("beta.txt").as_path())
+    );
+
+    let mut state = fnav(dir.clone(), entries());
+    state.selected = Some(dir.join("alpha.txt"));
+    state.search.text = "be".into();
+    let rt = runtime(state);
+    assert!(rt.state.selected.is_none());
+}
+
+#[test]
+fn escape_clears_the_search() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir, Vec::new());
+    state.search.text = "alp".into();
+    let mut rt = runtime(state);
+
+    press(&mut rt, Key::Escape);
+
+    assert!(rt.state.search.text.is_empty());
+}
+
+#[test]
+fn cmd_f_focuses_the_search_field() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir, Vec::new()));
+
+    press(&mut rt, Key::Command('f'));
+
+    assert!(rt.state.search.focused);
+}
+
+#[test]
+fn typing_in_the_search_field_filters_and_escape_clears() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![entry(&dir, "alpha.txt"), entry(&dir, "beta.txt")],
+    );
+    state.search.focused = true;
+    let mut rt = runtime(state);
+
+    press(&mut rt, Key::Text("be".into()));
+
+    assert_eq!(rt.state.search.text, "be");
+    assert!(rt.find("entry-beta.txt").is_some());
+    assert!(rt.find("entry-alpha.txt").is_none());
+
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.search.text.is_empty());
+    assert!(!rt.state.search.focused);
 }
