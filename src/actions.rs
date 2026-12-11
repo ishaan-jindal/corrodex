@@ -6,6 +6,7 @@ use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::app::{
     Clip, Fnav, Prompt, PromptKind, absolute, home, navigate, refresh, resolve_path, row_key,
+    toggle_pin,
 };
 use crate::files::{self, Entry, Op};
 
@@ -134,6 +135,18 @@ pub(crate) fn toggle_hidden(s: &mut Fnav) {
     refresh(s);
 }
 
+/// Pins the selected folder to the sidebar, or unpins it.
+pub(crate) fn pin_selected(s: &mut Fnav) {
+    if let Some(path) = s.selected_dir().map(Path::to_path_buf) {
+        toggle_pin(s, &path);
+    }
+}
+
+/// Whether a folder is on the sidebar's pinned list.
+pub(crate) fn is_pinned(s: &Fnav, path: &Path) -> bool {
+    s.pinned.iter().any(|pinned| pinned == path)
+}
+
 pub(crate) fn focus_search(s: &mut Fnav) {
     s.search.focused = true;
     s.search.set_selection(0, s.search.text.len());
@@ -177,6 +190,7 @@ fn open_name_prompt(s: &mut Fnav, kind: PromptKind, initial: String) {
         edit,
         target: None,
         name: String::new(),
+        items: None,
     });
 }
 
@@ -198,11 +212,20 @@ pub(crate) fn delete_selected(s: &mut Fnav) {
     };
     let mut edit = TextEdit::new("");
     edit.focused = false;
+    let items = if entry.dir {
+        s.dir_stats
+            .as_ref()
+            .filter(|stats| stats.path == entry.path)
+            .map(|stats| stats.items)
+    } else {
+        None
+    };
     s.prompt = Some(Prompt {
         kind: PromptKind::Delete,
         edit,
         target: Some(entry.path.clone()),
         name: entry.name.clone(),
+        items,
     });
 }
 
@@ -272,6 +295,11 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         return false;
+    }
+    // The keycap the filter field advertises. A focused field keeps its own slash.
+    if !s.search.focused && matches!(&ev.key, Key::Text(text) if text == "/") {
+        focus_search(s);
+        return true;
     }
     if ev.key == Key::Escape && !s.search.text.is_empty() {
         clear_search(s);
