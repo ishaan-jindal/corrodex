@@ -1,75 +1,108 @@
-//! The top bar: navigation, the address field, and folder actions.
+//! The top bar: history, the address field, the filter, and folder actions.
 
-use rune::tok::{self, type_};
-use rune::{El, Key, KeyEvent, Tx, el, row, text_input};
+use rune::{El, Key, KeyEvent, Tx, el, icon, row, text, text_input};
 
-use crate::actions::{copy_current_path, new_folder, submit_address, toggle_hidden, up};
-use crate::app::{Fnav, refresh};
+use crate::actions::{
+    clear_search, copy_current_path, new_folder, submit_address, toggle_hidden, up,
+};
+use crate::app::{Fnav, back, forward, refresh};
 use crate::ui::icons;
+use crate::ui::theme::{FIELD_BG, FIELD_BORDER, KEYCAP, META, MUTED, SECONDARY, TOOLBAR_HEIGHT};
 use crate::ui::widgets::icon_button;
 
-pub(crate) fn toolbar(s: &Fnav, t: tok::Theme) -> El {
-    let hidden = icon_button(
-        if s.show_hidden {
-            "Hide hidden"
-        } else {
-            "Show hidden"
-        },
-        if s.show_hidden {
-            &icons::EYE_OFF
-        } else {
-            &icons::EYE
-        },
-        t.text_secondary,
-        |s, _| toggle_hidden(s),
-    );
+pub(crate) fn toolbar(s: &Fnav) -> El {
     row()
         .w_full()
-        .h(50.0)
-        .px(14.0)
-        .gap(10.0)
+        .h(TOOLBAR_HEIGHT)
+        .pl(18.0)
+        .pr(18.0)
         .center_y()
-        .child(icon_button("Up", &icons::UP, t.text_secondary, |s, _| {
-            up(s)
-        }))
-        .child(address_field(s, t))
-        .child(el().w(1.0).h(30.0).fill(t.separator))
-        .child(icon_button(
-            "New folder",
-            &icons::NEW_FOLDER,
-            t.text_secondary,
-            |s, _| new_folder(s),
-        ))
-        .child(hidden)
-        .child(icon_button(
-            "Refresh",
-            &icons::REFRESH,
-            t.text_secondary,
-            |s, _| refresh(s),
-        ))
+        .child(
+            row()
+                .gap(12.0)
+                .center_y()
+                .child(icon_button(
+                    "Back",
+                    &icons::CHEVRON_LEFT,
+                    18.0,
+                    SECONDARY,
+                    |s, _| back(s),
+                ))
+                .child(icon_button(
+                    "Forward",
+                    &icons::CHEVRON_RIGHT,
+                    18.0,
+                    SECONDARY,
+                    |s, _| forward(s),
+                ))
+                .child(icon_button("Up", &icons::UP, 18.0, SECONDARY, |s, _| up(s))),
+        )
+        .child(address_field(s).ml(15.0).mr(6.0))
+        .child(filter_field(s))
+        .child(
+            el().w(1.0)
+                .h(24.0)
+                .fill(crate::ui::theme::SEPARATOR)
+                .ml(12.0)
+                .mr(16.0),
+        )
+        .child(
+            row()
+                .gap(12.0)
+                .center_y()
+                .child(icon_button(
+                    "New folder",
+                    &icons::FOLDER_PLUS,
+                    16.0,
+                    SECONDARY,
+                    |s, _| new_folder(s),
+                ))
+                .child(icon_button(
+                    if s.show_hidden {
+                        "Hide hidden"
+                    } else {
+                        "Show hidden"
+                    },
+                    if s.show_hidden {
+                        &icons::EYE_OFF
+                    } else {
+                        &icons::EYE
+                    },
+                    16.0,
+                    SECONDARY,
+                    |s, _| toggle_hidden(s),
+                ))
+                .child(icon_button(
+                    "Refresh",
+                    &icons::ROTATE_CW,
+                    16.0,
+                    SECONDARY,
+                    |s, _| refresh(s),
+                )),
+        )
 }
 
-/// The editable path: the row carries the field chrome, the copy glyph sits at its right edge.
-fn address_field(s: &Fnav, t: tok::Theme) -> El {
+/// The editable path: the field chrome, the copy glyph at its right edge.
+fn address_field(s: &Fnav) -> El {
     row()
         .key("address-field")
         .grow(1.0)
         .min_w(0.0)
-        .h(30.0)
-        .px(12.0)
-        .gap(4.0)
+        .h(34.0)
+        .pl(12.0)
+        .pr(6.0)
         .center_y()
-        .radius(7.0)
-        .fill(t.bg)
-        .border(1.0, t.card_border)
+        .radius(8.0)
+        .fill(FIELD_BG)
+        .border(1.0, FIELD_BORDER)
         .child(
-            text_input(&s.address, type_::BODY)
+            text_input(&s.address, META)
                 .key("address")
+                .label("Address")
                 .single_line()
                 .grow(1.0)
                 .min_w(0.0)
-                .h(24.0)
-                .color(t.text)
+                .color(crate::ui::theme::TEXT)
                 .on_edit(|s: &mut Fnav| &mut s.address)
                 .on_submit(|s: &mut Fnav, _| submit_address(s))
                 // Escape puts the folder back; the field then drops focus itself.
@@ -83,7 +116,48 @@ fn address_field(s: &Fnav, t: tok::Theme) -> El {
         .child(icon_button(
             "Copy path",
             &icons::COPY,
-            t.text_secondary,
+            16.0,
+            SECONDARY,
             |s, tx| copy_current_path(s, tx),
         ))
+}
+
+/// The filter: the search glyph, the field, and the slash keycap that focuses it.
+fn filter_field(s: &Fnav) -> El {
+    row()
+        .w(210.0)
+        .h(34.0)
+        .pl(15.0)
+        .pr(12.0)
+        .gap(7.0)
+        .center_y()
+        .radius(8.0)
+        .fill(FIELD_BG)
+        .border(1.0, FIELD_BORDER)
+        .child(icon(&icons::SEARCH, 16.0).color(SECONDARY))
+        .child(
+            text_input(&s.search, META)
+                .key("search")
+                .single_line()
+                .grow(1.0)
+                .min_w(0.0)
+                .color(crate::ui::theme::TEXT)
+                .label("Filter")
+                .placeholder("Filter", MUTED)
+                .on_edit(|s: &mut Fnav| &mut s.search)
+                // Escape clears the text; the field's own Escape then drops focus.
+                .on_input_key(|s: &mut Fnav, ev: &KeyEvent, _: &mut Tx| {
+                    if ev.key == Key::Escape {
+                        clear_search(s);
+                    }
+                    false
+                }),
+        )
+        .child(
+            el().size(18.0, 18.0)
+                .radius(4.0)
+                .center()
+                .border(1.0, FIELD_BORDER)
+                .child(text("/").font(KEYCAP).color(MUTED)),
+        )
 }

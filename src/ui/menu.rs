@@ -1,14 +1,18 @@
 //! The context menu, its pointer anchor, and the click-away scrim.
 
-use rune::tok::{self, type_};
-use rune::{Align, Color, El, PointerPress, Side, Transition, Tx, Vec2, col, el, row, text};
+use rune::{
+    Align, Color, El, Icon, PointerPress, Side, Transition, Tx, Vec2, col, el, icon, row, text,
+};
 
 use crate::actions::{
-    copy_selected, copy_selected_path, delete_selected, new_folder, open_path, paste,
-    rename_selected, toggle_hidden,
+    copy_selected_path, delete_selected, is_pinned, new_folder, open_path, paste, rename_selected,
+    toggle_hidden,
 };
-use crate::app::{Fnav, Menu, refresh};
-use crate::ui::theme::theme;
+use crate::app::{Fnav, Menu, refresh, toggle_pin};
+use crate::ui::icons;
+use crate::ui::theme::{
+    FIELD_BORDER, MENU, MENU_BG, MENU_BORDER, MENU_HOVER, MENU_ICON, MUTED, SHORTCUT, TEXT, theme,
+};
 
 /// Open the menu for a secondary press that no row or control claimed.
 pub(crate) fn open_background(s: &mut Fnav, p: PointerPress, tx: &mut Tx) {
@@ -44,17 +48,16 @@ pub(crate) fn menu_scrim(s: &Fnav) -> Option<El> {
     )
 }
 
-pub(crate) fn context_menu(s: &Fnav, t: tok::Theme) -> Option<El> {
+pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
     let menu = s.menu.as_ref()?;
     let mut panel = col()
         .key("context")
-        .w(190.0)
-        .padding(4.0)
-        .gap(1.0)
-        .radius(8.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
-        .shadow(8.0, 24.0, t.shadow)
+        .w(220.0)
+        .padding(6.0)
+        .radius(12.0)
+        .fill(MENU_BG)
+        .border(1.0, MENU_BORDER)
+        .shadow(8.0, 24.0, theme().shadow)
         .role("menu")
         .label(if menu.target.is_some() {
             "Actions"
@@ -70,40 +73,74 @@ pub(crate) fn context_menu(s: &Fnav, t: tok::Theme) -> Option<El> {
     match &menu.target {
         Some(path) => {
             let entry = s.entries.iter().find(|e| &e.path == path)?;
+            let dir = entry.dir;
             let target = entry.path.clone();
-            panel = panel
-                .child(menu_item("menu-open", "Open", move |s, _| {
-                    open_path(s, &target)
-                }))
-                .child(menu_item("menu-rename", "Rename", |s, _| {
-                    rename_selected(s)
-                }))
-                .child(el().h(1.0).w_full().my(4.0).fill(t.separator))
-                .child(menu_item("menu-copy", "Copy", |s, _| {
-                    copy_selected(s, false)
-                }))
-                .child(menu_item("menu-cut", "Cut", |s, _| copy_selected(s, true)));
-            if s.clip.is_some() {
-                panel = panel.child(menu_item("menu-paste", "Paste", |s, _| paste(s)));
+            panel = panel.child(menu_item(
+                "menu-open",
+                "Open",
+                &icons::FOLDER,
+                Some("Enter"),
+                move |s, _| open_path(s, &target),
+            ));
+            if dir {
+                let target = entry.path.clone();
+                let pinned = is_pinned(s, &target);
+                panel = panel.child(menu_item(
+                    "menu-pin",
+                    if pinned {
+                        "Unpin from sidebar"
+                    } else {
+                        "Pin to sidebar"
+                    },
+                    &icons::PIN,
+                    None,
+                    move |s, _| toggle_pin(s, &target),
+                ));
             }
             panel = panel
-                .child(menu_item("menu-copy-path", "Copy path", |s, tx| {
-                    copy_selected_path(s, tx)
-                }))
-                .child(el().h(1.0).w_full().my(4.0).fill(t.separator))
-                .child(menu_item("menu-delete", "Delete", |s, _| {
-                    delete_selected(s)
-                }));
+                .child(separator())
+                .child(menu_item(
+                    "menu-rename",
+                    "Rename",
+                    &icons::PENCIL,
+                    Some("F2"),
+                    |s, _| rename_selected(s),
+                ))
+                .child(menu_item(
+                    "menu-copy-path",
+                    "Copy path",
+                    &icons::COPY,
+                    None,
+                    |s, tx| copy_selected_path(s, tx),
+                ))
+                .child(separator())
+                .child(menu_item(
+                    "menu-delete",
+                    "Delete",
+                    &icons::TRASH,
+                    Some("Del"),
+                    |s, _| delete_selected(s),
+                ));
         }
         None => {
-            panel = panel.child(menu_item("menu-new-folder", "New folder", |s, _| {
-                new_folder(s)
-            }));
+            panel = panel.child(menu_item(
+                "menu-new-folder",
+                "New folder",
+                &icons::FOLDER_PLUS,
+                None,
+                |s, _| new_folder(s),
+            ));
             if s.clip.is_some() {
-                panel = panel.child(menu_item("menu-paste", "Paste", |s, _| paste(s)));
+                panel = panel.child(menu_item(
+                    "menu-paste",
+                    "Paste",
+                    &icons::CLIPBOARD_PASTE,
+                    None,
+                    |s, _| paste(s),
+                ));
             }
             panel = panel
-                .child(el().h(1.0).w_full().my(4.0).fill(t.separator))
+                .child(separator())
                 .child(menu_item(
                     "menu-hidden",
                     if s.show_hidden {
@@ -111,36 +148,66 @@ pub(crate) fn context_menu(s: &Fnav, t: tok::Theme) -> Option<El> {
                     } else {
                         "Show hidden"
                     },
+                    if s.show_hidden {
+                        &icons::EYE_OFF
+                    } else {
+                        &icons::EYE
+                    },
+                    None,
                     |s, _| toggle_hidden(s),
                 ))
-                .child(menu_item("menu-refresh", "Refresh", |s, _| refresh(s)));
+                .child(menu_item(
+                    "menu-refresh",
+                    "Refresh",
+                    &icons::ROTATE_CW,
+                    None,
+                    |s, _| refresh(s),
+                ));
         }
     }
 
     Some(panel)
 }
 
+fn separator() -> El {
+    el().h(1.0).w_full().my(6.0).fill(FIELD_BORDER)
+}
+
 fn menu_item(
     key: &'static str,
     label: &'static str,
+    glyph: &'static Icon,
+    shortcut: Option<&'static str>,
     f: impl Fn(&mut Fnav, &mut Tx) + 'static,
 ) -> El {
     let t = theme();
-    row()
+    let mut item = row()
         .key(key)
         .w_full()
-        .h(28.0)
+        .h(32.0)
         .px(10.0)
-        .radius(5.0)
+        .radius(8.0)
         .center_y()
-        .hover(t.hover)
+        .fill(Color::TRANSPARENT)
+        .hover(MENU_HOVER)
         .press(t.press)
         .role("menuitem")
         .label(label)
-        .child(text(label).font(type_::BODY).color(t.text))
-        // No tx.instant(): the menu's exit scale/fade plays on close.
-        .on_press_tx(move |s: &mut Fnav, tx: &mut Tx| {
-            s.menu = None;
-            f(s, tx);
-        })
+        .child(icon(glyph, 16.0).mr(10.0).color(MENU_ICON))
+        .child(
+            text(label)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
+                .font(MENU)
+                .color(TEXT),
+        );
+    if let Some(shortcut) = shortcut {
+        item = item.child(text(shortcut).font(SHORTCUT).color(MUTED));
+    }
+    // No tx.instant(): the menu's exit scale/fade plays on close.
+    item.on_press_tx(move |s: &mut Fnav, tx: &mut Tx| {
+        s.menu = None;
+        f(s, tx);
+    })
 }

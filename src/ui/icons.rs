@@ -1,111 +1,153 @@
-//! The app's icon set: 16 pt stroke glyphs drawn in the element's colour.
+//! The app's icon set: Lucide glyphs, 24 pt viewBox, drawn in the element's colour.
 
 use rune::Icon;
 
-/// Every glyph in the set shares one 16 pt viewBox.
+/// Every glyph in the set shares Lucide's 24 pt viewBox and stroke.
 const fn glyph(name: &'static str, body: &'static str) -> Icon {
     Icon {
         name,
-        view: 16.0,
+        view: 24.0,
         body,
     }
 }
 
-pub(crate) static UP: Icon = glyph(
-    "up",
-    r#"<path d="M8 13.5V2.5M3.25 7.25L8 2.5L12.75 7.25" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+pub(crate) static CHEVRON_LEFT: Icon = glyph(
+    "chevron-left",
+    r#"<path d="m15 18-6-6 6-6" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
-pub(crate) static NEW_FOLDER: Icon = glyph(
-    "new-folder",
-    r#"<path d="M1.75 4.5C1.75 3.95 2.2 3.5 2.75 3.5H6L7.5 5H13.25C13.8 5 14.25 5.45 14.25 6V12C14.25 12.55 13.8 13 13.25 13H2.75C2.2 13 1.75 12.55 1.75 12V4.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M8 7.25V10.75M6.25 9H9.75" stroke="currentColor" stroke-linecap="round"/>"#,
+pub(crate) static CHEVRON_RIGHT: Icon = glyph(
+    "chevron-right",
+    r#"<path d="m9 18 6-6-6-6" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+
+pub(crate) static UP: Icon = glyph(
+    "arrow-up",
+    r#"<path d="m5 12 7-7 7 7" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 19V5" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+
+pub(crate) static FOLDER_PLUS: Icon = glyph(
+    "folder-plus",
+    r#"<path d="M12 10v6" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 13h6" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
 pub(crate) static EYE: Icon = glyph(
     "eye",
-    r#"<path d="M1.5 8C3.5 4.75 5.6 3.5 8 3.5C10.4 3.5 12.5 4.75 14.5 8C12.5 11.25 10.4 12.5 8 12.5C5.6 12.5 3.5 11.25 1.5 8Z" stroke="currentColor" stroke-linejoin="round"/><circle cx="8" cy="8" r="1.75" stroke="currentColor"/>"#,
+    r#"<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
 pub(crate) static EYE_OFF: Icon = glyph(
     "eye-off",
-    r#"<path d="M1.5 8C3.5 4.75 5.6 3.5 8 3.5C10.4 3.5 12.5 4.75 14.5 8C12.5 11.25 10.4 12.5 8 12.5C5.6 12.5 3.5 11.25 1.5 8Z" stroke="currentColor" stroke-linejoin="round"/><circle cx="8" cy="8" r="1.75" stroke="currentColor"/><path d="M2.5 2.5L13.5 13.5" stroke="currentColor" stroke-linecap="round"/>"#,
+    r#"<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m2 2 20 20" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
-pub(crate) static REFRESH: Icon = glyph(
-    "refresh",
-    r#"<polyline points="15.33 2.67 15.33 6.67 11.33 6.67" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.66 10A6 6 0 1 1 12.25 3.76L15.33 6.67" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+pub(crate) static ROTATE_CW: Icon = glyph(
+    "rotate-cw",
+    r#"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 3v5h-5" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
-pub(crate) static RENAME: Icon = glyph(
-    "rename",
-    r#"<path d="M2.5 13.5L2.9 11L10.9 3C11.4 2.5 12.2 2.5 12.7 3L13 3.3C13.5 3.8 13.5 4.6 13 5.1L5 13.1L2.5 13.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M9.5 4.5L11.5 6.5" stroke="currentColor" stroke-linecap="round"/>"#,
+pub(crate) static SEARCH: Icon = glyph(
+    "search",
+    r#"<circle cx="11" cy="11" r="8" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m21 21-4.3-4.3" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
 pub(crate) static COPY: Icon = glyph(
     "copy",
-    r#"<rect x="6" y="6" width="8.66" height="8.66" rx="1.33" stroke="currentColor"/><path d="M3.33 10H2.67C1.93 10 1.34 9.4 1.34 8.67V2.67C1.34 1.93 1.93 1.34 2.67 1.34H8.67C9.4 1.34 10 1.93 10 2.67V3.33" stroke="currentColor" stroke-linecap="round"/>"#,
+    r#"<rect x="8" y="8" width="14" height="14" rx="2" ry="2" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
-pub(crate) static CUT: Icon = glyph(
-    "cut",
-    r#"<circle cx="4" cy="11.5" r="1.75" stroke="currentColor"/><circle cx="4" cy="4.5" r="1.75" stroke="currentColor"/><path d="M5.3 5.6L13 12.5M5.3 10.4L13 3.5" stroke="currentColor" stroke-linecap="round"/>"#,
+pub(crate) static SCISSORS: Icon = glyph(
+    "scissors",
+    r#"<circle cx="6" cy="6" r="3" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.12 8.12 12 12" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 4 8.12 15.88" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="18" r="3" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.8 14.8 20 20" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
-pub(crate) static DELETE: Icon = glyph(
-    "delete",
-    r#"<path d="M2.5 4.5H13.5M5.5 4.5V2.75C5.5 2.34 5.84 2 6.25 2H9.75C10.16 2 10.5 2.34 10.5 2.75V4.5M4 4.5L4.65 13.1C4.7 13.6 5.11 14 5.62 14H10.38C10.89 14 11.3 13.6 11.35 13.1L12 4.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.5 7V11.5M9.5 7V11.5" stroke="currentColor" stroke-linecap="round"/>"#,
+pub(crate) static PENCIL: Icon = glyph(
+    "pencil",
+    r#"<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m15 5 4 4" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
-pub(crate) static LINK: Icon = glyph(
-    "link",
-    r#"<path d="M6.5 9.5L9.5 6.5" stroke="currentColor" stroke-linecap="round"/><path d="M7.25 4.75L8.75 3.25A2.47 2.47 0 0 1 12.25 6.75L10.75 8.25" stroke="currentColor" stroke-linecap="round"/><path d="M8.75 11.25L7.25 12.75A2.47 2.47 0 0 1 3.75 9.25L5.25 7.75" stroke="currentColor" stroke-linecap="round"/>"#,
+pub(crate) static TRASH: Icon = glyph(
+    "trash",
+    r#"<path d="M3 6h18" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
-pub(crate) static PASTE: Icon = glyph(
-    "paste",
-    r#"<rect x="3.5" y="2.5" width="9" height="12" rx="1.5" stroke="currentColor"/><rect x="6" y="1.25" width="4" height="2.5" rx="0.75" stroke="currentColor"/>"#,
+pub(crate) static PIN: Icon = glyph(
+    "pin",
+    r#"<path d="M12 17v5" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+
+pub(crate) static CLOCK: Icon = glyph(
+    "clock",
+    r#"<circle cx="12" cy="12" r="10" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><polyline points="12 6 12 12 16 14" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+
+pub(crate) static CLIPBOARD_PASTE: Icon = glyph(
+    "clipboard-paste",
+    r#"<path d="M12 14h8" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 4h2a2 2 0 0 1 2 2v2.37" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m17 17 3-3-3-3" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-.37" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect x="8" y="2" width="8" height="4" rx="1" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+
+// ── Places ───────────────────────────────────────────────────────────────────────────────────
+
+pub(crate) static HOUSE: Icon = glyph(
+    "house",
+    r#"<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+
+pub(crate) static DOWNLOAD: Icon = glyph(
+    "download",
+    r#"<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><polyline points="7 10 12 15 17 10" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="12" x2="12" y1="15" y2="3" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+
+pub(crate) static MONITOR: Icon = glyph(
+    "monitor",
+    r#"<rect x="2" y="3" width="20" height="14" rx="2" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="8" x2="16" y1="21" y2="21" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="12" x2="12" y1="17" y2="21" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+
+pub(crate) static HARD_DRIVE: Icon = glyph(
+    "hard-drive",
+    r#"<line x1="22" x2="2" y1="12" y2="12" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
 // ── List rows ────────────────────────────────────────────────────────────────────────────────
 
 pub(crate) static FOLDER: Icon = glyph(
     "folder",
-    r#"<path d="M1.75 4.5C1.75 3.95 2.2 3.5 2.75 3.5H6L7.5 5H13.25C13.8 5 14.25 5.45 14.25 6V12C14.25 12.55 13.8 13 13.25 13H2.75C2.2 13 1.75 12.55 1.75 12V4.5Z" stroke="currentColor" stroke-linejoin="round"/>"#,
+    r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
 pub(crate) static FILE: Icon = glyph(
     "file",
-    r#"<path d="M4 1.5H9.25L12.5 4.75V13.5C12.5 14.05 12.05 14.5 11.5 14.5H4C3.45 14.5 3 14.05 3 13.5V2.5C3 1.95 3.45 1.5 4 1.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M9.25 1.5V4.75H12.5" stroke="currentColor" stroke-linejoin="round"/>"#,
+    r#"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 2v4a2 2 0 0 0 2 2h4" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+
+pub(crate) static FILE_TEXT: Icon = glyph(
+    "file-text",
+    r#"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 2v4a2 2 0 0 0 2 2h4" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 9H8" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 13H8" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 17H8" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
 pub(crate) static CODE: Icon = glyph(
     "code",
-    r#"<path d="M5.5 5L2 8L5.5 11M10.5 5L14 8L10.5 11M9 3L7 13" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    r#"<polyline points="16 18 22 12 16 6" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><polyline points="8 6 2 12 8 18" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
 pub(crate) static IMAGE: Icon = glyph(
     "image",
-    r#"<rect x="2" y="3.5" width="12" height="9" rx="1.5" stroke="currentColor"/><circle cx="5.5" cy="6.5" r="1" stroke="currentColor"/><path d="M2.5 12L6.5 8L9 10.5L11 8.5L13.5 11" stroke="currentColor" stroke-linejoin="round"/>"#,
+    r#"<rect x="3" y="3" width="18" height="18" rx="2" ry="2" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="9" r="2" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
-pub(crate) static AUDIO: Icon = glyph(
-    "audio",
-    r#"<path d="M6 12V3.5L12.5 2V10.5" stroke="currentColor" stroke-linejoin="round"/><circle cx="4.5" cy="12" r="1.5" stroke="currentColor"/><circle cx="11" cy="10.5" r="1.5" stroke="currentColor"/>"#,
+pub(crate) static MUSIC: Icon = glyph(
+    "music",
+    r#"<path d="M9 18V5l12-2v13" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="18" r="3" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="16" r="3" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
-pub(crate) static VIDEO: Icon = glyph(
-    "video",
-    r#"<rect x="2" y="3.5" width="12" height="9" rx="2" stroke="currentColor"/><path d="M6.75 6L10.25 8L6.75 10Z" stroke="currentColor" stroke-linejoin="round"/>"#,
+pub(crate) static FILM: Icon = glyph(
+    "film",
+    r#"<rect x="3" y="3" width="18" height="18" rx="2" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 3v18" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 7.5h4" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 12h18" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 16.5h4" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M17 3v18" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M17 7.5h4" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M17 16.5h4" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
 pub(crate) static ARCHIVE: Icon = glyph(
     "archive",
-    r#"<rect x="2.5" y="2.5" width="11" height="3" rx="0.75" stroke="currentColor"/><path d="M3.5 5.5V13C3.5 13.55 3.95 14 4.5 14H11.5C12.05 14 12.5 13.55 12.5 13V5.5" stroke="currentColor" stroke-linejoin="round"/><path d="M8 2.5V4M8 5.5V7M8 8.5V10" stroke="currentColor" stroke-linecap="round"/>"#,
-);
-
-pub(crate) static DOC: Icon = glyph(
-    "doc",
-    r#"<path d="M4 1.5H9.25L12.5 4.75V13.5C12.5 14.05 12.05 14.5 11.5 14.5H4C3.45 14.5 3 14.05 3 13.5V2.5C3 1.95 3.45 1.5 4 1.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M5.5 7.5H10M5.5 9.75H10M5.5 12H8" stroke="currentColor" stroke-linecap="round"/>"#,
+    r#"<rect x="2" y="3" width="20" height="5" rx="1" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 12h4" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
 /// The row icon for a file, by extension; unknown or extensionless names get the plain file.
@@ -124,12 +166,12 @@ pub(crate) fn file(name: &str) -> &'static Icon {
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "tif" | "tiff"
             | "avif" | "heic",
         ) => &IMAGE,
-        Some("mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus") => &AUDIO,
-        Some("mp4" | "mkv" | "mov" | "webm" | "avi" | "m4v") => &VIDEO,
+        Some("mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus") => &MUSIC,
+        Some("mp4" | "mkv" | "mov" | "webm" | "avi" | "m4v") => &FILM,
         Some("zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" | "zst") => &ARCHIVE,
         Some(
             "pdf" | "doc" | "docx" | "odt" | "txt" | "md" | "markdown" | "rtf" | "log" | "csv",
-        ) => &DOC,
+        ) => &FILE_TEXT,
         _ => &FILE,
     }
 }
