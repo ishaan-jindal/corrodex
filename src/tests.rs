@@ -1,18 +1,22 @@
 //! Runtime and state tests for the window, its keys, menus and prompts.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use rune::{Env, Key, KeyEvent, Latest, Mods, Runtime, TextEdit};
 
 use crate::actions::{
-    copy_selected, delete_selected, focus_address, on_key, rename_selected, select_path,
-    submit_address, submit_prompt,
+    copy_selected, delete_selected, focus_address, on_key, pin_selected, rename_selected,
+    select_path, submit_address, submit_prompt,
 };
 use crate::app::{
-    Clip, Fnav, PromptKind, absolute, apply_listing, apply_op_done, places_in, resolve_path,
+    Clip, Fnav, PromptKind, SidebarTab, absolute, apply_listing, apply_op_done, back, forward,
+    navigate, places_in, resolve_path,
 };
-use crate::files::{Entry, Listing, OpDone};
+use crate::files::{DirStats, Entry, Listing, OpDone};
+use crate::ui::dialog::delete_body;
 use crate::ui::icons;
+use crate::ui::list::{empty_message, relative_time};
 use crate::ui::view;
 
 fn entry(dir: &Path, name: &str) -> Entry {
@@ -21,6 +25,7 @@ fn entry(dir: &Path, name: &str) -> Entry {
         path: dir.join(name),
         dir: false,
         size: 0,
+        modified: None,
     }
 }
 
@@ -43,6 +48,15 @@ fn fnav(dir: PathBuf, entries: Vec<Entry>) -> Fnav {
         select_after: None,
         scan: Latest::default(),
         revision: 0,
+        back: Vec::new(),
+        forward: Vec::new(),
+        pinned: Vec::new(),
+        recent: Vec::new(),
+        visits: Vec::new(),
+        sidebar_tab: SidebarTab::Recent,
+        stats: Latest::default(),
+        stats_for: None,
+        dir_stats: None,
     }
 }
 
@@ -169,7 +183,8 @@ fn delete_asks_to_confirm_the_selected_path_and_escape_cancels() {
 }
 
 #[test]
-fn menu_copy_copies_the_right_clicked_row() {
+fn row_menu_copy_path_copies_the_right_clicked_row() {
+    let clipboard = rune::clipboard::memory();
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(
         dir.clone(),
@@ -177,6 +192,7 @@ fn menu_copy_copies_the_right_clicked_row() {
     );
     state.selected = Some(dir.join("b.txt"));
     let mut rt = runtime(state);
+    rt.use_clipboard(&clipboard);
 
     right_click(&mut rt, "entry-a.txt");
     assert_eq!(
@@ -191,15 +207,16 @@ fn menu_copy_copies_the_right_clicked_row() {
         Some(dir.join("a.txt").as_path())
     );
 
-    click(&mut rt, "menu-copy");
+    click(&mut rt, "menu-copy-path");
     assert!(rt.state.menu.is_none());
-    let clip = rt.state.clip.as_ref().expect("a clipboard");
-    assert_eq!(clip.path, dir.join("a.txt"));
-    assert!(!clip.cut);
+    assert_eq!(
+        clipboard.text().unwrap().as_str(),
+        dir.join("a.txt").display().to_string()
+    );
 }
 
 #[test]
-fn the_row_menu_offers_paste_only_with_a_clipboard() {
+fn the_empty_space_menu_offers_paste_only_with_a_clipboard() {
     let dir = PathBuf::from("/corrodex/a");
     let mut rt = runtime(fnav(
         dir.clone(),
@@ -208,9 +225,17 @@ fn the_row_menu_offers_paste_only_with_a_clipboard() {
 
     right_click(&mut rt, "entry-a.txt");
     assert!(rt.find("menu-paste").is_none());
-
     press(&mut rt, Key::Escape);
-    assert!(rt.state.menu.is_none());
+
+    right_click_at(&mut rt, 400.0, 400.0);
+    assert!(
+        rt.state
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.target.is_none())
+    );
+    assert!(rt.find("menu-paste").is_none());
+    press(&mut rt, Key::Escape);
 
     rt.update(|s, _| {
         s.clip = Some(Clip {
@@ -219,7 +244,7 @@ fn the_row_menu_offers_paste_only_with_a_clipboard() {
         });
     });
     rt.frame(0.0);
-    right_click(&mut rt, "entry-a.txt");
+    right_click_at(&mut rt, 400.0, 400.0);
     assert!(rt.find("menu-paste").is_some());
 }
 
@@ -410,10 +435,10 @@ fn a_relative_folder_argument_resolves_to_an_absolute_path() {
 fn files_get_an_icon_by_extension() {
     assert_eq!(icons::file("main.rs").name, "code");
     assert_eq!(icons::file("photo.PNG").name, "image");
-    assert_eq!(icons::file("song.mp3").name, "audio");
-    assert_eq!(icons::file("clip.mp4").name, "video");
+    assert_eq!(icons::file("song.mp3").name, "music");
+    assert_eq!(icons::file("clip.mp4").name, "film");
     assert_eq!(icons::file("bundle.tar.gz").name, "archive");
-    assert_eq!(icons::file("notes.md").name, "doc");
+    assert_eq!(icons::file("notes.md").name, "file-text");
     assert_eq!(icons::file("mystery.zzz").name, "file");
     assert_eq!(icons::file("README").name, "file");
 }
@@ -792,5 +817,139 @@ fn ctrl_shift_c_copies_the_folder_path_without_a_selection() {
     assert_eq!(
         clipboard.text().unwrap().as_str(),
         dir.display().to_string()
+    );
+}
+
+#[test]
+fn back_and_forward_walk_the_visited_folders() {
+    let a = PathBuf::from("/corrodex/a");
+    let b = PathBuf::from("/corrodex/b");
+    let c = PathBuf::from("/corrodex/c");
+    let mut s = fnav(a.clone(), Vec::new());
+
+    navigate(&mut s, b.clone());
+    navigate(&mut s, c.clone());
+    assert_eq!(s.dir, c);
+
+    back(&mut s);
+    assert_eq!(s.dir, b);
+    back(&mut s);
+    assert_eq!(s.dir, a);
+
+    forward(&mut s);
+    assert_eq!(s.dir, b);
+
+    // A fresh visit drops the forward stack.
+    navigate(&mut s, c.clone());
+    forward(&mut s);
+    assert_eq!(s.dir, c);
+
+    // The folder just left leads the recent list.
+    assert_eq!(s.recent.first(), Some(&b));
+}
+
+#[test]
+fn pinning_toggles_the_selected_folder_only() {
+    let dir = PathBuf::from("/corrodex/a");
+    let sub = dir.join("sub");
+    let mut s = fnav(
+        dir.clone(),
+        vec![
+            Entry {
+                dir: true,
+                ..entry(&dir, "sub")
+            },
+            entry(&dir, "a.txt"),
+        ],
+    );
+
+    select_path(&mut s, &sub);
+    pin_selected(&mut s);
+    assert_eq!(s.pinned, vec![sub.clone()]);
+    pin_selected(&mut s);
+    assert!(s.pinned.is_empty());
+
+    select_path(&mut s, &dir.join("a.txt"));
+    pin_selected(&mut s);
+    assert!(s.pinned.is_empty());
+}
+
+#[test]
+fn the_folder_menu_pins_and_unpins_the_folder() {
+    let dir = PathBuf::from("/corrodex/a");
+    let sub = dir.join("sub");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![Entry {
+            dir: true,
+            ..entry(&dir, "sub")
+        }],
+    ));
+
+    right_click(&mut rt, "entry-sub");
+    click(&mut rt, "menu-pin");
+    assert_eq!(rt.state.pinned, vec![sub.clone()]);
+
+    right_click(&mut rt, "entry-sub");
+    click(&mut rt, "menu-pin");
+    assert!(rt.state.pinned.is_empty());
+}
+
+#[test]
+fn modified_times_are_relative_and_short() {
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let at = |secs| Some(now - Duration::from_secs(secs));
+
+    assert_eq!(relative_time(None, now), "");
+    assert_eq!(relative_time(at(5), now), "now");
+    assert_eq!(relative_time(at(180), now), "3m");
+    assert_eq!(relative_time(at(7_200), now), "2h");
+    assert_eq!(relative_time(at(5 * 86_400), now), "5d");
+    assert_eq!(relative_time(at(60 * 86_400), now), "2mo");
+}
+
+#[test]
+fn an_empty_filter_result_names_the_query_and_escape() {
+    let mut s = fnav(PathBuf::from("/corrodex/a"), Vec::new());
+    assert_eq!(empty_message(&s), "This folder is empty");
+
+    s.search.text = "zzz".into();
+    assert_eq!(empty_message(&s), "No items match “zzz”. Esc to clear.");
+}
+
+#[test]
+fn the_delete_copy_names_what_goes_and_how_much() {
+    let dir = PathBuf::from("/corrodex/a");
+    let sub = dir.join("sub");
+    let mut s = fnav(
+        dir.clone(),
+        vec![
+            Entry {
+                dir: true,
+                ..entry(&dir, "sub")
+            },
+            entry(&dir, "a.txt"),
+        ],
+    );
+    s.dir_stats = Some(DirStats {
+        path: sub.clone(),
+        items: 14,
+        bytes: 0,
+    });
+    select_path(&mut s, &sub);
+    delete_selected(&mut s);
+    let prompt = s.prompt.as_ref().expect("a delete prompt");
+    assert_eq!(
+        delete_body(&s, prompt),
+        "This permanently removes the folder and its 14 items. It can't be undone."
+    );
+    s.prompt = None;
+
+    select_path(&mut s, &dir.join("a.txt"));
+    delete_selected(&mut s);
+    let prompt = s.prompt.as_ref().expect("a file delete prompt");
+    assert_eq!(
+        delete_body(&s, prompt),
+        "This permanently removes the file. It can't be undone."
     );
 }
