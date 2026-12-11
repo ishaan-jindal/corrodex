@@ -47,6 +47,8 @@ pub(crate) struct Fnav {
     pub(crate) show_hidden: bool,
     /// The search field: its text filters the listing, its focus routes typing to it.
     pub(crate) search: TextEdit,
+    /// The editable address bar, focused and prefilled by `focus_address`.
+    pub(crate) address: TextEdit,
     pub(crate) clip: Option<Clip>,
     pub(crate) menu: Option<Menu>,
     pub(crate) prompt: Option<Prompt>,
@@ -72,6 +74,24 @@ impl Fnav {
 /// relative names resolve against the current folder.
 pub(crate) fn absolute(path: PathBuf) -> PathBuf {
     std::fs::canonicalize(&path).unwrap_or(path)
+}
+
+/// A typed address as a path: `~` and `~/…` (or `~\…`) expand against `home`, and a relative
+/// path resolves against `base`, the folder it was typed in.
+pub(crate) fn resolve_path(raw: &str, base: &Path, home: &Path) -> PathBuf {
+    let raw = raw.trim();
+    let path = match raw.strip_prefix('~') {
+        Some("") => home.to_path_buf(),
+        Some(rest) if rest.starts_with('/') || rest.starts_with('\\') => {
+            home.join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(raw),
+    };
+    if path.is_absolute() {
+        path
+    } else {
+        base.join(path)
+    }
 }
 
 fn start_dir() -> PathBuf {
@@ -111,8 +131,10 @@ pub(crate) fn home() -> PathBuf {
 }
 
 pub(crate) fn init() -> Fnav {
+    let dir = start_dir();
     Fnav {
-        dir: start_dir(),
+        address: TextEdit::new(dir.display().to_string()),
+        dir,
         entries: Vec::new(),
         selected: None,
         places: places(),
@@ -141,6 +163,7 @@ pub(crate) fn refresh(s: &mut Fnav) {
 
 pub(crate) fn navigate(s: &mut Fnav, dir: PathBuf) {
     s.dir = dir;
+    s.address.text = s.dir.display().to_string();
     s.entries.clear();
     s.selected = None;
     s.menu = None;
@@ -228,6 +251,7 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
 
 pub(crate) fn scene_files(s: &mut Fnav) {
     s.dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    s.address.text = s.dir.display().to_string();
     apply_listing(s, files::scan(s.dir.clone(), s.show_hidden));
     s.selected = s.entries.first().map(|e| e.path.clone());
 }

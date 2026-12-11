@@ -5,9 +5,12 @@ use std::path::{Path, PathBuf};
 use rune::{Env, Key, KeyEvent, Latest, Mods, Runtime, TextEdit};
 
 use crate::actions::{
-    copy_selected, delete_selected, on_key, rename_selected, select_path, submit_prompt,
+    copy_selected, delete_selected, focus_address, on_key, rename_selected, select_path,
+    submit_address, submit_prompt,
 };
-use crate::app::{Clip, Fnav, PromptKind, absolute, apply_listing, apply_op_done, places_in};
+use crate::app::{
+    Clip, Fnav, PromptKind, absolute, apply_listing, apply_op_done, places_in, resolve_path,
+};
 use crate::files::{Entry, Listing, OpDone};
 use crate::ui::icons;
 use crate::ui::view;
@@ -31,6 +34,7 @@ fn fnav(dir: PathBuf, entries: Vec<Entry>) -> Fnav {
         loading: false,
         show_hidden: false,
         search: TextEdit::default(),
+        address: TextEdit::default(),
         clip: None,
         menu: None,
         prompt: None,
@@ -679,4 +683,114 @@ fn typing_in_the_search_field_filters_and_escape_clears() {
     press(&mut rt, Key::Escape);
     assert!(rt.state.search.text.is_empty());
     assert!(!rt.state.search.focused);
+}
+
+#[test]
+fn focusing_the_address_prefills_the_current_folder() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), Vec::new());
+    s.address.text = "stale".into();
+
+    focus_address(&mut s);
+
+    assert!(s.address.focused);
+    assert_eq!(s.address.text, dir.display().to_string());
+    assert_eq!(
+        (s.address.anchor, s.address.focus),
+        (0, s.address.text.len())
+    );
+}
+
+#[test]
+fn typed_addresses_expand_tilde_and_resolve_against_the_current_folder() {
+    let base = PathBuf::from("/corrodex/a");
+    let home = PathBuf::from("/home/me");
+
+    assert_eq!(resolve_path("~", &base, &home), home);
+    assert_eq!(
+        resolve_path(" ~/Downloads ", &base, &home),
+        home.join("Downloads")
+    );
+    assert_eq!(resolve_path("sub/dir", &base, &home), base.join("sub/dir"));
+    assert_eq!(resolve_path("/etc", &base, &home), PathBuf::from("/etc"));
+    // Only a bare ~ or a ~/ prefix expands; ~user is an ordinary relative name.
+    assert_eq!(resolve_path("~user/x", &base, &home), base.join("~user/x"));
+}
+
+#[test]
+fn submitting_the_address_navigates_or_reports_the_error() {
+    let base = std::env::temp_dir().join(format!("corrodex-address-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("sub")).unwrap();
+
+    let mut s = fnav(base.clone(), Vec::new());
+    s.address.text = "sub".into();
+    s.address.focused = true;
+    submit_address(&mut s);
+    assert_eq!(s.dir, std::fs::canonicalize(base.join("sub")).unwrap());
+    assert!(!s.address.focused);
+
+    let mut s = fnav(base.clone(), Vec::new());
+    s.address.text = "nope".into();
+    submit_address(&mut s);
+    assert_eq!(s.dir, base);
+    assert!(s.error.is_some());
+
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn address_enter_navigates_and_escape_cancels() {
+    let base = std::env::temp_dir().join(format!("corrodex-address-keys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("sub")).unwrap();
+    let mut rt = runtime(fnav(base.clone(), Vec::new()));
+
+    press(&mut rt, Key::Command('l'));
+    assert!(rt.state.address.focused);
+    assert_eq!(rt.state.address.text, base.display().to_string());
+
+    rt.update(|s, _| s.address.text = "sub".into());
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        rt.state.dir,
+        std::fs::canonicalize(base.join("sub")).unwrap()
+    );
+    assert!(!rt.state.address.focused);
+    assert_eq!(rt.state.address.text, rt.state.dir.display().to_string());
+
+    press(&mut rt, Key::Command('l'));
+    rt.update(|s, _| s.address.text = "nope".into());
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.address.focused);
+    assert_eq!(
+        rt.state.dir,
+        std::fs::canonicalize(base.join("sub")).unwrap()
+    );
+    // Escape puts the folder back in the field.
+    assert_eq!(rt.state.address.text, rt.state.dir.display().to_string());
+
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn ctrl_shift_c_copies_the_folder_path_without_a_selection() {
+    let clipboard = rune::clipboard::memory();
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir.clone(), Vec::new()));
+    rt.use_clipboard(&clipboard);
+
+    rt.key(KeyEvent {
+        key: Key::Command('c'),
+        mods: Mods {
+            shift: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(0.0);
+
+    assert_eq!(
+        clipboard.text().unwrap().as_str(),
+        dir.display().to_string()
+    );
 }

@@ -4,7 +4,9 @@ use std::path::Path;
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
-use crate::app::{Clip, Fnav, Prompt, PromptKind, navigate, refresh, row_key};
+use crate::app::{
+    Clip, Fnav, Prompt, PromptKind, absolute, home, navigate, refresh, resolve_path, row_key,
+};
 use crate::files::{self, Entry, Op};
 
 pub(crate) fn selected_entry(s: &Fnav) -> Option<&Entry> {
@@ -141,6 +143,28 @@ pub(crate) fn clear_search(s: &mut Fnav) {
     s.search.clear();
 }
 
+/// Focuses the address bar with the current folder in it, selected for replacement.
+pub(crate) fn focus_address(s: &mut Fnav) {
+    s.address.text = s.dir.display().to_string();
+    s.address.focused = true;
+    s.address.set_selection(0, s.address.text.len());
+}
+
+/// Navigates to the typed address, or reports why it can't instead of panicking.
+pub(crate) fn submit_address(s: &mut Fnav) {
+    let path = absolute(resolve_path(&s.address.text, &s.dir, &home()));
+    if path.is_dir() {
+        s.address.focused = false;
+        navigate(s, path);
+    } else {
+        s.error = Some(format!("Can't open {}: not a folder", path.display()));
+    }
+}
+
+pub(crate) fn copy_current_path(s: &Fnav, tx: &mut Tx) {
+    tx.copy(s.dir.display().to_string());
+}
+
 // ── Prompts ───────────────────────────────────────────────────────────────────────────────────
 
 fn open_name_prompt(s: &mut Fnav, kind: PromptKind, initial: String) {
@@ -242,6 +266,13 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.prompt.is_some() || s.op_pending {
         return false;
     }
+    if s.address.focused {
+        if ev.key == Key::Command('l') {
+            focus_address(s);
+            return true;
+        }
+        return false;
+    }
     if ev.key == Key::Escape && !s.search.text.is_empty() {
         clear_search(s);
         return true;
@@ -268,13 +299,17 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Delete => delete_selected(s),
         Key::Function(2) => rename_selected(s),
         Key::Command('n') if ev.mods.shift => new_folder(s),
-        Key::Command('c') if ev.mods.shift => copy_selected_path(s, tx),
+        Key::Command('c') if ev.mods.shift => match selected_entry(s) {
+            Some(_) => copy_selected_path(s, tx),
+            None => copy_current_path(s, tx),
+        },
         Key::Command('c') => copy_selected(s, false),
         Key::Command('x') => copy_selected(s, true),
         Key::Command('v') => paste(s),
         Key::Command('h') => toggle_hidden(s),
         Key::Command('r') => refresh(s),
         Key::Command('f') => focus_search(s),
+        Key::Command('l') => focus_address(s),
         _ => return false,
     }
     true
