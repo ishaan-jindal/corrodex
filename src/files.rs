@@ -3,6 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// One folder item, as the scanner found it.
 pub struct Entry {
@@ -10,6 +11,7 @@ pub struct Entry {
     pub path: PathBuf,
     pub dir: bool,
     pub size: u64,
+    pub modified: Option<SystemTime>,
 }
 
 /// What a scan of one folder answers.
@@ -37,6 +39,7 @@ pub fn scan(dir: PathBuf, show_hidden: bool) -> Listing {
                     path,
                     dir: meta.as_ref().is_some_and(|m| m.is_dir()),
                     size: meta.as_ref().map_or(0, |m| m.len()),
+                    modified: meta.as_ref().and_then(|m| m.modified().ok()),
                 });
             }
         }
@@ -51,6 +54,35 @@ pub fn scan(dir: PathBuf, show_hidden: bool) -> Listing {
         dir,
         entries,
         error,
+    }
+}
+
+/// What a folder holds, counted recursively: every item, and the bytes of its files.
+pub struct DirStats {
+    pub path: PathBuf,
+    pub items: u64,
+    pub bytes: u64,
+}
+
+/// Counts a folder's contents off the UI thread. Symlinks are counted but never followed, so a
+/// link cycle can't spin the walk forever.
+pub fn dir_stats(path: PathBuf) -> DirStats {
+    let mut items = 0;
+    let mut bytes = 0;
+    walk(&path, &mut items, &mut bytes);
+    DirStats { path, items, bytes }
+}
+
+fn walk(dir: &Path, items: &mut u64, bytes: &mut u64) {
+    let Ok(read) = fs::read_dir(dir) else { return };
+    for item in read.flatten() {
+        *items += 1;
+        let Ok(kind) = item.file_type() else { continue };
+        if kind.is_dir() {
+            walk(&item.path(), items, bytes);
+        } else if kind.is_file() {
+            *bytes += item.metadata().map_or(0, |m| m.len());
+        }
     }
 }
 
@@ -236,6 +268,21 @@ mod tests {
                 .iter()
                 .any(|e| e.name == ".hidden")
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dir_stats_count_nested_items_and_file_bytes() {
+        let dir = temp_tree("stats");
+        fs::create_dir_all(dir.join("alpha/inner")).unwrap();
+        fs::write(dir.join("alpha/inner/note.txt"), b"hello").unwrap();
+
+        let stats = dir_stats(dir.clone());
+        // alpha, alpha/inner, alpha/inner/note.txt, Beta, b.txt, .hidden
+        assert_eq!(stats.items, 6);
+        assert_eq!(stats.bytes, 11);
+        assert_eq!(stats.path, dir);
+
         fs::remove_dir_all(dir).unwrap();
     }
 
