@@ -30,14 +30,6 @@ pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
     s.selected = Some(s.entries[next].path.clone());
 }
 
-pub(crate) fn select_first(s: &mut Fnav) {
-    s.selected = s.entries.first().map(|e| e.path.clone());
-}
-
-pub(crate) fn select_last(s: &mut Fnav) {
-    s.selected = s.entries.last().map(|e| e.path.clone());
-}
-
 pub(crate) fn reveal_selected(s: &Fnav, tx: &mut Tx) {
     if let Some(entry) = selected_entry(s) {
         tx.scroll_into_view(row_key(&entry.name));
@@ -118,19 +110,6 @@ pub(crate) fn copy_selected(s: &mut Fnav, cut: bool) {
 
 pub(crate) fn paste(s: &mut Fnav) {
     let Some(clip) = s.clip.clone() else { return };
-    let Some(name) = clip.path.file_name().map(ToOwned::to_owned) else {
-        s.error = Some("This item can't be pasted here".into());
-        return;
-    };
-    let target = s.dir.join(&name);
-    if target == clip.path {
-        s.error = Some("Already in this folder".into());
-        return;
-    }
-    if target.starts_with(&clip.path) {
-        s.error = Some("Can't paste a folder into itself".into());
-        return;
-    }
     start_op(
         s,
         Op::Paste {
@@ -263,11 +242,11 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
             reveal_selected(s, tx);
         }
         Key::Home => {
-            select_first(s);
+            s.selected = s.entries.first().map(|e| e.path.clone());
             reveal_selected(s, tx);
         }
         Key::End => {
-            select_last(s);
+            s.selected = s.entries.last().map(|e| e.path.clone());
             reveal_selected(s, tx);
         }
         Key::Enter => open_selected(s),

@@ -41,7 +41,7 @@ pub(crate) struct Fnav {
     pub(crate) entries: Vec<Entry>,
     pub(crate) selected: Option<PathBuf>,
     /// The sidebar's shortcuts, resolved once at startup.
-    pub(crate) places: Vec<Entry>,
+    pub(crate) places: Vec<(String, PathBuf)>,
     pub(crate) error: Option<String>,
     pub(crate) loading: bool,
     pub(crate) show_hidden: bool,
@@ -72,31 +72,22 @@ fn start_dir() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| home())
 }
 
-fn place(name: &str, path: PathBuf) -> Entry {
-    Entry {
-        name: name.to_owned(),
-        path,
-        dir: true,
-        size: 0,
-    }
-}
-
 /// Home plus the usual subfolders that actually exist, in display order.
-pub(crate) fn places_in(home: &Path) -> Vec<Entry> {
-    let mut places = vec![place("Home", home.to_path_buf())];
+pub(crate) fn places_in(home: &Path) -> Vec<(String, PathBuf)> {
+    let mut places = vec![("Home".to_owned(), home.to_path_buf())];
     for name in ["Downloads", "Documents", "Desktop"] {
         let path = home.join(name);
         if path.is_dir() {
-            places.push(place(name, path));
+            places.push((name.to_owned(), path));
         }
     }
     places
 }
 
 /// The sidebar's places: the home shortcuts plus the filesystem root.
-pub(crate) fn places() -> Vec<Entry> {
+pub(crate) fn places() -> Vec<(String, PathBuf)> {
     let mut places = places_in(&home());
-    places.push(place("Root", PathBuf::from("/")));
+    places.push(("Root".to_owned(), PathBuf::from("/")));
     places
 }
 
@@ -214,9 +205,6 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
 
 pub(crate) fn scene_files(s: &mut Fnav) {
     s.dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let listing = files::scan(s.dir.clone(), s.show_hidden);
-    s.entries = listing.entries;
-    s.error = listing.error;
-    s.loading = false;
+    apply_listing(s, files::scan(s.dir.clone(), s.show_hidden));
     s.selected = s.entries.first().map(|e| e.path.clone());
 }

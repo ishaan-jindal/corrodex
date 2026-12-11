@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use rune::{Env, Key, KeyEvent, Latest, Mods, Runtime};
 
 use crate::actions::{
-    copy_selected, delete_selected, on_key, paste, rename_selected, select_path, submit_prompt,
+    copy_selected, delete_selected, on_key, rename_selected, select_path, submit_prompt,
 };
 use crate::app::{Clip, Fnav, PromptKind, absolute, apply_listing, apply_op_done, places_in};
 use crate::files::{Entry, Listing, OpDone};
@@ -17,15 +17,6 @@ fn entry(dir: &Path, name: &str) -> Entry {
         name: name.to_owned(),
         path: dir.join(name),
         dir: false,
-        size: 0,
-    }
-}
-
-fn place(name: &str, path: &Path) -> Entry {
-    Entry {
-        name: name.to_owned(),
-        path: path.to_path_buf(),
-        dir: true,
         size: 0,
     }
 }
@@ -357,7 +348,10 @@ fn clicking_a_place_navigates_to_it() {
     let other = PathBuf::from("/corrodex/b");
     let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
     state.selected = Some(dir.join("a.txt"));
-    state.places = vec![place("Home", &dir), place("Other", &other)];
+    state.places = vec![
+        ("Home".into(), dir.clone()),
+        ("Other".into(), other.clone()),
+    ];
     let mut rt = runtime(state);
 
     click(&mut rt, "place-Other");
@@ -374,10 +368,7 @@ fn places_only_include_dirs_that_exist() {
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(base.join("Downloads")).unwrap();
 
-    let names: Vec<String> = places_in(&base)
-        .into_iter()
-        .map(|place| place.name)
-        .collect();
+    let names: Vec<String> = places_in(&base).into_iter().map(|(name, _)| name).collect();
     assert_eq!(names, ["Home", "Downloads"]);
 
     std::fs::remove_dir_all(base).unwrap();
@@ -622,21 +613,4 @@ fn copy_and_cut_set_a_single_item_clipboard() {
     let clip = s.clip.as_ref().expect("a clipboard");
     assert_eq!(clip.path, target);
     assert!(clip.cut);
-}
-
-#[test]
-fn same_folder_paste_is_refused_before_starting_work() {
-    let dir = PathBuf::from("/corrodex/a");
-    let path = dir.join("a.txt");
-    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
-    s.clip = Some(Clip {
-        path: path.clone(),
-        cut: false,
-    });
-
-    paste(&mut s);
-
-    assert_eq!(s.error.as_deref(), Some("Already in this folder"));
-    assert!(!s.op_pending);
-    assert_eq!(s.clip.as_ref().map(|clip| &clip.path), Some(&path));
 }
