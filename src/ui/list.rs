@@ -4,54 +4,92 @@ use std::borrow::Cow;
 
 use rune::tok::{self, type_};
 use rune::{
-    Color, El, GrowthSpec, PointerPress, ScrollSpec, Spring, Tx, col, el, icon, oklcha, row, text,
+    Color, El, GrowthSpec, Key, KeyEvent, PointerPress, ScrollSpec, Spring, Tx, col, el, icon,
+    oklcha, row, text, text_input,
 };
 
-use crate::actions::{open_path, select_path};
+use crate::actions::{clear_search, open_path, select_path};
 use crate::app::{Fnav, Menu, row_key};
+use crate::files::Entry;
 use crate::ui::icons;
 use crate::ui::theme::{FOLDER, ROW_HEIGHT};
 
 pub(crate) fn body(s: &Fnav, t: tok::Theme) -> El {
-    if s.entries.is_empty() {
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .child(search_bar(s, t))
+        .child(rows(s, t))
+}
+
+fn search_bar(s: &Fnav, t: tok::Theme) -> El {
+    row().w_full().h(36.0).px(10.0).center_y().child(
+        text_input(&s.search, type_::BODY)
+            .key("search")
+            .single_line()
+            .grow(1.0)
+            .h(26.0)
+            .padding(6.0)
+            .radius(6.0)
+            .fill(t.bg)
+            .border(1.0, t.card_border)
+            .color(t.text)
+            .label("Search")
+            .placeholder("Search this folder", t.text_secondary)
+            .on_edit(|s: &mut Fnav| &mut s.search)
+            // Escape clears the text; the field's own Escape then drops focus.
+            .on_input_key(|s: &mut Fnav, ev: &KeyEvent, _: &mut Tx| {
+                if ev.key == Key::Escape {
+                    clear_search(s);
+                }
+                false
+            }),
+    )
+}
+
+fn rows(s: &Fnav, t: tok::Theme) -> El {
+    let visible = s.visible_indices();
+    if visible.is_empty() {
         let message = match (&s.error, s.loading) {
             (Some(error), _) => error.clone(),
             (None, true) => "Loading…".into(),
+            (None, false) if !s.search.text.is_empty() => "No matches".into(),
             (None, false) => "This folder is empty".into(),
         };
-        col()
+        return col()
             .grow(1.0)
             .min_w(0.0)
             .min_h(0.0)
             .center()
-            .child(text(message).font(type_::BODY).color(t.text_secondary))
-    } else {
-        col()
-            .key("scroll")
-            .grow(1.0)
-            .min_w(0.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(
-                col()
-                    .key("rows")
-                    .w_full()
-                    .growth(GrowthSpec::default())
-                    .virtual_rows_version(s.revision)
-                    .virtual_rows(
-                        s.entries.len(),
-                        ROW_HEIGHT,
-                        |s: &Fnav, i| Cow::Owned(row_key(&s.entries[i].name)),
-                        move |s: &Fnav, i| entry_row(s, i, t),
-                    ),
-            )
+            .child(text(message).font(type_::BODY).color(t.text_secondary));
     }
+    let keys = visible.clone();
+    col()
+        .key("scroll")
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            col()
+                .key("rows")
+                .w_full()
+                .growth(GrowthSpec::default())
+                // The search text reorders rows without changing the count, so it is versioned too.
+                .virtual_rows_version((s.revision, s.search.text.as_str()))
+                .virtual_rows(
+                    visible.len(),
+                    ROW_HEIGHT,
+                    move |s: &Fnav, i| Cow::Owned(row_key(&s.entries[keys[i]].name)),
+                    move |s: &Fnav, i| entry_row(s, &s.entries[visible[i]], t),
+                ),
+        )
 }
 
-fn entry_row(s: &Fnav, i: usize, t: tok::Theme) -> El {
-    let entry = &s.entries[i];
+fn entry_row(s: &Fnav, entry: &Entry, t: tok::Theme) -> El {
     let selected = s.selected.as_deref() == Some(entry.path.as_path());
     let name = if entry.dir {
         format!("{}/", entry.name)

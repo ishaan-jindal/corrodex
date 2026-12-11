@@ -13,7 +13,8 @@ pub(crate) fn selected_entry(s: &Fnav) -> Option<&Entry> {
 }
 
 pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
-    let len = s.entries.len() as isize;
+    let visible = s.visible_indices();
+    let len = visible.len() as isize;
     if len == 0 {
         s.selected = None;
         return;
@@ -21,21 +22,13 @@ pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
     let current = s
         .selected
         .as_ref()
-        .and_then(|path| s.entries.iter().position(|e| &e.path == path));
+        .and_then(|path| visible.iter().position(|&i| &s.entries[i].path == path));
     let next = match (current, delta) {
         (Some(i), _) => (i as isize + delta).rem_euclid(len) as usize,
         (None, d) if d > 0 => 0,
         (None, _) => (len - 1) as usize,
     };
-    s.selected = Some(s.entries[next].path.clone());
-}
-
-pub(crate) fn select_first(s: &mut Fnav) {
-    s.selected = s.entries.first().map(|e| e.path.clone());
-}
-
-pub(crate) fn select_last(s: &mut Fnav) {
-    s.selected = s.entries.last().map(|e| e.path.clone());
+    s.selected = Some(s.entries[visible[next]].path.clone());
 }
 
 pub(crate) fn reveal_selected(s: &Fnav, tx: &mut Tx) {
@@ -118,19 +111,6 @@ pub(crate) fn copy_selected(s: &mut Fnav, cut: bool) {
 
 pub(crate) fn paste(s: &mut Fnav) {
     let Some(clip) = s.clip.clone() else { return };
-    let Some(name) = clip.path.file_name().map(ToOwned::to_owned) else {
-        s.error = Some("This item can't be pasted here".into());
-        return;
-    };
-    let target = s.dir.join(&name);
-    if target == clip.path {
-        s.error = Some("Already in this folder".into());
-        return;
-    }
-    if target.starts_with(&clip.path) {
-        s.error = Some("Can't paste a folder into itself".into());
-        return;
-    }
     start_op(
         s,
         Op::Paste {
@@ -150,6 +130,15 @@ pub(crate) fn copy_selected_path(s: &Fnav, tx: &mut Tx) {
 pub(crate) fn toggle_hidden(s: &mut Fnav) {
     s.show_hidden = !s.show_hidden;
     refresh(s);
+}
+
+pub(crate) fn focus_search(s: &mut Fnav) {
+    s.search.focused = true;
+    s.search.set_selection(0, s.search.text.len());
+}
+
+pub(crate) fn clear_search(s: &mut Fnav) {
+    s.search.clear();
 }
 
 // ── Prompts ───────────────────────────────────────────────────────────────────────────────────
@@ -253,6 +242,10 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.prompt.is_some() || s.op_pending {
         return false;
     }
+    if ev.key == Key::Escape && !s.search.text.is_empty() {
+        clear_search(s);
+        return true;
+    }
     match ev.key {
         Key::Down => {
             move_selection(s, 1);
@@ -263,11 +256,11 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
             reveal_selected(s, tx);
         }
         Key::Home => {
-            select_first(s);
+            s.selected = s.entries.first().map(|e| e.path.clone());
             reveal_selected(s, tx);
         }
         Key::End => {
-            select_last(s);
+            s.selected = s.entries.last().map(|e| e.path.clone());
             reveal_selected(s, tx);
         }
         Key::Enter => open_selected(s),
@@ -281,6 +274,7 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('v') => paste(s),
         Key::Command('h') => toggle_hidden(s),
         Key::Command('r') => refresh(s),
+        Key::Command('f') => focus_search(s),
         _ => return false,
     }
     true

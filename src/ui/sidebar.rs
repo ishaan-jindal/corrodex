@@ -7,12 +7,12 @@ use crate::app::{Fnav, navigate};
 
 pub(crate) fn sidebar(s: &Fnav, t: tok::Theme) -> El {
     let mut list = col().w_full().padding(6.0).gap(1.0);
-    for place in &s.places {
-        let active = s.dir == place.path;
-        let target = place.path.clone();
+    for (name, path) in &s.places {
+        let active = &s.dir == path;
+        let target = path.clone();
         list = list.child(
             row()
-                .key(format!("place-{}", place.name))
+                .key(format!("place-{name}"))
                 .w_full()
                 .h(32.0)
                 .px(10.0)
@@ -26,9 +26,9 @@ pub(crate) fn sidebar(s: &Fnav, t: tok::Theme) -> El {
                 .hover(t.hover)
                 .press(t.press)
                 .role("button")
-                .label(place.name.clone())
+                .label(name.clone())
                 .child(
-                    text(place.name.clone())
+                    text(name.clone())
                         .truncate()
                         .font(type_::LABEL)
                         .color(if active { t.text } else { t.text_secondary }),

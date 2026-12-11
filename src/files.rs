@@ -377,6 +377,23 @@ mod tests {
     }
 
     #[test]
+    fn paste_refuses_the_same_folder() {
+        let dir = temp_tree("paste-same");
+        let done = run_op(Op::Paste {
+            from: dir.join("b.txt"),
+            dir: dir.clone(),
+            cut: false,
+        });
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("Already in this folder"))
+        );
+        assert!(dir.join("b.txt").is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn copy_copies_nested_folders_and_files() {
         let dir = temp_tree("copy-tree");
         let nested = dir.join("alpha").join("nested");
