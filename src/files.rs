@@ -75,7 +75,15 @@ pub fn dir_stats(path: PathBuf) -> DirStats {
     let mut bytes = 0;
     let error = match fs::read_dir(&path) {
         Ok(read) => {
-            count(read, &mut items, &mut bytes);
+            for item in read.flatten() {
+                items += 1;
+                let Ok(kind) = item.file_type() else { continue };
+                if kind.is_dir() {
+                    walk(&item.path(), &mut bytes);
+                } else if kind.is_file() {
+                    bytes += item.metadata().map_or(0, |m| m.len());
+                }
+            }
             None
         }
         Err(e) => Some(e.kind()),
@@ -88,18 +96,13 @@ pub fn dir_stats(path: PathBuf) -> DirStats {
     }
 }
 
-fn walk(dir: &Path, items: &mut u64, bytes: &mut u64) {
-    if let Ok(read) = fs::read_dir(dir) {
-        count(read, items, bytes);
-    }
-}
-
-fn count(read: fs::ReadDir, items: &mut u64, bytes: &mut u64) {
+/// Adds the bytes of every file below `dir`; folders are entered but not counted.
+fn walk(dir: &Path, bytes: &mut u64) {
+    let Ok(read) = fs::read_dir(dir) else { return };
     for item in read.flatten() {
-        *items += 1;
         let Ok(kind) = item.file_type() else { continue };
         if kind.is_dir() {
-            walk(&item.path(), items, bytes);
+            walk(&item.path(), bytes);
         } else if kind.is_file() {
             *bytes += item.metadata().map_or(0, |m| m.len());
         }
@@ -292,14 +295,14 @@ mod tests {
     }
 
     #[test]
-    fn dir_stats_count_nested_items_and_file_bytes() {
+    fn dir_stats_counts_top_level_items_and_nested_file_bytes() {
         let dir = temp_tree("stats");
         fs::create_dir_all(dir.join("alpha/inner")).unwrap();
         fs::write(dir.join("alpha/inner/note.txt"), b"hello").unwrap();
 
         let stats = dir_stats(dir.clone());
-        // alpha, alpha/inner, alpha/inner/note.txt, Beta, b.txt, .hidden
-        assert_eq!(stats.items, 6);
+        // alpha, Beta, b.txt, .hidden - the nested inner/note.txt only add bytes.
+        assert_eq!(stats.items, 4);
         assert_eq!(stats.bytes, 11);
         assert_eq!(stats.path, dir);
         assert!(stats.error.is_none());
