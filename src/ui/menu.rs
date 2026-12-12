@@ -96,7 +96,7 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
             ));
         }
         Some(path) => {
-            let entry = s.entries.iter().find(|e| &e.path == path)?;
+            let entry = s.rows().iter().find(|e| &e.path == path)?;
             let dir = entry.dir;
             let target = entry.path.clone();
             panel = panel.child(menu_item(

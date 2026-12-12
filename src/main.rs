@@ -12,6 +12,7 @@
 mod actions;
 mod app;
 mod files;
+mod fuzzy;
 mod ui;
 
 #[cfg(test)]

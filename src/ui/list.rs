@@ -7,7 +7,7 @@ use rune::tok;
 use rune::{Color, El, GrowthSpec, PointerPress, ScrollSpec, Spring, Tx, col, el, icon, row, text};
 
 use crate::actions::{open_path, select_path};
-use crate::app::{Fnav, Menu, SizeState, ensure_sizes, is_counting, row_key};
+use crate::app::{Fnav, Menu, SizeState, ensure_sizes, is_counting};
 use crate::files::Entry;
 use crate::ui::icons;
 use crate::ui::theme::theme;
@@ -17,17 +17,16 @@ use crate::ui::theme::{
 };
 
 pub(crate) fn body(s: &Fnav) -> El {
-    let visible = s.visible_indices();
     col()
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
         .child(header())
         .child(el().h(1.0).w_full().fill(SEPARATOR))
-        .child(if visible.is_empty() {
+        .child(if s.rows().is_empty() {
             empty(s)
         } else {
-            rows(s, visible)
+            rows(s)
         })
 }
 
@@ -59,18 +58,24 @@ fn empty(s: &Fnav) -> El {
 
 /// What the list says when it has no rows to draw.
 pub(crate) fn empty_message(s: &Fnav) -> String {
-    match (&s.error, s.loading) {
-        (Some(error), _) => error.clone(),
-        (None, true) => "Loading…".into(),
-        (None, false) if !s.search.text.is_empty() => {
-            format!("No items match “{}”. Esc to clear.", s.search.text)
-        }
-        (None, false) => "This folder is empty".into(),
+    if let Some(error) = &s.error {
+        return error.clone();
+    }
+    if !s.search.text.is_empty() {
+        return if s.find.is_pending() {
+            format!("Searching for “{}”…", s.search.text)
+        } else {
+            format!("No matches for “{}”. Esc to clear.", s.search.text)
+        };
+    }
+    if s.loading {
+        "Loading…".into()
+    } else {
+        "This folder is empty".into()
     }
 }
 
-fn rows(s: &Fnav, visible: Vec<usize>) -> El {
-    let keys = visible.clone();
+fn rows(s: &Fnav) -> El {
     col()
         .key("scroll")
         .grow(1.0)
@@ -84,13 +89,13 @@ fn rows(s: &Fnav, visible: Vec<usize>) -> El {
                 .key("rows")
                 .w_full()
                 .growth(GrowthSpec::default())
-                // The filter reorders rows without changing the count, so it is versioned too.
+                // Rows change with the listing and with the query, without the count moving.
                 .virtual_rows_version((s.revision, s.search.text.as_str()))
                 .virtual_rows(
-                    visible.len(),
+                    s.rows().len(),
                     ROW_HEIGHT,
-                    move |s: &Fnav, i| Cow::Owned(row_key(&s.entries[keys[i]].name)),
-                    move |s: &Fnav, i| entry_row(s, &s.entries[visible[i]]),
+                    |s: &Fnav, i| Cow::Owned(s.key_of(&s.rows()[i])),
+                    |s: &Fnav, i| entry_row(s, &s.rows()[i]),
                 )
                 // Folder counts are walked only for rows on screen; the hook runs at layout,
                 // after poll, so it also starts the work itself.
@@ -106,6 +111,17 @@ fn entry_row(s: &Fnav, entry: &Entry) -> El {
     let t = theme();
     let selected = s.selected.as_deref() == Some(entry.path.as_path());
     let name = entry.name.clone();
+    // A search hit can live anywhere below the folder, so its row says where.
+    let parent = (!s.search.text.is_empty())
+        .then(|| {
+            entry
+                .path
+                .parent()
+                .and_then(|parent| parent.strip_prefix(&s.dir).ok())
+                .map(|parent| parent.display().to_string())
+                .unwrap_or_default()
+        })
+        .filter(|parent| !parent.is_empty());
     let detail = if entry.dir {
         size_label(s.sizes.get(&entry.path), is_counting(s, &entry.path))
     } else {
@@ -156,13 +172,14 @@ fn entry_row(s: &Fnav, entry: &Entry) -> El {
                 .center_y()
                 .child(icon(glyph, 16.0).color(SECONDARY))
                 .child(
-                    text(name)
+                    row()
                         .grow(1.0)
                         .min_w(0.0)
-                        .truncate()
                         .pl(12.0)
-                        .font(LIST_NAME)
-                        .color(TEXT),
+                        .child(text(name).truncate().font(LIST_NAME).color(TEXT))
+                        .children(parent.map(|parent| {
+                            text(parent).pl(10.0).truncate().font(META).color(MUTED)
+                        })),
                 )
                 .child(
                     row()

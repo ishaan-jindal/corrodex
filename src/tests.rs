@@ -11,7 +11,8 @@ use crate::actions::{
 };
 use crate::app::{
     Clip, Fnav, PromptKind, SizeState, absolute, apply_listing, apply_op_done, back, ensure_sizes,
-    forward, land_size, navigate, needs_size, places_in, refresh, resolve_path,
+    forward, land_find, land_size, navigate, needs_size, places_in, refresh, request_find,
+    resolve_path,
 };
 use crate::files::{DirStats, Entry, Listing, OpDone};
 use crate::ui::dialog::delete_body;
@@ -152,7 +153,6 @@ fn delete_asks_to_confirm_the_selected_path_and_escape_cancels() {
     let prompt = rt.state.prompt.as_ref().expect("a delete prompt");
     assert!(matches!(prompt.kind, PromptKind::Delete));
     assert_eq!(prompt.target.as_deref(), Some(dir.join("a.txt").as_path()));
-    assert_eq!(prompt.name, "a.txt");
 
     press(&mut rt, Key::Escape);
     assert!(rt.state.prompt.is_none());
@@ -266,6 +266,36 @@ fn the_row_menu_opens_at_the_pointer() {
         "menu y {} vs pointer {y}",
         rect[1]
     );
+}
+
+#[test]
+fn a_search_hit_opens_its_menu_and_navigates() {
+    let dir = PathBuf::from("/corrodex/a");
+    let hit = Entry {
+        dir: true,
+        ..entry(&dir, "sub")
+    };
+    let path = hit.path.clone();
+    let mut state = fnav(dir.clone(), Vec::new());
+    state.search.text = "su".into();
+    state.hits = vec![hit];
+    let mut rt = runtime(state);
+    let key = format!("entry-{}", path.display());
+
+    right_click(&mut rt, &key);
+    assert_eq!(
+        rt.state
+            .menu
+            .as_ref()
+            .and_then(|menu| menu.target.as_deref()),
+        Some(path.as_path())
+    );
+    press(&mut rt, Key::Escape);
+
+    click(&mut rt, &key);
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.dir, path);
+    assert!(rt.state.search.text.is_empty());
 }
 
 #[test]
@@ -457,10 +487,9 @@ fn command_x_cuts_the_selected_item() {
 }
 
 #[test]
-fn listing_keeps_selection_only_while_it_still_exists() {
+fn listing_keeps_a_listed_selection_and_ignores_stale_ones() {
     let dir = PathBuf::from("/corrodex/a");
     let kept = dir.join("a.txt");
-    let gone = dir.join("b.txt");
     let mut s = fnav(
         dir.clone(),
         vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
@@ -478,16 +507,6 @@ fn listing_keeps_selection_only_while_it_still_exists() {
     assert!(!s.loading);
     assert_eq!(s.error.as_deref(), Some("nope"));
 
-    // The selected path is gone from the new listing, so nothing stays selected.
-    s.selected = Some(gone.clone());
-    let listing = Listing {
-        dir: dir.clone(),
-        entries: vec![entry(&dir, "a.txt")],
-        error: None,
-    };
-    assert!(apply_listing(&mut s, listing));
-    assert!(s.selected.is_none());
-
     // A listing for another folder changes nothing.
     s.selected = Some(kept.clone());
     s.loading = true;
@@ -497,11 +516,21 @@ fn listing_keeps_selection_only_while_it_still_exists() {
         error: Some("stale".into()),
     };
     assert!(!apply_listing(&mut s, stale));
-    assert_eq!(s.entries.len(), 1);
+    assert_eq!(s.entries.len(), 2);
     assert_eq!(s.entries[0].name, "a.txt");
     assert_eq!(s.selected.as_deref(), Some(kept.as_path()));
     assert!(s.loading);
-    assert!(s.error.is_none());
+    assert_eq!(s.error.as_deref(), Some("nope"));
+}
+
+#[test]
+fn a_selection_the_rows_lose_is_cleared_on_the_next_poll() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    state.selected = Some(dir.join("gone.txt"));
+
+    let rt = runtime(state);
+    assert!(rt.state.selected.is_none());
 }
 
 #[test]
@@ -617,7 +646,6 @@ fn delete_prompt_targets_the_selected_path() {
     let prompt = s.prompt.as_ref().expect("a delete prompt");
     assert!(matches!(prompt.kind, PromptKind::Delete));
     assert_eq!(prompt.target.as_deref(), Some(target.as_path()));
-    assert_eq!(prompt.name, "a.txt");
 }
 
 #[test]
@@ -643,24 +671,56 @@ fn copy_and_cut_set_a_single_item_clipboard() {
 }
 
 #[test]
-fn search_clears_a_selection_it_hides() {
+fn a_search_clears_a_selection_it_hides() {
     let dir = PathBuf::from("/corrodex/a");
     let entries = || vec![entry(&dir, "alpha.txt"), entry(&dir, "beta.txt")];
 
+    // The selected entry is still among the hits: the selection stays.
     let mut state = fnav(dir.clone(), entries());
     state.selected = Some(dir.join("beta.txt"));
     state.search.text = "be".into();
+    state.hits = vec![entry(&dir, "beta.txt")];
     let rt = runtime(state);
     assert_eq!(
         rt.state.selected.as_deref(),
         Some(dir.join("beta.txt").as_path())
     );
 
+    // The query no longer matches it: the selection is dropped.
     let mut state = fnav(dir.clone(), entries());
     state.selected = Some(dir.join("alpha.txt"));
     state.search.text = "be".into();
+    state.hits = vec![entry(&dir, "beta.txt")];
     let rt = runtime(state);
     assert!(rt.state.selected.is_none());
+}
+
+#[test]
+fn a_landed_find_becomes_the_rows_while_the_query_is_set() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    s.search.text = "b".into();
+    assert!(s.rows().is_empty());
+
+    assert!(land_find(&mut s, vec![entry(&dir, "sub/b.txt")]));
+    assert_eq!(s.rows().len(), 1);
+    assert_eq!(s.rows()[0].path, dir.join("sub/b.txt"));
+
+    // Clearing the query brings the folder's own listing back.
+    s.search.clear();
+    assert_eq!(s.rows()[0].name, "a.txt");
+}
+
+#[test]
+fn an_empty_query_stops_the_finder_and_drops_its_hits() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), Vec::new());
+    s.hits = vec![entry(&dir, "b.txt")];
+
+    request_find(&mut s);
+
+    assert!(s.hits.is_empty());
+    assert!(!s.find.is_pending());
 }
 
 #[test]
@@ -686,7 +746,7 @@ fn cmd_f_focuses_the_search_field() {
 }
 
 #[test]
-fn typing_in_the_search_field_filters_and_escape_clears() {
+fn typing_in_the_search_field_finds_and_escape_clears() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(
         dir.clone(),
@@ -698,12 +758,23 @@ fn typing_in_the_search_field_filters_and_escape_clears() {
     press(&mut rt, Key::Text("be".into()));
 
     assert_eq!(rt.state.search.text, "be");
-    assert!(rt.find("entry-beta.txt").is_some());
+    // While the field has text, the list shows the finder's hits, not the folder's entries.
+    assert!(rt.state.rows().is_empty());
+
+    // A landed hit renders under its path key, since names repeat across folders.
+    rt.update(|s, _| {
+        s.find.cancel();
+        s.hits = vec![entry(&dir, "beta.txt")];
+    });
+    rt.frame(0.0);
+    let key = format!("entry-{}", dir.join("beta.txt").display());
+    assert!(rt.find(&key).is_some());
     assert!(rt.find("entry-alpha.txt").is_none());
 
     press(&mut rt, Key::Escape);
     assert!(rt.state.search.text.is_empty());
     assert!(!rt.state.search.focused);
+    assert!(rt.find("entry-alpha.txt").is_some());
 }
 
 #[test]
@@ -905,12 +976,12 @@ fn modified_times_are_relative_and_short() {
 }
 
 #[test]
-fn an_empty_filter_result_names_the_query_and_escape() {
+fn an_empty_search_result_names_the_query_and_escape() {
     let mut s = fnav(PathBuf::from("/corrodex/a"), Vec::new());
     assert_eq!(empty_message(&s), "This folder is empty");
 
     s.search.text = "zzz".into();
-    assert_eq!(empty_message(&s), "No items match “zzz”. Esc to clear.");
+    assert_eq!(empty_message(&s), "No matches for “zzz”. Esc to clear.");
 }
 
 #[test]
@@ -932,14 +1003,12 @@ fn the_delete_copy_names_what_goes_and_how_much() {
         SizeState {
             items: 14,
             bytes: 0,
-            at: 0.0,
             failed: false,
         },
     );
     select_path(&mut s, &sub);
     delete_selected(&mut s);
     let prompt = s.prompt.as_ref().expect("a delete prompt");
-    assert_eq!(prompt.items, Some(14));
     assert_eq!(
         delete_body(&s, prompt),
         "This permanently removes the folder and its 14 items. It can't be undone."
@@ -966,7 +1035,6 @@ fn folder_sizes_format_like_the_mockup() {
     let failed = SizeState {
         items: 0,
         bytes: 0,
-        at: 0.0,
         failed: true,
     };
     assert_eq!(size_label(Some(&failed), false), "–");
@@ -974,17 +1042,15 @@ fn folder_sizes_format_like_the_mockup() {
     let known = SizeState {
         items: 2,
         bytes: 2048,
-        at: 0.0,
         failed: false,
     };
     assert_eq!(size_label(Some(&known), true), "2 items · 2 KB");
 }
 
 #[test]
-fn a_size_is_reused_until_the_ttl_runs_out() {
+fn a_landed_size_is_reused_until_refresh_clears_it() {
     let dir = PathBuf::from("/corrodex/a");
     let mut s = fnav(dir.clone(), Vec::new());
-    s.now = 100.0;
     assert!(needs_size(&s, &dir));
 
     s.sizes.insert(
@@ -992,13 +1058,12 @@ fn a_size_is_reused_until_the_ttl_runs_out() {
         SizeState {
             items: 1,
             bytes: 1,
-            at: 90.0,
             failed: false,
         },
     );
     assert!(!needs_size(&s, &dir));
 
-    s.now = 121.0;
+    refresh(&mut s);
     assert!(needs_size(&s, &dir));
 }
 
@@ -1017,7 +1082,6 @@ fn visible_folders_queue_once_and_fresh_ones_do_not() {
         SizeState {
             items: 1,
             bytes: 1,
-            at: 0.0,
             failed: false,
         },
     );
@@ -1036,11 +1100,11 @@ fn a_landed_count_replaces_the_entry_and_bumps_the_revision() {
         bytes,
         error: None,
     };
-    land_size(&mut s, stats(3, 10), 5.0);
+    land_size(&mut s, stats(3, 10));
     assert_eq!(s.sizes[&dir].items, 3);
     assert_eq!(s.revision, 1);
 
-    land_size(&mut s, stats(4, 20), 6.0);
+    land_size(&mut s, stats(4, 20));
     assert_eq!(s.sizes[&dir].items, 4);
     assert_eq!(s.revision, 2);
 }
@@ -1055,7 +1119,6 @@ fn refresh_clears_sizes_but_navigation_keeps_them() {
         SizeState {
             items: 2,
             bytes: 2,
-            at: 0.0,
             failed: false,
         },
     );
@@ -1101,7 +1164,6 @@ fn a_known_size_is_drawn_on_its_row() {
         SizeState {
             items: 1,
             bytes: 5,
-            at: 0.0,
             failed: false,
         },
     );
