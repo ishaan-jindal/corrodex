@@ -84,9 +84,8 @@ fn rows(s: &Fnav, visible: Vec<usize>) -> El {
                 .key("rows")
                 .w_full()
                 .growth(GrowthSpec::default())
-                // The filter reorders rows without changing the count, and landed counts
-                // change a row's text in place, so both are versioned too.
-                .virtual_rows_version((s.revision, s.search.text.as_str(), s.sizes_revision))
+                // The filter reorders rows without changing the count, so it is versioned too.
+                .virtual_rows_version((s.revision, s.search.text.as_str()))
                 .virtual_rows(
                     visible.len(),
                     ROW_HEIGHT,
@@ -110,7 +109,7 @@ fn entry_row(s: &Fnav, entry: &Entry) -> El {
     let detail = if entry.dir {
         size_label(s.sizes.get(&entry.path), is_counting(s, &entry.path))
     } else {
-        human_size(entry.size)
+        human_size(entry.size, 1)
     };
     let modified = relative_time(entry.modified, SystemTime::now());
     let press_path = entry.path.clone();
@@ -212,7 +211,7 @@ pub(crate) fn items_size(items: u64, bytes: u64) -> String {
     } else {
         format!("{items} items")
     };
-    format!("{items} · {}", compact_size(bytes))
+    format!("{items} · {}", human_size(bytes, 0))
 }
 
 /// A relative timestamp, short enough for the Modified column: `now`, `3m`, `2h`, `5d`, `2mo`.
@@ -231,7 +230,9 @@ pub(crate) fn relative_time(modified: Option<SystemTime>, now: SystemTime) -> St
     }
 }
 
-fn human_size(bytes: u64) -> String {
+/// A byte count in the largest unit that fits, with `decimals` places: files keep one
+/// (`1.4 MB`), a folder's total rounds the way the design does (`212 KB`, not `211.7 KB`).
+fn human_size(bytes: u64, decimals: usize) -> String {
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     if bytes < 1024 {
         return format!("{bytes} B");
@@ -242,20 +243,5 @@ fn human_size(bytes: u64) -> String {
         size /= 1024.0;
         unit += 1;
     }
-    format!("{size:.1} {}", UNITS[unit])
-}
-
-/// A folder's total, rounded the way the design rounds it: `212 KB`, not `211.7 KB`.
-fn compact_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    let mut size = bytes as f64 / 1024.0;
-    let mut unit = 0;
-    while size >= 1024.0 && unit + 1 < UNITS.len() {
-        size /= 1024.0;
-        unit += 1;
-    }
-    format!("{size:.0} {}", UNITS[unit])
+    format!("{size:.*} {}", decimals, UNITS[unit])
 }

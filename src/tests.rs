@@ -1,18 +1,17 @@
 //! Runtime and state tests for the window, its keys, menus and prompts.
 
-use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use rune::{Env, Key, KeyEvent, Latest, Mods, Runtime, TextEdit};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use crate::actions::{
     copy_selected, delete_selected, focus_address, on_key, pin_selected, rename_selected,
     select_path, submit_address, submit_prompt,
 };
 use crate::app::{
-    Clip, Fnav, PromptKind, SidebarTab, SizeState, absolute, apply_listing, apply_op_done, back,
-    ensure_sizes, forward, land_size, navigate, needs_size, places_in, refresh, resolve_path,
+    Clip, Fnav, PromptKind, SizeState, absolute, apply_listing, apply_op_done, back, ensure_sizes,
+    forward, land_size, navigate, needs_size, places_in, refresh, resolve_path,
 };
 use crate::files::{DirStats, Entry, Listing, OpDone};
 use crate::ui::dialog::delete_body;
@@ -34,33 +33,7 @@ fn fnav(dir: PathBuf, entries: Vec<Entry>) -> Fnav {
     Fnav {
         dir,
         entries,
-        selected: None,
-        places: Vec::new(),
-        error: None,
-        loading: false,
-        show_hidden: false,
-        search: TextEdit::default(),
-        address: TextEdit::default(),
-        clip: None,
-        menu: None,
-        prompt: None,
-        op: Latest::default(),
-        op_pending: false,
-        select_after: None,
-        scan: Latest::default(),
-        revision: 0,
-        back: Vec::new(),
-        forward: Vec::new(),
-        pinned: Vec::new(),
-        recent: Vec::new(),
-        visits: Vec::new(),
-        sidebar_tab: SidebarTab::Recent,
-        sizes: HashMap::new(),
-        size_queue: VecDeque::new(),
-        stats: Vec::new(),
-        sizes_revision: 0,
-        visible: 0..0,
-        now: 0.0,
+        ..Default::default()
     }
 }
 
@@ -1046,11 +1019,11 @@ fn a_landed_count_replaces_the_entry_and_bumps_the_revision() {
     };
     land_size(&mut s, stats(3, 10), 5.0);
     assert_eq!(s.sizes[&dir].items, 3);
-    assert_eq!(s.sizes_revision, 1);
+    assert_eq!(s.revision, 1);
 
     land_size(&mut s, stats(4, 20), 6.0);
     assert_eq!(s.sizes[&dir].items, 4);
-    assert_eq!(s.sizes_revision, 2);
+    assert_eq!(s.revision, 2);
 }
 
 #[test]

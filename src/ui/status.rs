@@ -2,9 +2,7 @@
 
 use rune::{El, Span, rich, row};
 
-use crate::actions::{
-    copy_selected, delete_selected, is_pinned, pin_selected, rename_selected, selected_entry,
-};
+use crate::actions::{copy_selected, delete_selected, is_pinned, pin_selected, rename_selected};
 use crate::app::Fnav;
 use crate::ui::icons;
 use crate::ui::theme::{META, SECONDARY, STATUS_HEIGHT, TEXT};
@@ -13,7 +11,7 @@ use crate::ui::widgets::icon_button;
 pub(crate) fn status_bar(s: &Fnav) -> El {
     let mut actions = row().gap(8.0).center_y();
     if !s.op_pending {
-        if let Some(entry) = selected_entry(s) {
+        if let Some(entry) = s.selected_entry() {
             actions = actions
                 .child(icon_button(
                     "Rename",
@@ -96,7 +94,7 @@ fn status_text(s: &Fnav) -> (String, Vec<Span>) {
         format!("{count} items")
     };
     let mut spans = Vec::new();
-    if let Some(entry) = selected_entry(s) {
+    if let Some(entry) = s.selected_entry() {
         line.push_str(" · ");
         let start = line.len();
         line.push_str(&entry.name);

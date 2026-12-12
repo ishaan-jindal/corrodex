@@ -8,12 +8,7 @@ use crate::app::{
     Clip, Fnav, Prompt, PromptKind, absolute, home, navigate, refresh, resolve_path, row_key,
     toggle_pin,
 };
-use crate::files::{self, Entry, Op};
-
-pub(crate) fn selected_entry(s: &Fnav) -> Option<&Entry> {
-    let path = s.selected.as_deref()?;
-    s.entries.iter().find(|e| e.path.as_path() == path)
-}
+use crate::files::{self, Op};
 
 pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
     let visible = s.visible_indices();
@@ -35,7 +30,7 @@ pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
 }
 
 pub(crate) fn reveal_selected(s: &Fnav, tx: &mut Tx) {
-    if let Some(entry) = selected_entry(s) {
+    if let Some(entry) = s.selected_entry() {
         tx.scroll_into_view(row_key(&entry.name));
     }
 }
@@ -67,7 +62,7 @@ pub(crate) fn open_path(s: &mut Fnav, path: &Path) {
 }
 
 pub(crate) fn open_selected(s: &mut Fnav) {
-    if let Some(entry) = selected_entry(s) {
+    if let Some(entry) = s.selected_entry() {
         let path = entry.path.clone();
         open_path(s, &path);
     }
@@ -104,7 +99,7 @@ pub(crate) fn start_op(s: &mut Fnav, op: Op) {
 }
 
 pub(crate) fn copy_selected(s: &mut Fnav, cut: bool) {
-    if let Some(entry) = selected_entry(s) {
+    if let Some(entry) = s.selected_entry() {
         s.clip = Some(Clip {
             path: entry.path.clone(),
             cut,
@@ -125,7 +120,7 @@ pub(crate) fn paste(s: &mut Fnav) {
 }
 
 pub(crate) fn copy_selected_path(s: &Fnav, tx: &mut Tx) {
-    if let Some(entry) = selected_entry(s) {
+    if let Some(entry) = s.selected_entry() {
         tx.copy(entry.path.display().to_string());
     }
 }
@@ -199,7 +194,7 @@ pub(crate) fn new_folder(s: &mut Fnav) {
 }
 
 pub(crate) fn rename_selected(s: &mut Fnav) {
-    let Some(entry) = selected_entry(s) else {
+    let Some(entry) = s.selected_entry() else {
         return;
     };
     let name = entry.name.clone();
@@ -207,7 +202,7 @@ pub(crate) fn rename_selected(s: &mut Fnav) {
 }
 
 pub(crate) fn delete_selected(s: &mut Fnav) {
-    let Some(entry) = selected_entry(s) else {
+    let Some(entry) = s.selected_entry() else {
         return;
     };
     let mut edit = TextEdit::new("");
@@ -255,7 +250,7 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
                     );
                 }
                 PromptKind::Rename => {
-                    let Some(entry) = selected_entry(s) else {
+                    let Some(entry) = s.selected_entry() else {
                         return;
                     };
                     if entry.name == name {
@@ -324,7 +319,7 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Delete => delete_selected(s),
         Key::Function(2) => rename_selected(s),
         Key::Command('n') if ev.mods.shift => new_folder(s),
-        Key::Command('c') if ev.mods.shift => match selected_entry(s) {
+        Key::Command('c') if ev.mods.shift => match s.selected_entry() {
             Some(_) => copy_selected_path(s, tx),
             None => copy_current_path(s, tx),
         },

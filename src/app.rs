@@ -46,8 +46,9 @@ pub(crate) struct Prompt {
 }
 
 /// Which list the sidebar shows under the Recent/Frequent tabs.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) enum SidebarTab {
+    #[default]
     Recent,
     Frequent,
 }
@@ -70,6 +71,7 @@ pub(crate) struct StatsSlot {
     pub(crate) path: Option<PathBuf>,
 }
 
+#[derive(Default)]
 pub(crate) struct Fnav {
     pub(crate) dir: PathBuf,
     pub(crate) entries: Vec<Entry>,
@@ -90,7 +92,8 @@ pub(crate) struct Fnav {
     pub(crate) op_pending: bool,
     pub(crate) select_after: Option<PathBuf>,
     pub(crate) scan: Latest<Listing>,
-    /// Bumped per landed listing so the virtual list re-reads same-folder refreshes.
+    /// Bumped whenever the rows' keys or text can change: a landed listing, a cleared size
+    /// cache or a landed folder count.
     pub(crate) revision: u64,
     /// Where the back and forward chevrons lead, most recent last/first.
     pub(crate) back: Vec<PathBuf>,
@@ -106,8 +109,6 @@ pub(crate) struct Fnav {
     /// Folders waiting for a free counting slot.
     pub(crate) size_queue: VecDeque<PathBuf>,
     pub(crate) stats: Vec<StatsSlot>,
-    /// Bumped whenever a row's size text can change, so the virtual list repaints it.
-    pub(crate) sizes_revision: u64,
     /// The index range of rows the list last reported visible.
     pub(crate) visible: Range<usize>,
     /// The last poll clock, in seconds, for cache freshness in layout callbacks.
@@ -123,13 +124,17 @@ impl Fnav {
             .collect()
     }
 
+    /// The selected entry, while it is still listed.
+    pub(crate) fn selected_entry(&self) -> Option<&Entry> {
+        let path = self.selected.as_deref()?;
+        self.entries.iter().find(|e| e.path == path)
+    }
+
     /// The selected entry, when it is a folder.
     pub(crate) fn selected_dir(&self) -> Option<&Path> {
-        let path = self.selected.as_deref()?;
-        self.entries
-            .iter()
-            .find(|e| e.path == path && e.dir)
-            .map(|e| e.path.as_path())
+        self.selected_entry()
+            .filter(|entry| entry.dir)
+            .map(|entry| entry.path.as_path())
     }
 
     /// The folder entries inside the last reported visible row range, in display order.
@@ -201,10 +206,7 @@ pub(crate) fn places() -> Vec<(String, PathBuf)> {
 }
 
 pub(crate) fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+    std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
 pub(crate) fn init() -> Fnav {
@@ -241,7 +243,6 @@ pub(crate) fn init() -> Fnav {
                 path: None,
             })
             .collect(),
-        sizes_revision: 0,
         visible: 0..0,
         now: 0.0,
     }
@@ -271,7 +272,7 @@ fn clear_sizes(s: &mut Fnav) {
         slot.latest.cancel();
         slot.path = None;
     }
-    s.sizes_revision = s.sizes_revision.wrapping_add(1);
+    s.revision = s.revision.wrapping_add(1);
 }
 
 /// Opens a folder without touching the history, as a history move or a landing scene does.
@@ -422,7 +423,7 @@ pub(crate) fn land_size(s: &mut Fnav, stats: DirStats, now: f64) {
             failed: stats.error.is_some(),
         },
     );
-    s.sizes_revision = s.sizes_revision.wrapping_add(1);
+    s.revision = s.revision.wrapping_add(1);
 }
 
 // ── Lifecycle ────────────────────────────────────────────────────────────────────────────────
