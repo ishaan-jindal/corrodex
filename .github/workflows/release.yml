@@ -1,0 +1,87 @@
+name: Release
+
+# Semantic-release tags only: v0.x.y for the first public releases, v1.0.0 once
+# the app's surface is stable, and a -rc.1 style suffix for a prerelease.
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  # A release is never cancelled halfway: the tag is already published.
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Stage the binary
+        shell: bash
+        run: |
+          mkdir -p dist
+          name="corrodex-${GITHUB_REF_NAME}-${RUNNER_OS}-${RUNNER_ARCH}"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp target/release/corrodex.exe "dist/$name.exe"
+          else
+            cp target/release/corrodex "dist/$name"
+          fi
+
+      - name: Upload the binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: corrodex-${{ runner.os }}
+          path: dist/
+
+  release:
+    name: Publish the GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Collect the binaries
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # A -rc.1 style tag is a prerelease; plain v0.x.y is the public one.
+          extra=()
+          case "$TAG" in *-*) extra+=(--prerelease);; esac
+          gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes \
+            "${extra[@]}" dist/*
