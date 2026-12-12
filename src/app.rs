@@ -1,11 +1,18 @@
-//! Application state and the frame lifecycle: the open folder, its listing, and the two
-//! latest-wins workers.
+//! Application state and the frame lifecycle: the open folder, its listing, and the workers
+//! that scan it and count folder sizes.
 
+use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use rune::{Latest, TextEdit, Tx, Waker};
 
-use crate::files::{self, Entry, Listing, OpDone};
+use crate::files::{self, DirStats, Entry, Listing, OpDone};
+
+/// How many folders are counted at once: one slow walk can't starve the others.
+const STATS_SLOTS: usize = 2;
+/// Seconds a shown folder size stays fresh before it is walked again.
+const SIZE_TTL: f64 = 30.0;
 
 /// The app's own copy/cut clipboard; the OS clipboard holds text, not files.
 #[derive(Clone)]
@@ -14,9 +21,12 @@ pub(crate) struct Clip {
     pub(crate) cut: bool,
 }
 
-/// An open context menu: a row's actions, or the empty-space actions, at a window point.
+/// An open context menu: a row's actions, the empty-space actions, or a pinned sidebar row's,
+/// at a window point.
 pub(crate) struct Menu {
     pub(crate) target: Option<PathBuf>,
+    /// The menu belongs to a pinned sidebar row rather than a listed entry.
+    pub(crate) pinned: bool,
     pub(crate) x: f32,
     pub(crate) y: f32,
 }
@@ -34,8 +44,37 @@ pub(crate) struct Prompt {
     pub(crate) edit: TextEdit,
     pub(crate) target: Option<PathBuf>,
     pub(crate) name: String,
+    /// The number of items the target holds, when it is a folder already counted.
+    pub(crate) items: Option<u64>,
 }
 
+/// Which list the sidebar shows under the Recent/Frequent tabs.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum SidebarTab {
+    #[default]
+    Recent,
+    Frequent,
+}
+
+/// A folder's cached count: its answer, when it landed, and whether the folder was unreadable.
+#[derive(Clone, Copy)]
+pub(crate) struct SizeState {
+    pub(crate) items: u64,
+    pub(crate) bytes: u64,
+    /// App-clock seconds when the walk landed.
+    pub(crate) at: f64,
+    /// The folder couldn't be read; the row shows a dash until the TTL retry.
+    pub(crate) failed: bool,
+}
+
+/// One counting worker and the folder it is walking, if any. A request is made only on an idle
+/// slot, so Latest's newest-answer-wins rule never drops an answer.
+pub(crate) struct StatsSlot {
+    pub(crate) latest: Latest<DirStats>,
+    pub(crate) path: Option<PathBuf>,
+}
+
+#[derive(Default)]
 pub(crate) struct Fnav {
     pub(crate) dir: PathBuf,
     pub(crate) entries: Vec<Entry>,
@@ -45,8 +84,10 @@ pub(crate) struct Fnav {
     pub(crate) error: Option<String>,
     pub(crate) loading: bool,
     pub(crate) show_hidden: bool,
-    /// The search field: its text filters the listing, its focus routes typing to it.
+    /// The filter field: its text narrows the listing, its focus routes typing to it.
     pub(crate) search: TextEdit,
+    /// The editable address bar, focused and prefilled by `focus_address`.
+    pub(crate) address: TextEdit,
     pub(crate) clip: Option<Clip>,
     pub(crate) menu: Option<Menu>,
     pub(crate) prompt: Option<Prompt>,
@@ -54,16 +95,62 @@ pub(crate) struct Fnav {
     pub(crate) op_pending: bool,
     pub(crate) select_after: Option<PathBuf>,
     pub(crate) scan: Latest<Listing>,
-    /// Bumped per landed listing so the virtual list re-reads same-folder refreshes.
+    /// Bumped whenever the rows' keys or text can change: a landed listing, a cleared size
+    /// cache or a landed folder count.
     pub(crate) revision: u64,
+    /// Where the back and forward chevrons lead, most recent last/first.
+    pub(crate) back: Vec<PathBuf>,
+    pub(crate) forward: Vec<PathBuf>,
+    pub(crate) pinned: Vec<PathBuf>,
+    /// Folders the app left, most recent first.
+    pub(crate) recent: Vec<PathBuf>,
+    /// How often each folder was opened.
+    pub(crate) visits: Vec<(PathBuf, u32)>,
+    pub(crate) sidebar_tab: SidebarTab,
+    /// Folder counts by path, kept across navigation and cleared on an explicit refresh.
+    pub(crate) sizes: HashMap<PathBuf, SizeState>,
+    /// Folders waiting for a free counting slot.
+    pub(crate) size_queue: VecDeque<PathBuf>,
+    pub(crate) stats: Vec<StatsSlot>,
+    /// The index range of rows the list last reported visible.
+    pub(crate) visible: Range<usize>,
+    /// The last poll clock, in seconds, for cache freshness in layout callbacks.
+    pub(crate) now: f64,
 }
 
 impl Fnav {
-    /// The indices of the entries the search text matches, in listing order.
+    /// The indices of the entries the filter text matches, in listing order.
     pub(crate) fn visible_indices(&self) -> Vec<usize> {
         let query = self.search.text.to_lowercase();
         (0..self.entries.len())
             .filter(|&i| self.entries[i].name.to_lowercase().contains(&query))
+            .collect()
+    }
+
+    /// The selected entry, while it is still listed.
+    pub(crate) fn selected_entry(&self) -> Option<&Entry> {
+        let path = self.selected.as_deref()?;
+        self.entries.iter().find(|e| e.path == path)
+    }
+
+    /// The selected entry, when it is a folder.
+    pub(crate) fn selected_dir(&self) -> Option<&Path> {
+        self.selected_entry()
+            .filter(|entry| entry.dir)
+            .map(|entry| entry.path.as_path())
+    }
+
+    /// The folder entries inside the last reported visible row range, in display order.
+    pub(crate) fn visible_dirs(&self) -> Vec<PathBuf> {
+        let indices = self.visible_indices();
+        let start = self.visible.start.min(indices.len());
+        let end = self.visible.end.min(indices.len());
+        indices[start..end]
+            .iter()
+            .filter_map(|&i| {
+                let entry = &self.entries[i];
+                entry.dir.then(|| entry.path.clone())
+            })
             .collect()
     }
 }
@@ -72,6 +159,24 @@ impl Fnav {
 /// relative names resolve against the current folder.
 pub(crate) fn absolute(path: PathBuf) -> PathBuf {
     std::fs::canonicalize(&path).unwrap_or(path)
+}
+
+/// A typed address as a path: `~` and `~/…` (or `~\…`) expand against `home`, and a relative
+/// path resolves against `base`, the folder it was typed in.
+pub(crate) fn resolve_path(raw: &str, base: &Path, home: &Path) -> PathBuf {
+    let raw = raw.trim();
+    let path = match raw.strip_prefix('~') {
+        Some("") => home.to_path_buf(),
+        Some(rest) if rest.starts_with('/') || rest.starts_with('\\') => {
+            home.join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(raw),
+    };
+    if path.is_absolute() {
+        path
+    } else {
+        base.join(path)
+    }
 }
 
 fn start_dir() -> PathBuf {
@@ -104,15 +209,14 @@ pub(crate) fn places() -> Vec<(String, PathBuf)> {
 }
 
 pub(crate) fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+    std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
 pub(crate) fn init() -> Fnav {
+    let dir = start_dir();
     Fnav {
-        dir: start_dir(),
+        address: TextEdit::new(dir.display().to_string()),
+        dir,
         entries: Vec::new(),
         selected: None,
         places: places(),
@@ -128,10 +232,34 @@ pub(crate) fn init() -> Fnav {
         select_after: None,
         scan: Latest::default(),
         revision: 0,
+        back: Vec::new(),
+        forward: Vec::new(),
+        pinned: Vec::new(),
+        recent: Vec::new(),
+        visits: Vec::new(),
+        sidebar_tab: SidebarTab::Recent,
+        sizes: HashMap::new(),
+        size_queue: VecDeque::new(),
+        stats: (0..STATS_SLOTS)
+            .map(|_| StatsSlot {
+                latest: Latest::default(),
+                path: None,
+            })
+            .collect(),
+        visible: 0..0,
+        now: 0.0,
     }
 }
 
+/// Re-scans the current folder and drops every cached size: the folder contents may have
+/// changed under us.
 pub(crate) fn refresh(s: &mut Fnav) {
+    clear_sizes(s);
+    reload(s);
+}
+
+/// Re-scans the current folder, keeping the size cache for folders seen before.
+fn reload(s: &mut Fnav) {
     s.loading = true;
     s.error = None;
     let request = (s.dir.clone(), s.show_hidden);
@@ -139,12 +267,75 @@ pub(crate) fn refresh(s: &mut Fnav) {
         .request(request, |(dir, hidden)| files::scan(dir, hidden));
 }
 
-pub(crate) fn navigate(s: &mut Fnav, dir: PathBuf) {
+/// Forgets every folder count and stops the counting workers.
+fn clear_sizes(s: &mut Fnav) {
+    s.sizes.clear();
+    s.size_queue.clear();
+    for slot in &mut s.stats {
+        slot.latest.cancel();
+        slot.path = None;
+    }
+    s.revision = s.revision.wrapping_add(1);
+}
+
+/// Opens a folder without touching the history, as a history move or a landing scene does.
+fn set_dir(s: &mut Fnav, dir: PathBuf) {
     s.dir = dir;
+    s.address.text = s.dir.display().to_string();
     s.entries.clear();
     s.selected = None;
     s.menu = None;
-    refresh(s);
+    s.size_queue.clear();
+    reload(s);
+}
+
+/// Notes a folder the app leaves, so the sidebar's recent and frequent lists know it.
+pub(crate) fn record_visit(s: &mut Fnav, dir: &Path) {
+    s.recent.retain(|path| path != dir);
+    s.recent.insert(0, dir.to_path_buf());
+    s.recent.truncate(5);
+    match s.visits.iter_mut().find(|(path, _)| path == dir) {
+        Some((_, count)) => *count = count.saturating_add(1),
+        None => s.visits.push((dir.to_path_buf(), 1)),
+    }
+}
+
+/// Opens a folder, so Back can return to where the app was.
+pub(crate) fn navigate(s: &mut Fnav, dir: PathBuf) {
+    let current = s.dir.clone();
+    if dir == current {
+        return;
+    }
+    s.back.push(current.clone());
+    s.forward.clear();
+    record_visit(s, &current);
+    set_dir(s, dir);
+}
+
+pub(crate) fn back(s: &mut Fnav) {
+    let Some(previous) = s.back.pop() else { return };
+    let current = s.dir.clone();
+    s.forward.push(current.clone());
+    record_visit(s, &current);
+    set_dir(s, previous);
+}
+
+pub(crate) fn forward(s: &mut Fnav) {
+    let Some(next) = s.forward.pop() else { return };
+    let current = s.dir.clone();
+    s.back.push(current.clone());
+    record_visit(s, &current);
+    set_dir(s, next);
+}
+
+/// Pins a folder to the sidebar, or unpins it when it already is. Callers only pass folders.
+pub(crate) fn toggle_pin(s: &mut Fnav, path: &Path) {
+    match s.pinned.iter().position(|pinned| pinned == path) {
+        Some(index) => {
+            s.pinned.remove(index);
+        }
+        None => s.pinned.push(path.to_path_buf()),
+    }
 }
 
 /// The element key of a row: the name, prefixed so it can't collide with the list's own keys.
@@ -152,10 +343,99 @@ pub(crate) fn row_key(name: &str) -> String {
     format!("entry-{name}")
 }
 
+// ── Folder sizes ────────────────────────────────────────────────────────────────────────────
+
+/// Whether a folder's count is missing or older than the TTL.
+pub(crate) fn needs_size(s: &Fnav, path: &Path) -> bool {
+    match s.sizes.get(path) {
+        Some(state) => s.now - state.at > SIZE_TTL,
+        None => true,
+    }
+}
+
+/// Whether a folder is already queued or being counted.
+pub(crate) fn is_counting(s: &Fnav, path: &Path) -> bool {
+    s.size_queue.iter().any(|queued| queued == path)
+        || s.stats
+            .iter()
+            .any(|slot| slot.path.as_deref() == Some(path))
+}
+
+/// Queues the folders that need a count, then starts them on free slots. True when something
+/// was queued, so the rows can show their pending state.
+pub(crate) fn ensure_sizes(s: &mut Fnav, dirs: Vec<PathBuf>) -> bool {
+    let mut queued = false;
+    for path in dirs {
+        if !needs_size(s, &path) || is_counting(s, &path) {
+            continue;
+        }
+        s.size_queue.push_back(path);
+        queued = true;
+    }
+    pump_stats(s);
+    queued
+}
+
+/// Queues one folder ahead of the rest, for the selection that actions act on.
+pub(crate) fn ensure_size_first(s: &mut Fnav, path: PathBuf) -> bool {
+    if !needs_size(s, &path)
+        || s.stats
+            .iter()
+            .any(|slot| slot.path.as_deref() == Some(path.as_path()))
+    {
+        return false;
+    }
+    let queued = match s.size_queue.iter().position(|queued| *queued == path) {
+        Some(0) => false,
+        Some(index) => {
+            s.size_queue.remove(index);
+            s.size_queue.push_front(path);
+            true
+        }
+        None => {
+            s.size_queue.push_front(path);
+            true
+        }
+    };
+    pump_stats(s);
+    queued
+}
+
+/// Starts queued folders on idle slots.
+fn pump_stats(s: &mut Fnav) {
+    for slot in &mut s.stats {
+        if slot.path.is_some() {
+            continue;
+        }
+        let Some(path) = s.size_queue.pop_front() else {
+            break;
+        };
+        slot.path = Some(path.clone());
+        slot.latest.request(path, files::dir_stats);
+    }
+}
+
+/// Stores a landed count, replacing any older value for the same folder.
+pub(crate) fn land_size(s: &mut Fnav, stats: DirStats, now: f64) {
+    s.sizes.insert(
+        stats.path,
+        SizeState {
+            items: stats.items,
+            bytes: stats.bytes,
+            at: now,
+            failed: stats.error.is_some(),
+        },
+    );
+    s.revision = s.revision.wrapping_add(1);
+}
+
 // ── Lifecycle ────────────────────────────────────────────────────────────────────────────────
 
 pub(crate) fn setup(s: &mut Fnav, waker: Waker) {
-    s.scan.set_waker(waker);
+    s.scan.set_waker(waker.clone());
+    for slot in &mut s.stats {
+        slot.latest.set_waker(waker.clone());
+    }
     refresh(s);
 }
 
@@ -193,7 +473,8 @@ pub(crate) fn apply_op_done(s: &mut Fnav, done: OpDone) -> bool {
     true
 }
 
-pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
+pub(crate) fn poll(s: &mut Fnav, now: f64, tx: &mut Tx) -> bool {
+    s.now = now;
     let mut changed = false;
 
     if let Some(listing) = s.scan.take() {
@@ -210,7 +491,7 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
-    // A selection the search hides is cleared, so it never acts on an invisible row.
+    // A selection the filter hides is cleared, so it never acts on an invisible row.
     let visible = s.visible_indices();
     if s.selected
         .as_ref()
@@ -218,6 +499,20 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
     {
         s.selected = None;
         changed = true;
+    }
+
+    // Folder counts land per slot, then the rows in view (and the selection) are kept counted.
+    for i in 0..s.stats.len() {
+        if let Some(stats) = s.stats[i].latest.take() {
+            s.stats[i].path = None;
+            land_size(s, stats, now);
+            changed = true;
+        }
+    }
+    let dirs = s.visible_dirs();
+    changed |= ensure_sizes(s, dirs);
+    if let Some(path) = s.selected_dir().map(Path::to_path_buf) {
+        changed |= ensure_size_first(s, path);
     }
 
     if changed {
@@ -228,6 +523,35 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
 
 pub(crate) fn scene_files(s: &mut Fnav) {
     s.dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    s.address.text = s.dir.display().to_string();
     apply_listing(s, files::scan(s.dir.clone(), s.show_hidden));
     s.selected = s.entries.first().map(|e| e.path.clone());
+
+    // The snapshot's size column: every listed folder but the build tree, which is far too
+    // large to walk for one demo frame.
+    s.sizes = s
+        .entries
+        .iter()
+        .filter(|entry| entry.dir && entry.name != "target")
+        .map(|entry| {
+            let stats = files::dir_stats(entry.path.clone());
+            (
+                entry.path.clone(),
+                SizeState {
+                    items: stats.items,
+                    bytes: stats.bytes,
+                    at: 0.0,
+                    failed: stats.error.is_some(),
+                },
+            )
+        })
+        .collect();
+
+    // Demo data for the headless scene: real folders, so every click in it still works.
+    s.pinned = vec![s.dir.clone()];
+    s.recent = [home().join("Downloads"), home().join("Dev")]
+        .into_iter()
+        .filter(|path| path.is_dir())
+        .collect();
+    s.visits = s.recent.iter().map(|path| (path.clone(), 3)).collect();
 }

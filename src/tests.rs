@@ -1,15 +1,22 @@
 //! Runtime and state tests for the window, its keys, menus and prompts.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
-use rune::{Env, Key, KeyEvent, Latest, Mods, Runtime, TextEdit};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use crate::actions::{
-    copy_selected, delete_selected, on_key, rename_selected, select_path, submit_prompt,
+    copy_selected, delete_selected, focus_address, on_key, pin_selected, rename_selected,
+    select_path, submit_address, submit_prompt,
 };
-use crate::app::{Clip, Fnav, PromptKind, absolute, apply_listing, apply_op_done, places_in};
-use crate::files::{Entry, Listing, OpDone};
+use crate::app::{
+    Clip, Fnav, PromptKind, SizeState, absolute, apply_listing, apply_op_done, back, ensure_sizes,
+    forward, land_size, navigate, needs_size, places_in, refresh, resolve_path,
+};
+use crate::files::{DirStats, Entry, Listing, OpDone};
+use crate::ui::dialog::delete_body;
 use crate::ui::icons;
+use crate::ui::list::{empty_message, items_size, relative_time, size_label};
 use crate::ui::view;
 
 fn entry(dir: &Path, name: &str) -> Entry {
@@ -18,6 +25,7 @@ fn entry(dir: &Path, name: &str) -> Entry {
         path: dir.join(name),
         dir: false,
         size: 0,
+        modified: None,
     }
 }
 
@@ -25,20 +33,7 @@ fn fnav(dir: PathBuf, entries: Vec<Entry>) -> Fnav {
     Fnav {
         dir,
         entries,
-        selected: None,
-        places: Vec::new(),
-        error: None,
-        loading: false,
-        show_hidden: false,
-        search: TextEdit::default(),
-        clip: None,
-        menu: None,
-        prompt: None,
-        op: Latest::default(),
-        op_pending: false,
-        select_after: None,
-        scan: Latest::default(),
-        revision: 0,
+        ..Default::default()
     }
 }
 
@@ -165,7 +160,8 @@ fn delete_asks_to_confirm_the_selected_path_and_escape_cancels() {
 }
 
 #[test]
-fn menu_copy_copies_the_right_clicked_row() {
+fn row_menu_copy_path_copies_the_right_clicked_row() {
+    let clipboard = rune::clipboard::memory();
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(
         dir.clone(),
@@ -173,6 +169,7 @@ fn menu_copy_copies_the_right_clicked_row() {
     );
     state.selected = Some(dir.join("b.txt"));
     let mut rt = runtime(state);
+    rt.use_clipboard(&clipboard);
 
     right_click(&mut rt, "entry-a.txt");
     assert_eq!(
@@ -187,15 +184,16 @@ fn menu_copy_copies_the_right_clicked_row() {
         Some(dir.join("a.txt").as_path())
     );
 
-    click(&mut rt, "menu-copy");
+    click(&mut rt, "menu-copy-path");
     assert!(rt.state.menu.is_none());
-    let clip = rt.state.clip.as_ref().expect("a clipboard");
-    assert_eq!(clip.path, dir.join("a.txt"));
-    assert!(!clip.cut);
+    assert_eq!(
+        clipboard.text().unwrap().as_str(),
+        dir.join("a.txt").display().to_string()
+    );
 }
 
 #[test]
-fn the_row_menu_offers_paste_only_with_a_clipboard() {
+fn the_empty_space_menu_offers_paste_only_with_a_clipboard() {
     let dir = PathBuf::from("/corrodex/a");
     let mut rt = runtime(fnav(
         dir.clone(),
@@ -204,9 +202,17 @@ fn the_row_menu_offers_paste_only_with_a_clipboard() {
 
     right_click(&mut rt, "entry-a.txt");
     assert!(rt.find("menu-paste").is_none());
-
     press(&mut rt, Key::Escape);
-    assert!(rt.state.menu.is_none());
+
+    right_click_at(&mut rt, 400.0, 400.0);
+    assert!(
+        rt.state
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.target.is_none())
+    );
+    assert!(rt.find("menu-paste").is_none());
+    press(&mut rt, Key::Escape);
 
     rt.update(|s, _| {
         s.clip = Some(Clip {
@@ -215,7 +221,7 @@ fn the_row_menu_offers_paste_only_with_a_clipboard() {
         });
     });
     rt.frame(0.0);
-    right_click(&mut rt, "entry-a.txt");
+    right_click_at(&mut rt, 400.0, 400.0);
     assert!(rt.find("menu-paste").is_some());
 }
 
@@ -260,6 +266,25 @@ fn the_row_menu_opens_at_the_pointer() {
         "menu y {} vs pointer {y}",
         rect[1]
     );
+}
+
+#[test]
+fn right_click_on_a_pinned_folder_offers_to_unpin_it() {
+    let dir = PathBuf::from("/corrodex/a");
+    let pin = PathBuf::from("/corrodex/pinned");
+    let mut state = fnav(dir, Vec::new());
+    state.pinned = vec![pin.clone()];
+    let mut rt = runtime(state);
+
+    right_click(&mut rt, &format!("pin-{}", pin.display()));
+    let menu = rt.state.menu.as_ref().expect("a pin menu");
+    assert_eq!(menu.target.as_deref(), Some(pin.as_path()));
+    assert!(menu.pinned);
+    assert!(rt.find("menu-open").is_none());
+
+    click(&mut rt, "menu-unpin");
+    assert!(rt.state.menu.is_none());
+    assert!(rt.state.pinned.is_empty());
 }
 
 #[test]
@@ -406,10 +431,10 @@ fn a_relative_folder_argument_resolves_to_an_absolute_path() {
 fn files_get_an_icon_by_extension() {
     assert_eq!(icons::file("main.rs").name, "code");
     assert_eq!(icons::file("photo.PNG").name, "image");
-    assert_eq!(icons::file("song.mp3").name, "audio");
-    assert_eq!(icons::file("clip.mp4").name, "video");
+    assert_eq!(icons::file("song.mp3").name, "music");
+    assert_eq!(icons::file("clip.mp4").name, "film");
     assert_eq!(icons::file("bundle.tar.gz").name, "archive");
-    assert_eq!(icons::file("notes.md").name, "doc");
+    assert_eq!(icons::file("notes.md").name, "file-text");
     assert_eq!(icons::file("mystery.zzz").name, "file");
     assert_eq!(icons::file("README").name, "file");
 }
@@ -679,4 +704,409 @@ fn typing_in_the_search_field_filters_and_escape_clears() {
     press(&mut rt, Key::Escape);
     assert!(rt.state.search.text.is_empty());
     assert!(!rt.state.search.focused);
+}
+
+#[test]
+fn focusing_the_address_prefills_the_current_folder() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), Vec::new());
+    s.address.text = "stale".into();
+
+    focus_address(&mut s);
+
+    assert!(s.address.focused);
+    assert_eq!(s.address.text, dir.display().to_string());
+    assert_eq!(
+        (s.address.anchor, s.address.focus),
+        (0, s.address.text.len())
+    );
+}
+
+#[test]
+fn typed_addresses_expand_tilde_and_resolve_against_the_current_folder() {
+    let base = PathBuf::from("/corrodex/a");
+    let home = PathBuf::from("/home/me");
+
+    assert_eq!(resolve_path("~", &base, &home), home);
+    assert_eq!(
+        resolve_path(" ~/Downloads ", &base, &home),
+        home.join("Downloads")
+    );
+    assert_eq!(resolve_path("sub/dir", &base, &home), base.join("sub/dir"));
+    assert_eq!(resolve_path("/etc", &base, &home), PathBuf::from("/etc"));
+    // Only a bare ~ or a ~/ prefix expands; ~user is an ordinary relative name.
+    assert_eq!(resolve_path("~user/x", &base, &home), base.join("~user/x"));
+}
+
+#[test]
+fn submitting_the_address_navigates_or_reports_the_error() {
+    let base = std::env::temp_dir().join(format!("corrodex-address-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("sub")).unwrap();
+
+    let mut s = fnav(base.clone(), Vec::new());
+    s.address.text = "sub".into();
+    s.address.focused = true;
+    submit_address(&mut s);
+    assert_eq!(s.dir, std::fs::canonicalize(base.join("sub")).unwrap());
+    assert!(!s.address.focused);
+
+    let mut s = fnav(base.clone(), Vec::new());
+    s.address.text = "nope".into();
+    submit_address(&mut s);
+    assert_eq!(s.dir, base);
+    assert!(s.error.is_some());
+
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn address_enter_navigates_and_escape_cancels() {
+    let base = std::env::temp_dir().join(format!("corrodex-address-keys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("sub")).unwrap();
+    let mut rt = runtime(fnav(base.clone(), Vec::new()));
+
+    press(&mut rt, Key::Command('l'));
+    assert!(rt.state.address.focused);
+    assert_eq!(rt.state.address.text, base.display().to_string());
+
+    rt.update(|s, _| s.address.text = "sub".into());
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        rt.state.dir,
+        std::fs::canonicalize(base.join("sub")).unwrap()
+    );
+    assert!(!rt.state.address.focused);
+    assert_eq!(rt.state.address.text, rt.state.dir.display().to_string());
+
+    press(&mut rt, Key::Command('l'));
+    rt.update(|s, _| s.address.text = "nope".into());
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.address.focused);
+    assert_eq!(
+        rt.state.dir,
+        std::fs::canonicalize(base.join("sub")).unwrap()
+    );
+    // Escape puts the folder back in the field.
+    assert_eq!(rt.state.address.text, rt.state.dir.display().to_string());
+
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn ctrl_shift_c_copies_the_folder_path_without_a_selection() {
+    let clipboard = rune::clipboard::memory();
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir.clone(), Vec::new()));
+    rt.use_clipboard(&clipboard);
+
+    rt.key(KeyEvent {
+        key: Key::Command('c'),
+        mods: Mods {
+            shift: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(0.0);
+
+    assert_eq!(
+        clipboard.text().unwrap().as_str(),
+        dir.display().to_string()
+    );
+}
+
+#[test]
+fn back_and_forward_walk_the_visited_folders() {
+    let a = PathBuf::from("/corrodex/a");
+    let b = PathBuf::from("/corrodex/b");
+    let c = PathBuf::from("/corrodex/c");
+    let mut s = fnav(a.clone(), Vec::new());
+
+    navigate(&mut s, b.clone());
+    navigate(&mut s, c.clone());
+    assert_eq!(s.dir, c);
+
+    back(&mut s);
+    assert_eq!(s.dir, b);
+    back(&mut s);
+    assert_eq!(s.dir, a);
+
+    forward(&mut s);
+    assert_eq!(s.dir, b);
+
+    // A fresh visit drops the forward stack.
+    navigate(&mut s, c.clone());
+    forward(&mut s);
+    assert_eq!(s.dir, c);
+
+    // The folder just left leads the recent list.
+    assert_eq!(s.recent.first(), Some(&b));
+}
+
+#[test]
+fn pinning_toggles_the_selected_folder_only() {
+    let dir = PathBuf::from("/corrodex/a");
+    let sub = dir.join("sub");
+    let mut s = fnav(
+        dir.clone(),
+        vec![
+            Entry {
+                dir: true,
+                ..entry(&dir, "sub")
+            },
+            entry(&dir, "a.txt"),
+        ],
+    );
+
+    select_path(&mut s, &sub);
+    pin_selected(&mut s);
+    assert_eq!(s.pinned, vec![sub.clone()]);
+    pin_selected(&mut s);
+    assert!(s.pinned.is_empty());
+
+    select_path(&mut s, &dir.join("a.txt"));
+    pin_selected(&mut s);
+    assert!(s.pinned.is_empty());
+}
+
+#[test]
+fn the_folder_menu_pins_and_unpins_the_folder() {
+    let dir = PathBuf::from("/corrodex/a");
+    let sub = dir.join("sub");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![Entry {
+            dir: true,
+            ..entry(&dir, "sub")
+        }],
+    ));
+
+    right_click(&mut rt, "entry-sub");
+    click(&mut rt, "menu-pin");
+    assert_eq!(rt.state.pinned, vec![sub.clone()]);
+
+    right_click(&mut rt, "entry-sub");
+    click(&mut rt, "menu-pin");
+    assert!(rt.state.pinned.is_empty());
+}
+
+#[test]
+fn modified_times_are_relative_and_short() {
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let at = |secs| Some(now - Duration::from_secs(secs));
+
+    assert_eq!(relative_time(None, now), "");
+    assert_eq!(relative_time(at(5), now), "now");
+    assert_eq!(relative_time(at(180), now), "3m");
+    assert_eq!(relative_time(at(7_200), now), "2h");
+    assert_eq!(relative_time(at(5 * 86_400), now), "5d");
+    assert_eq!(relative_time(at(60 * 86_400), now), "2mo");
+}
+
+#[test]
+fn an_empty_filter_result_names_the_query_and_escape() {
+    let mut s = fnav(PathBuf::from("/corrodex/a"), Vec::new());
+    assert_eq!(empty_message(&s), "This folder is empty");
+
+    s.search.text = "zzz".into();
+    assert_eq!(empty_message(&s), "No items match “zzz”. Esc to clear.");
+}
+
+#[test]
+fn the_delete_copy_names_what_goes_and_how_much() {
+    let dir = PathBuf::from("/corrodex/a");
+    let sub = dir.join("sub");
+    let mut s = fnav(
+        dir.clone(),
+        vec![
+            Entry {
+                dir: true,
+                ..entry(&dir, "sub")
+            },
+            entry(&dir, "a.txt"),
+        ],
+    );
+    s.sizes.insert(
+        sub.clone(),
+        SizeState {
+            items: 14,
+            bytes: 0,
+            at: 0.0,
+            failed: false,
+        },
+    );
+    select_path(&mut s, &sub);
+    delete_selected(&mut s);
+    let prompt = s.prompt.as_ref().expect("a delete prompt");
+    assert_eq!(prompt.items, Some(14));
+    assert_eq!(
+        delete_body(&s, prompt),
+        "This permanently removes the folder and its 14 items. It can't be undone."
+    );
+    s.prompt = None;
+
+    select_path(&mut s, &dir.join("a.txt"));
+    delete_selected(&mut s);
+    let prompt = s.prompt.as_ref().expect("a file delete prompt");
+    assert_eq!(
+        delete_body(&s, prompt),
+        "This permanently removes the file. It can't be undone."
+    );
+}
+
+#[test]
+fn folder_sizes_format_like_the_mockup() {
+    assert_eq!(items_size(1, 5), "1 item · 5 B");
+    assert_eq!(items_size(14, 217_088), "14 items · 212 KB");
+
+    assert_eq!(size_label(None, false), "");
+    assert_eq!(size_label(None, true), "…");
+
+    let failed = SizeState {
+        items: 0,
+        bytes: 0,
+        at: 0.0,
+        failed: true,
+    };
+    assert_eq!(size_label(Some(&failed), false), "–");
+
+    let known = SizeState {
+        items: 2,
+        bytes: 2048,
+        at: 0.0,
+        failed: false,
+    };
+    assert_eq!(size_label(Some(&known), true), "2 items · 2 KB");
+}
+
+#[test]
+fn a_size_is_reused_until_the_ttl_runs_out() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), Vec::new());
+    s.now = 100.0;
+    assert!(needs_size(&s, &dir));
+
+    s.sizes.insert(
+        dir.clone(),
+        SizeState {
+            items: 1,
+            bytes: 1,
+            at: 90.0,
+            failed: false,
+        },
+    );
+    assert!(!needs_size(&s, &dir));
+
+    s.now = 121.0;
+    assert!(needs_size(&s, &dir));
+}
+
+#[test]
+fn visible_folders_queue_once_and_fresh_ones_do_not() {
+    let a = PathBuf::from("/corrodex/a");
+    let b = PathBuf::from("/corrodex/b");
+    let mut s = fnav(PathBuf::from("/corrodex"), Vec::new());
+
+    assert!(ensure_sizes(&mut s, vec![a.clone(), b.clone()]));
+    assert!(!ensure_sizes(&mut s, vec![a.clone(), b.clone()]));
+    assert_eq!(s.size_queue.len(), 2);
+
+    s.sizes.insert(
+        a.clone(),
+        SizeState {
+            items: 1,
+            bytes: 1,
+            at: 0.0,
+            failed: false,
+        },
+    );
+    assert!(!ensure_sizes(&mut s, vec![a]));
+    assert_eq!(s.size_queue.len(), 2);
+}
+
+#[test]
+fn a_landed_count_replaces_the_entry_and_bumps_the_revision() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), Vec::new());
+
+    let stats = |items, bytes| DirStats {
+        path: dir.clone(),
+        items,
+        bytes,
+        error: None,
+    };
+    land_size(&mut s, stats(3, 10), 5.0);
+    assert_eq!(s.sizes[&dir].items, 3);
+    assert_eq!(s.revision, 1);
+
+    land_size(&mut s, stats(4, 20), 6.0);
+    assert_eq!(s.sizes[&dir].items, 4);
+    assert_eq!(s.revision, 2);
+}
+
+#[test]
+fn refresh_clears_sizes_but_navigation_keeps_them() {
+    let a = PathBuf::from("/corrodex/a");
+    let b = PathBuf::from("/corrodex/b");
+    let mut s = fnav(a.clone(), Vec::new());
+    s.sizes.insert(
+        a.clone(),
+        SizeState {
+            items: 2,
+            bytes: 2,
+            at: 0.0,
+            failed: false,
+        },
+    );
+
+    navigate(&mut s, b);
+    assert!(s.sizes.contains_key(&a));
+    assert!(s.size_queue.is_empty());
+
+    refresh(&mut s);
+    assert!(s.sizes.is_empty());
+}
+
+#[test]
+fn only_folders_in_view_are_asked_for() {
+    let dir = PathBuf::from("/corrodex/a");
+    let entries = (0..200)
+        .map(|i| Entry {
+            dir: true,
+            ..entry(&dir, &format!("folder-{i:03}"))
+        })
+        .collect();
+    let mut rt = runtime(fnav(dir.clone(), entries));
+    // The visible range is reported after the first layout, so it lands on the next frame.
+    rt.frame(0.0);
+
+    assert!(!rt.state.size_queue.is_empty());
+    assert!(rt.state.size_queue.len() < 200);
+    assert_eq!(rt.state.size_queue.front(), Some(&dir.join("folder-000")));
+}
+
+#[test]
+fn a_known_size_is_drawn_on_its_row() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![Entry {
+            dir: true,
+            ..entry(&dir, "sub")
+        }],
+    );
+    state.sizes.insert(
+        dir.join("sub"),
+        SizeState {
+            items: 1,
+            bytes: 5,
+            at: 0.0,
+            failed: false,
+        },
+    );
+    let rt = runtime(state);
+
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|text| text == "1 item · 5 B"), "{texts:?}");
 }

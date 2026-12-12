@@ -4,13 +4,11 @@ use std::path::Path;
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
-use crate::app::{Clip, Fnav, Prompt, PromptKind, navigate, refresh, row_key};
-use crate::files::{self, Entry, Op};
-
-pub(crate) fn selected_entry(s: &Fnav) -> Option<&Entry> {
-    let path = s.selected.as_deref()?;
-    s.entries.iter().find(|e| e.path.as_path() == path)
-}
+use crate::app::{
+    Clip, Fnav, Prompt, PromptKind, absolute, home, navigate, refresh, resolve_path, row_key,
+    toggle_pin,
+};
+use crate::files::{self, Op};
 
 pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
     let visible = s.visible_indices();
@@ -32,7 +30,7 @@ pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
 }
 
 pub(crate) fn reveal_selected(s: &Fnav, tx: &mut Tx) {
-    if let Some(entry) = selected_entry(s) {
+    if let Some(entry) = s.selected_entry() {
         tx.scroll_into_view(row_key(&entry.name));
     }
 }
@@ -64,7 +62,7 @@ pub(crate) fn open_path(s: &mut Fnav, path: &Path) {
 }
 
 pub(crate) fn open_selected(s: &mut Fnav) {
-    if let Some(entry) = selected_entry(s) {
+    if let Some(entry) = s.selected_entry() {
         let path = entry.path.clone();
         open_path(s, &path);
     }
@@ -101,7 +99,7 @@ pub(crate) fn start_op(s: &mut Fnav, op: Op) {
 }
 
 pub(crate) fn copy_selected(s: &mut Fnav, cut: bool) {
-    if let Some(entry) = selected_entry(s) {
+    if let Some(entry) = s.selected_entry() {
         s.clip = Some(Clip {
             path: entry.path.clone(),
             cut,
@@ -122,7 +120,7 @@ pub(crate) fn paste(s: &mut Fnav) {
 }
 
 pub(crate) fn copy_selected_path(s: &Fnav, tx: &mut Tx) {
-    if let Some(entry) = selected_entry(s) {
+    if let Some(entry) = s.selected_entry() {
         tx.copy(entry.path.display().to_string());
     }
 }
@@ -132,6 +130,18 @@ pub(crate) fn toggle_hidden(s: &mut Fnav) {
     refresh(s);
 }
 
+/// Pins the selected folder to the sidebar, or unpins it.
+pub(crate) fn pin_selected(s: &mut Fnav) {
+    if let Some(path) = s.selected_dir().map(Path::to_path_buf) {
+        toggle_pin(s, &path);
+    }
+}
+
+/// Whether a folder is on the sidebar's pinned list.
+pub(crate) fn is_pinned(s: &Fnav, path: &Path) -> bool {
+    s.pinned.iter().any(|pinned| pinned == path)
+}
+
 pub(crate) fn focus_search(s: &mut Fnav) {
     s.search.focused = true;
     s.search.set_selection(0, s.search.text.len());
@@ -139,6 +149,28 @@ pub(crate) fn focus_search(s: &mut Fnav) {
 
 pub(crate) fn clear_search(s: &mut Fnav) {
     s.search.clear();
+}
+
+/// Focuses the address bar with the current folder in it, selected for replacement.
+pub(crate) fn focus_address(s: &mut Fnav) {
+    s.address.text = s.dir.display().to_string();
+    s.address.focused = true;
+    s.address.set_selection(0, s.address.text.len());
+}
+
+/// Navigates to the typed address, or reports why it can't instead of panicking.
+pub(crate) fn submit_address(s: &mut Fnav) {
+    let path = absolute(resolve_path(&s.address.text, &s.dir, &home()));
+    if path.is_dir() {
+        s.address.focused = false;
+        navigate(s, path);
+    } else {
+        s.error = Some(format!("Can't open {}: not a folder", path.display()));
+    }
+}
+
+pub(crate) fn copy_current_path(s: &Fnav, tx: &mut Tx) {
+    tx.copy(s.dir.display().to_string());
 }
 
 // ── Prompts ───────────────────────────────────────────────────────────────────────────────────
@@ -153,6 +185,7 @@ fn open_name_prompt(s: &mut Fnav, kind: PromptKind, initial: String) {
         edit,
         target: None,
         name: String::new(),
+        items: None,
     });
 }
 
@@ -161,7 +194,7 @@ pub(crate) fn new_folder(s: &mut Fnav) {
 }
 
 pub(crate) fn rename_selected(s: &mut Fnav) {
-    let Some(entry) = selected_entry(s) else {
+    let Some(entry) = s.selected_entry() else {
         return;
     };
     let name = entry.name.clone();
@@ -169,16 +202,22 @@ pub(crate) fn rename_selected(s: &mut Fnav) {
 }
 
 pub(crate) fn delete_selected(s: &mut Fnav) {
-    let Some(entry) = selected_entry(s) else {
+    let Some(entry) = s.selected_entry() else {
         return;
     };
     let mut edit = TextEdit::new("");
     edit.focused = false;
+    let items = if entry.dir {
+        s.sizes.get(&entry.path).map(|state| state.items)
+    } else {
+        None
+    };
     s.prompt = Some(Prompt {
         kind: PromptKind::Delete,
         edit,
         target: Some(entry.path.clone()),
         name: entry.name.clone(),
+        items,
     });
 }
 
@@ -211,7 +250,7 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
                     );
                 }
                 PromptKind::Rename => {
-                    let Some(entry) = selected_entry(s) else {
+                    let Some(entry) = s.selected_entry() else {
                         return;
                     };
                     if entry.name == name {
@@ -242,6 +281,18 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.prompt.is_some() || s.op_pending {
         return false;
     }
+    if s.address.focused {
+        if ev.key == Key::Command('l') {
+            focus_address(s);
+            return true;
+        }
+        return false;
+    }
+    // The keycap the filter field advertises. A focused field keeps its own slash.
+    if !s.search.focused && matches!(&ev.key, Key::Text(text) if text == "/") {
+        focus_search(s);
+        return true;
+    }
     if ev.key == Key::Escape && !s.search.text.is_empty() {
         clear_search(s);
         return true;
@@ -268,13 +319,17 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Delete => delete_selected(s),
         Key::Function(2) => rename_selected(s),
         Key::Command('n') if ev.mods.shift => new_folder(s),
-        Key::Command('c') if ev.mods.shift => copy_selected_path(s, tx),
+        Key::Command('c') if ev.mods.shift => match s.selected_entry() {
+            Some(_) => copy_selected_path(s, tx),
+            None => copy_current_path(s, tx),
+        },
         Key::Command('c') => copy_selected(s, false),
         Key::Command('x') => copy_selected(s, true),
         Key::Command('v') => paste(s),
         Key::Command('h') => toggle_hidden(s),
         Key::Command('r') => refresh(s),
         Key::Command('f') => focus_search(s),
+        Key::Command('l') => focus_address(s),
         _ => return false,
     }
     true

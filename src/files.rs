@@ -3,6 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// One folder item, as the scanner found it.
 pub struct Entry {
@@ -10,6 +11,7 @@ pub struct Entry {
     pub path: PathBuf,
     pub dir: bool,
     pub size: u64,
+    pub modified: Option<SystemTime>,
 }
 
 /// What a scan of one folder answers.
@@ -37,6 +39,7 @@ pub fn scan(dir: PathBuf, show_hidden: bool) -> Listing {
                     path,
                     dir: meta.as_ref().is_some_and(|m| m.is_dir()),
                     size: meta.as_ref().map_or(0, |m| m.len()),
+                    modified: meta.as_ref().and_then(|m| m.modified().ok()),
                 });
             }
         }
@@ -51,6 +54,58 @@ pub fn scan(dir: PathBuf, show_hidden: bool) -> Listing {
         dir,
         entries,
         error,
+    }
+}
+
+/// What a folder holds: the entries directly inside it, and the bytes of every file below.
+pub struct DirStats {
+    pub path: PathBuf,
+    /// Entries directly inside the folder, not the folders' own contents.
+    pub items: u64,
+    /// Every file byte below the folder, counted recursively.
+    pub bytes: u64,
+    /// Why the folder itself couldn't be read, when it couldn't; the counts are then zero.
+    pub error: Option<io::ErrorKind>,
+}
+
+/// Counts a folder's contents off the UI thread. Symlinks are counted but never followed, so a
+/// link cycle can't spin the walk forever.
+pub fn dir_stats(path: PathBuf) -> DirStats {
+    let mut items = 0;
+    let mut bytes = 0;
+    let error = match fs::read_dir(&path) {
+        Ok(read) => {
+            for item in read.flatten() {
+                items += 1;
+                let Ok(kind) = item.file_type() else { continue };
+                if kind.is_dir() {
+                    walk(&item.path(), &mut bytes);
+                } else if kind.is_file() {
+                    bytes += item.metadata().map_or(0, |m| m.len());
+                }
+            }
+            None
+        }
+        Err(e) => Some(e.kind()),
+    };
+    DirStats {
+        path,
+        items,
+        bytes,
+        error,
+    }
+}
+
+/// Adds the bytes of every file below `dir`; folders are entered but not counted.
+fn walk(dir: &Path, bytes: &mut u64) {
+    let Ok(read) = fs::read_dir(dir) else { return };
+    for item in read.flatten() {
+        let Ok(kind) = item.file_type() else { continue };
+        if kind.is_dir() {
+            walk(&item.path(), bytes);
+        } else if kind.is_file() {
+            *bytes += item.metadata().map_or(0, |m| m.len());
+        }
     }
 }
 
@@ -237,6 +292,33 @@ mod tests {
                 .any(|e| e.name == ".hidden")
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dir_stats_counts_top_level_items_and_nested_file_bytes() {
+        let dir = temp_tree("stats");
+        fs::create_dir_all(dir.join("alpha/inner")).unwrap();
+        fs::write(dir.join("alpha/inner/note.txt"), b"hello").unwrap();
+
+        let stats = dir_stats(dir.clone());
+        // alpha, Beta, b.txt, .hidden - the nested inner/note.txt only add bytes.
+        assert_eq!(stats.items, 4);
+        assert_eq!(stats.bytes, 11);
+        assert_eq!(stats.path, dir);
+        assert!(stats.error.is_none());
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dir_stats_reports_a_folder_it_cannot_read() {
+        let missing = std::env::temp_dir().join(format!("corrodex-gone-{}", std::process::id()));
+
+        let stats = dir_stats(missing.clone());
+        assert_eq!(stats.path, missing);
+        assert_eq!(stats.items, 0);
+        assert_eq!(stats.bytes, 0);
+        assert_eq!(stats.error, Some(io::ErrorKind::NotFound));
     }
 
     #[test]

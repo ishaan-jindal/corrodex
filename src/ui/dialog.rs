@@ -1,10 +1,15 @@
-//! The modal: a name prompt or a delete confirmation.
+//! The modal: a name prompt or a permanent delete to confirm.
 
-use rune::tok::{self, type_};
-use rune::{Color, El, Transition, col, el, oklch, row, text, text_input};
+use rune::tok;
+use rune::{Color, El, Transition, col, el, icon, oklch, row, text, text_input};
 
 use crate::actions::submit_prompt;
-use crate::app::{Fnav, PromptKind};
+use crate::app::{Fnav, Prompt, PromptKind};
+use crate::ui::icons;
+use crate::ui::theme::{
+    BUTTON, CANCEL_BORDER, DIALOG_BODY, DIALOG_TITLE, FIELD_BG, FIELD_BORDER, MENU_BG, MENU_BORDER,
+    SECONDARY, TEXT,
+};
 
 /// The dimming layer, a sibling of the sheet so the two fades don't multiply.
 pub(crate) fn prompt_scrim(s: &Fnav) -> Option<El> {
@@ -18,95 +23,69 @@ pub(crate) fn prompt_scrim(s: &Fnav) -> Option<El> {
     )
 }
 
-pub(crate) fn prompt_sheet(s: &Fnav, t: tok::Theme) -> Option<El> {
+pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
     let prompt = s.prompt.as_ref()?;
-    let (title, confirm) = match prompt.kind {
-        PromptKind::NewFolder => ("New folder", "Create"),
-        PromptKind::Rename => ("Rename", "Rename"),
-        PromptKind::Delete => ("Delete permanently?", "Delete"),
+    let (label, title, confirm) = match prompt.kind {
+        PromptKind::NewFolder => ("New folder".to_owned(), "New folder".to_owned(), "Create"),
+        PromptKind::Rename => ("Rename".to_owned(), "Rename".to_owned(), "Rename"),
+        PromptKind::Delete => (
+            format!("Delete permanently: {}", prompt.name),
+            "Delete permanently?".to_owned(),
+            "Delete",
+        ),
     };
     let mut sheet = col()
         .key("prompt")
-        .w(380.0)
-        .padding(20.0)
-        .gap(12.0)
+        .w(454.0)
+        .padding(24.0)
         .radius(12.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
-        .shadow(12.0, 32.0, t.shadow)
+        .fill(MENU_BG)
+        .border(1.0, MENU_BORDER)
+        .shadow(12.0, 32.0, tok::theme(true).shadow)
         .role("dialog")
-        .label(title)
+        .label(label)
         .modal(true, |s: &mut Fnav| s.prompt = None)
         .transition(Transition::scale(0.96).springs(tok::motion::pair::GLIDE))
-        .child(text(title).font(type_::TITLE).color(t.text));
+        .child(text(title).font(DIALOG_TITLE).color(TEXT));
 
     match prompt.kind {
         PromptKind::Delete => {
             sheet = sheet.child(
-                text(format!(
-                    "“{}” will be deleted permanently. This can't be undone.",
-                    prompt.name
-                ))
-                .font(type_::BODY)
-                .color(t.text_secondary),
+                text(delete_body(s, prompt))
+                    .font(DIALOG_BODY)
+                    .color(SECONDARY)
+                    .mt(8.0),
             );
         }
         PromptKind::NewFolder | PromptKind::Rename => {
             sheet = sheet.child(
-                text_input(&prompt.edit, type_::BODY)
+                text_input(&prompt.edit, DIALOG_BODY)
                     .key("prompt-input")
                     .single_line()
                     .w_full()
-                    .h(30.0)
-                    .padding(8.0)
-                    .radius(6.0)
-                    .fill(t.bg)
-                    .border(1.0, t.card_border)
-                    .color(t.text)
+                    .h(36.0)
+                    .mt(8.0)
+                    .padding(10.0)
+                    .radius(8.0)
+                    .fill(FIELD_BG)
+                    .border(1.0, FIELD_BORDER)
+                    .color(TEXT)
                     .label("Name")
-                    .placeholder("Name", t.text_secondary)
+                    .placeholder("Name", SECONDARY)
                     .on_edit(|s: &mut Fnav| &mut s.prompt.as_mut().unwrap().edit)
                     .on_submit(|s: &mut Fnav, _| submit_prompt(s)),
             );
         }
     }
 
-    // The one solid control in the app: inverted white, so the default action reads at a glance.
-    let mut confirm_button = el()
-        .h(28.0)
-        .px(12.0)
-        .radius(6.0)
-        .center()
-        .fill(t.text)
-        .hover(oklch(0.85, 0.0, 0.0))
-        .press(oklch(0.75, 0.0, 0.0))
-        .press_scale(0.97)
-        .role("button")
-        .label(confirm)
-        .child(text(confirm).font(type_::LABEL).color(Color::BLACK))
-        .on_press(|s| submit_prompt(s));
-    if prompt.kind == PromptKind::Delete {
-        confirm_button = confirm_button.default_button();
-    }
     sheet = sheet.child(
         row()
             .w_full()
             .justify_end()
             .gap(8.0)
-            .child(
-                el().h(28.0)
-                    .px(10.0)
-                    .radius(6.0)
-                    .center()
-                    .hover(t.hover)
-                    .press(t.press)
-                    .press_scale(0.97)
-                    .role("button")
-                    .label("Cancel")
-                    .child(text("Cancel").font(type_::LABEL).color(t.text))
-                    .on_press(|s: &mut Fnav| s.prompt = None),
-            )
-            .child(confirm_button),
+            .mt(18.0)
+            .child(cancel_button())
+            .child(confirm_button(confirm, prompt.kind)),
     );
 
     // Instant presence boundary: the sheet animates inside it, the scrim fades beside it.
@@ -117,4 +96,62 @@ pub(crate) fn prompt_sheet(s: &Fnav, t: tok::Theme) -> Option<El> {
             .transition(Transition::none())
             .child(sheet),
     )
+}
+
+/// The delete copy: what goes, how much of it, and that it can't be undone.
+pub(crate) fn delete_body(s: &Fnav, prompt: &Prompt) -> String {
+    let folder = prompt
+        .target
+        .as_deref()
+        .and_then(|target| s.entries.iter().find(|entry| entry.path == target))
+        .is_some_and(|entry| entry.dir);
+    match (folder, prompt.items) {
+        (true, Some(1)) => {
+            "This permanently removes the folder and its 1 item. It can't be undone.".into()
+        }
+        (true, Some(items)) => format!(
+            "This permanently removes the folder and its {items} items. It can't be undone."
+        ),
+        (true, None) => "This permanently removes the folder. It can't be undone.".into(),
+        (false, _) => "This permanently removes the file. It can't be undone.".into(),
+    }
+}
+
+fn cancel_button() -> El {
+    el().h(36.0)
+        .px(16.0)
+        .radius(8.0)
+        .center()
+        .border(1.0, CANCEL_BORDER)
+        .hover(oklch(1.0, 0.0, 0.0).alpha(0.04))
+        .press(oklch(1.0, 0.0, 0.0).alpha(0.07))
+        .press_scale(0.97)
+        .role("button")
+        .label("Cancel")
+        .child(text("Cancel").font(BUTTON).color(TEXT))
+        .on_press(|s: &mut Fnav| s.prompt = None)
+}
+
+/// The one solid control in the app: inverted white, so the default action reads at a glance.
+fn confirm_button(confirm: &'static str, kind: PromptKind) -> El {
+    let delete = kind == PromptKind::Delete;
+    let mut button = el()
+        .h(36.0)
+        .px(16.0)
+        .radius(8.0)
+        .center()
+        .fill(Color::WHITE)
+        .hover(oklch(0.9, 0.0, 0.0))
+        .press(oklch(0.8, 0.0, 0.0))
+        .press_scale(0.97)
+        .role("button")
+        .label(confirm);
+    if delete {
+        button = button
+            .default_button()
+            .child(icon(&icons::TRASH, 15.0).mr(8.0).color(Color::BLACK));
+    }
+    button
+        .child(text(confirm).font(BUTTON).color(Color::BLACK))
+        .on_press(|s| submit_prompt(s))
 }

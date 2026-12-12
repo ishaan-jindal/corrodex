@@ -29,6 +29,6 @@ fn main() {
         poll: Some(app::poll),
         on_key: Some(actions::on_key),
         min_size: Some((520.0, 400.0)),
-        ..AppSpec::new("corrodex", (760.0, 520.0), app::init, ui::view)
+        ..AppSpec::new("corrodex", (1120.0, 760.0), app::init, ui::view)
     });
 }
