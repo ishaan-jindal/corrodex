@@ -1,9 +1,11 @@
-//! The filesystem side: scanning a folder, validating names, and the file operations.
+//! The filesystem side: scanning a folder, searching below it, and the file operations.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+use crate::fuzzy;
 
 /// One folder item, as the scanner found it.
 pub struct Entry {
@@ -12,6 +14,17 @@ pub struct Entry {
     pub dir: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
+}
+
+/// One entry for `path`, with its metadata read once.
+fn entry(path: PathBuf, name: String, meta: Option<fs::Metadata>) -> Entry {
+    Entry {
+        name,
+        path,
+        dir: meta.as_ref().is_some_and(|m| m.is_dir()),
+        size: meta.as_ref().map_or(0, |m| m.len()),
+        modified: meta.as_ref().and_then(|m| m.modified().ok()),
+    }
 }
 
 /// What a scan of one folder answers.
@@ -34,13 +47,7 @@ pub fn scan(dir: PathBuf, show_hidden: bool) -> Listing {
                 }
                 let path = item.path();
                 let meta = fs::metadata(&path).ok();
-                entries.push(Entry {
-                    name,
-                    path,
-                    dir: meta.as_ref().is_some_and(|m| m.is_dir()),
-                    size: meta.as_ref().map_or(0, |m| m.len()),
-                    modified: meta.as_ref().and_then(|m| m.modified().ok()),
-                });
+                entries.push(entry(path, name, meta));
             }
         }
         Err(e) => error = Some(format!("Can't read {}: {e}", dir.display())),
@@ -107,6 +114,47 @@ fn walk(dir: &Path, bytes: &mut u64) {
             *bytes += item.metadata().map_or(0, |m| m.len());
         }
     }
+}
+
+/// The most hits one search returns: enough for the list, and a bound on a walk of a huge tree.
+const FIND_LIMIT: usize = 200;
+
+/// Searches below `root` for names fuzzy-matching `query`, best matches first. Hidden entries
+/// are skipped unless `show_hidden`, symlinked folders are matched but never entered (so a link
+/// cycle can't loop the walk), and the walk stops once it has `FIND_LIMIT` hits.
+pub fn find(root: PathBuf, query: &str, show_hidden: bool) -> Vec<Entry> {
+    let mut hits: Vec<(i32, Entry)> = Vec::new();
+    let mut stack = vec![root];
+    'walk: while let Some(dir) = stack.pop() {
+        let Ok(read) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for item in read.flatten() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            if !show_hidden && name.starts_with('.') {
+                continue;
+            }
+            let Ok(kind) = item.file_type() else { continue };
+            let path = item.path();
+            if kind.is_dir() {
+                stack.push(path.clone());
+            }
+            let Some(score) = fuzzy::score(query, &name) else {
+                continue;
+            };
+            let meta = fs::metadata(&path).ok();
+            hits.push((score, entry(path, name, meta)));
+            if hits.len() == FIND_LIMIT {
+                break 'walk;
+            }
+        }
+    }
+    hits.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
+            .then_with(|| a.1.path.cmp(&b.1.path))
+    });
+    hits.into_iter().map(|(_, entry)| entry).collect()
 }
 
 /// A name typed for a new or renamed item, or `None` when it can't be a file name.
@@ -291,6 +339,50 @@ mod tests {
                 .iter()
                 .any(|e| e.name == ".hidden")
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn find_matches_names_below_the_root() {
+        let dir = temp_tree("find");
+        fs::create_dir_all(dir.join("alpha/inner")).unwrap();
+        fs::write(dir.join("alpha/inner/note.txt"), b"hello").unwrap();
+
+        let hits = find(dir.clone(), "note", false);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, dir.join("alpha/inner/note.txt"));
+        assert!(!hits[0].dir);
+        assert_eq!(hits[0].size, 5);
+
+        // A folder hit carries its folder flag, ready to open.
+        let hits = find(dir.clone(), "alpha", false);
+        assert_eq!(hits[0].path, dir.join("alpha"));
+        assert!(hits[0].dir);
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn find_skips_hidden_entries_and_never_enters_a_symlinked_folder() {
+        let dir = temp_tree("find-walk");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&dir, dir.join("loop")).unwrap();
+
+        assert!(find(dir.clone(), "hidden", false).is_empty());
+        assert_eq!(find(dir.clone(), "hidden", true).len(), 1);
+        #[cfg(unix)]
+        {
+            let hits = find(dir.clone(), "loop", false);
+            assert_eq!(hits.len(), 1);
+            assert!(hits[0].dir, "the link opens like the folder it points at");
+            // Anything found through the link would carry its path; nothing does.
+            assert!(
+                find(dir.clone(), "txt", false)
+                    .iter()
+                    .all(|hit| !hit.path.starts_with(dir.join("loop")))
+            );
+        }
+
         fs::remove_dir_all(dir).unwrap();
     }
 

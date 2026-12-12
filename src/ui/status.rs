@@ -84,14 +84,15 @@ fn status_text(s: &Fnav) -> (String, Vec<Span>) {
     if s.op_pending {
         return ("Working…".into(), Vec::new());
     }
-    if s.loading {
+    if s.loading && s.search.text.is_empty() {
         return ("Loading…".into(), Vec::new());
     }
-    let count = s.visible_indices().len();
-    let mut line = if count == 1 {
-        "1 item".to_owned()
-    } else {
-        format!("{count} items")
+    let count = s.rows().len();
+    let mut line = match (count, s.search.text.is_empty()) {
+        (1, false) => "1 result".to_owned(),
+        (n, false) => format!("{n} results"),
+        (1, true) => "1 item".to_owned(),
+        (n, true) => format!("{n} items"),
     };
     let mut spans = Vec::new();
     if let Some(entry) = s.selected_entry() {

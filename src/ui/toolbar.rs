@@ -5,7 +5,7 @@ use rune::{El, Key, KeyEvent, Tx, el, icon, row, text, text_input};
 use crate::actions::{
     clear_search, copy_current_path, new_folder, submit_address, toggle_hidden, up,
 };
-use crate::app::{Fnav, back, forward, refresh};
+use crate::app::{Fnav, back, forward, refresh, request_find};
 use crate::ui::icons;
 use crate::ui::theme::{FIELD_BG, FIELD_BORDER, KEYCAP, META, MUTED, SECONDARY, TOOLBAR_HEIGHT};
 use crate::ui::widgets::icon_button;
@@ -38,7 +38,7 @@ pub(crate) fn toolbar(s: &Fnav) -> El {
                 .child(icon_button("Up", &icons::UP, 18.0, SECONDARY, |s, _| up(s))),
         )
         .child(address_field(s).ml(15.0).mr(6.0))
-        .child(filter_field(s))
+        .child(search_field(s))
         .child(
             el().w(1.0)
                 .h(24.0)
@@ -122,8 +122,8 @@ fn address_field(s: &Fnav) -> El {
         ))
 }
 
-/// The filter: the search glyph, the field, and the slash keycap that focuses it.
-fn filter_field(s: &Fnav) -> El {
+/// The search: the search glyph, the field, and the slash keycap that focuses it.
+fn search_field(s: &Fnav) -> El {
     row()
         .w(210.0)
         .h(34.0)
@@ -142,9 +142,10 @@ fn filter_field(s: &Fnav) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .color(crate::ui::theme::TEXT)
-                .label("Filter")
-                .placeholder("Filter", MUTED)
+                .label("Search")
+                .placeholder("Search files…", MUTED)
                 .on_edit(|s: &mut Fnav| &mut s.search)
+                .on_input_change(|s: &mut Fnav, _: &mut Tx| request_find(s))
                 // Escape clears the text; the field's own Escape then drops focus.
                 .on_input_key(|s: &mut Fnav, ev: &KeyEvent, _: &mut Tx| {
                     if ev.key == Key::Escape {

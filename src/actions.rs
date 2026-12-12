@@ -5,38 +5,42 @@ use std::path::Path;
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::app::{
-    Clip, Fnav, Prompt, PromptKind, absolute, home, navigate, refresh, resolve_path, row_key,
+    Clip, Fnav, Prompt, PromptKind, absolute, home, navigate, refresh, request_find, resolve_path,
     toggle_pin,
 };
 use crate::files::{self, Op};
 
 pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
-    let visible = s.visible_indices();
-    let len = visible.len() as isize;
+    let (len, current) = {
+        let rows = s.rows();
+        (
+            rows.len(),
+            s.selected
+                .as_ref()
+                .and_then(|path| rows.iter().position(|e| &e.path == path)),
+        )
+    };
+    let len = len as isize;
     if len == 0 {
         s.selected = None;
         return;
     }
-    let current = s
-        .selected
-        .as_ref()
-        .and_then(|path| visible.iter().position(|&i| &s.entries[i].path == path));
     let next = match (current, delta) {
         (Some(i), _) => (i as isize + delta).rem_euclid(len) as usize,
         (None, d) if d > 0 => 0,
         (None, _) => (len - 1) as usize,
     };
-    s.selected = Some(s.entries[visible[next]].path.clone());
+    s.selected = s.rows().get(next).map(|e| e.path.clone());
 }
 
 pub(crate) fn reveal_selected(s: &Fnav, tx: &mut Tx) {
     if let Some(entry) = s.selected_entry() {
-        tx.scroll_into_view(row_key(&entry.name));
+        tx.scroll_into_view(s.key_of(entry));
     }
 }
 
 pub(crate) fn select_path(s: &mut Fnav, path: &Path) {
-    if s.entries.iter().any(|e| e.path == path) {
+    if s.rows().iter().any(|e| e.path == path) {
         s.selected = Some(path.to_path_buf());
     }
 }
@@ -50,14 +54,14 @@ pub(crate) fn up(s: &mut Fnav) {
 }
 
 pub(crate) fn open_path(s: &mut Fnav, path: &Path) {
-    let Some(entry) = s.entries.iter().find(|e| e.path == path) else {
+    let Some(entry) = s.rows().iter().find(|e| e.path == path) else {
         return;
     };
-    if entry.dir {
-        let dir = entry.path.clone();
-        navigate(s, dir);
-    } else if let Err(e) = open_file(&entry.path) {
-        s.error = Some(format!("Can't open {}: {e}", entry.name));
+    let (dir, name, path) = (entry.dir, entry.name.clone(), entry.path.clone());
+    if dir {
+        navigate(s, path);
+    } else if let Err(e) = open_file(&path) {
+        s.error = Some(format!("Can't open {name}: {e}"));
     }
 }
 
@@ -149,6 +153,7 @@ pub(crate) fn focus_search(s: &mut Fnav) {
 
 pub(crate) fn clear_search(s: &mut Fnav) {
     s.search.clear();
+    request_find(s);
 }
 
 /// Focuses the address bar with the current folder in it, selected for replacement.
@@ -288,7 +293,7 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    // The keycap the filter field advertises. A focused field keeps its own slash.
+    // The keycap the search field advertises. A focused field keeps its own slash.
     if !s.search.focused && matches!(&ev.key, Key::Text(text) if text == "/") {
         focus_search(s);
         return true;
@@ -307,11 +312,11 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
             reveal_selected(s, tx);
         }
         Key::Home => {
-            s.selected = s.entries.first().map(|e| e.path.clone());
+            s.selected = s.rows().first().map(|e| e.path.clone());
             reveal_selected(s, tx);
         }
         Key::End => {
-            s.selected = s.entries.last().map(|e| e.path.clone());
+            s.selected = s.rows().last().map(|e| e.path.clone());
             reveal_selected(s, tx);
         }
         Key::Enter => open_selected(s),

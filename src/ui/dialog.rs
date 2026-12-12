@@ -103,7 +103,7 @@ pub(crate) fn delete_body(s: &Fnav, prompt: &Prompt) -> String {
     let folder = prompt
         .target
         .as_deref()
-        .and_then(|target| s.entries.iter().find(|entry| entry.path == target))
+        .and_then(|target| s.rows().iter().find(|entry| entry.path == target))
         .is_some_and(|entry| entry.dir);
     match (folder, prompt.items) {
         (true, Some(1)) => {

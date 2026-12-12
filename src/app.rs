@@ -4,6 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rune::{Latest, TextEdit, Tx, Waker};
 
@@ -84,8 +85,12 @@ pub(crate) struct Fnav {
     pub(crate) error: Option<String>,
     pub(crate) loading: bool,
     pub(crate) show_hidden: bool,
-    /// The filter field: its text narrows the listing, its focus routes typing to it.
+    /// The search field: its text finds files below the folder, its focus routes typing to it.
     pub(crate) search: TextEdit,
+    /// The finder's hits for the query, best first: the list shows these while it has text.
+    pub(crate) hits: Vec<Entry>,
+    /// The finder worker: a walk per query, newest answer only.
+    pub(crate) find: Latest<Vec<Entry>>,
     /// The editable address bar, focused and prefilled by `focus_address`.
     pub(crate) address: TextEdit,
     pub(crate) clip: Option<Clip>,
@@ -119,18 +124,28 @@ pub(crate) struct Fnav {
 }
 
 impl Fnav {
-    /// The indices of the entries the filter text matches, in listing order.
-    pub(crate) fn visible_indices(&self) -> Vec<usize> {
-        let query = self.search.text.to_lowercase();
-        (0..self.entries.len())
-            .filter(|&i| self.entries[i].name.to_lowercase().contains(&query))
-            .collect()
+    /// The rows the list shows: the finder's hits while a query is typed, the folder otherwise.
+    pub(crate) fn rows(&self) -> &[Entry] {
+        if self.search.text.is_empty() {
+            &self.entries
+        } else {
+            &self.hits
+        }
+    }
+
+    /// The element key of a row: names are unique within a folder, paths across a search.
+    pub(crate) fn key_of(&self, entry: &Entry) -> String {
+        if self.search.text.is_empty() {
+            row_key(&entry.name)
+        } else {
+            row_key(&entry.path.display().to_string())
+        }
     }
 
     /// The selected entry, while it is still listed.
     pub(crate) fn selected_entry(&self) -> Option<&Entry> {
         let path = self.selected.as_deref()?;
-        self.entries.iter().find(|e| e.path == path)
+        self.rows().iter().find(|e| e.path == path)
     }
 
     /// The selected entry, when it is a folder.
@@ -142,15 +157,13 @@ impl Fnav {
 
     /// The folder entries inside the last reported visible row range, in display order.
     pub(crate) fn visible_dirs(&self) -> Vec<PathBuf> {
-        let indices = self.visible_indices();
-        let start = self.visible.start.min(indices.len());
-        let end = self.visible.end.min(indices.len());
-        indices[start..end]
+        let rows = self.rows();
+        let start = self.visible.start.min(rows.len());
+        let end = self.visible.end.min(rows.len());
+        rows[start..end]
             .iter()
-            .filter_map(|&i| {
-                let entry = &self.entries[i];
-                entry.dir.then(|| entry.path.clone())
-            })
+            .filter(|entry| entry.dir)
+            .map(|entry| entry.path.clone())
             .collect()
     }
 }
@@ -224,6 +237,8 @@ pub(crate) fn init() -> Fnav {
         loading: true,
         show_hidden: false,
         search: TextEdit::default(),
+        hits: Vec::new(),
+        find: Latest::default().debounce(Duration::from_millis(60)),
         clip: None,
         menu: None,
         prompt: None,
@@ -252,10 +267,11 @@ pub(crate) fn init() -> Fnav {
 }
 
 /// Re-scans the current folder and drops every cached size: the folder contents may have
-/// changed under us.
+/// changed under us. An open search asks again for the same query.
 pub(crate) fn refresh(s: &mut Fnav) {
     clear_sizes(s);
     reload(s);
+    request_find(s);
 }
 
 /// Re-scans the current folder, keeping the size cache for folders seen before.
@@ -265,6 +281,36 @@ fn reload(s: &mut Fnav) {
     let request = (s.dir.clone(), s.show_hidden);
     s.scan
         .request(request, |(dir, hidden)| files::scan(dir, hidden));
+}
+
+// ── Search ──────────────────────────────────────────────────────────────────────────────────
+
+/// Asks the finder for the current query below the open folder, or stops it and drops the hits
+/// when the field is empty. Answers land in `poll`; `Latest` drops those of older queries.
+pub(crate) fn request_find(s: &mut Fnav) {
+    if s.search.text.is_empty() {
+        s.find.cancel();
+        s.hits.clear();
+        return;
+    }
+    let request = (s.dir.clone(), s.search.text.clone(), s.show_hidden);
+    s.find.request(request, |(root, query, hidden)| {
+        files::find(root, &query, hidden)
+    });
+}
+
+/// Drops the search: the hits belong to the folder that was open when they were asked for.
+fn end_search(s: &mut Fnav) {
+    s.search.clear();
+    s.find.cancel();
+    s.hits.clear();
+}
+
+/// Lands a finished finder walk; the list shows the hits from here on.
+pub(crate) fn land_find(s: &mut Fnav, hits: Vec<Entry>) -> bool {
+    s.hits = hits;
+    s.revision = s.revision.wrapping_add(1);
+    true
 }
 
 /// Forgets every folder count and stops the counting workers.
@@ -286,6 +332,7 @@ fn set_dir(s: &mut Fnav, dir: PathBuf) {
     s.selected = None;
     s.menu = None;
     s.size_queue.clear();
+    end_search(s);
     reload(s);
 }
 
@@ -433,6 +480,7 @@ pub(crate) fn land_size(s: &mut Fnav, stats: DirStats, now: f64) {
 
 pub(crate) fn setup(s: &mut Fnav, waker: Waker) {
     s.scan.set_waker(waker.clone());
+    s.find.set_waker(waker.clone());
     for slot in &mut s.stats {
         slot.latest.set_waker(waker.clone());
     }
@@ -449,9 +497,9 @@ pub(crate) fn apply_listing(s: &mut Fnav, listing: Listing) -> bool {
     s.error = listing.error;
     s.loading = false;
     if let Some(path) = s.select_after.take() {
-        s.selected = s.entries.iter().any(|e| e.path == path).then_some(path);
-    } else if let Some(selected) = &s.selected {
-        if !s.entries.iter().any(|e| &e.path == selected) {
+        s.selected = s.rows().iter().any(|e| e.path == path).then_some(path);
+    } else if let Some(selected) = s.selected.clone() {
+        if !s.rows().iter().any(|e| e.path == selected) {
             s.selected = None;
         }
     }
@@ -491,14 +539,17 @@ pub(crate) fn poll(s: &mut Fnav, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
-    // A selection the filter hides is cleared, so it never acts on an invisible row.
-    let visible = s.visible_indices();
-    if s.selected
-        .as_ref()
-        .is_some_and(|selected| !visible.iter().any(|&i| &s.entries[i].path == selected))
-    {
-        s.selected = None;
+    if let Some(hits) = s.find.take() {
+        land_find(s, hits);
         changed = true;
+    }
+
+    // A selection the list no longer shows is cleared, so it never acts on an invisible row.
+    if let Some(selected) = s.selected.clone() {
+        if !s.rows().iter().any(|entry| entry.path == selected) {
+            s.selected = None;
+            changed = true;
+        }
     }
 
     // Folder counts land per slot, then the rows in view (and the selection) are kept counted.
