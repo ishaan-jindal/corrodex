@@ -1,5 +1,7 @@
 //! The context menu, its pointer anchor, and the click-away scrim.
 
+use std::path::Path;
+
 use rune::{
     Align, Color, El, Icon, PointerPress, Side, Transition, Tx, Vec2, col, el, icon, row, text,
 };
@@ -18,6 +20,18 @@ use crate::ui::theme::{
 pub(crate) fn open_background(s: &mut Fnav, p: PointerPress, tx: &mut Tx) {
     s.menu = Some(Menu {
         target: None,
+        pinned: false,
+        x: p.x,
+        y: p.y,
+    });
+    tx.instant();
+}
+
+/// Open the menu for a pinned sidebar row: it offers only unpinning.
+pub(crate) fn open_pin(s: &mut Fnav, path: &Path, p: PointerPress, tx: &mut Tx) {
+    s.menu = Some(Menu {
+        target: Some(path.to_path_buf()),
+        pinned: true,
         x: p.x,
         y: p.y,
     });
@@ -71,6 +85,16 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
         .transition(Transition::scale_anchor(0.96, Vec2::new(1.0, 0.0)));
 
     match &menu.target {
+        Some(path) if menu.pinned => {
+            let target = path.clone();
+            panel = panel.child(menu_item(
+                "menu-unpin",
+                "Unpin from sidebar",
+                &icons::PIN,
+                None,
+                move |s, _| toggle_pin(s, &target),
+            ));
+        }
         Some(path) => {
             let entry = s.entries.iter().find(|e| &e.path == path)?;
             let dir = entry.dir;

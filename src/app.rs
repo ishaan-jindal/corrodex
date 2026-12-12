@@ -21,9 +21,12 @@ pub(crate) struct Clip {
     pub(crate) cut: bool,
 }
 
-/// An open context menu: a row's actions, or the empty-space actions, at a window point.
+/// An open context menu: a row's actions, the empty-space actions, or a pinned sidebar row's,
+/// at a window point.
 pub(crate) struct Menu {
     pub(crate) target: Option<PathBuf>,
+    /// The menu belongs to a pinned sidebar row rather than a listed entry.
+    pub(crate) pinned: bool,
     pub(crate) x: f32,
     pub(crate) y: f32,
 }

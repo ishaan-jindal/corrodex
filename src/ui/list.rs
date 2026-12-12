@@ -186,6 +186,7 @@ fn entry_row(s: &Fnav, entry: &Entry) -> El {
             select_path(s, &menu_path);
             s.menu = Some(Menu {
                 target: Some(menu_path.clone()),
+                pinned: false,
                 x: p.x,
                 y: p.y,
             });

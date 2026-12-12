@@ -269,6 +269,25 @@ fn the_row_menu_opens_at_the_pointer() {
 }
 
 #[test]
+fn right_click_on_a_pinned_folder_offers_to_unpin_it() {
+    let dir = PathBuf::from("/corrodex/a");
+    let pin = PathBuf::from("/corrodex/pinned");
+    let mut state = fnav(dir, Vec::new());
+    state.pinned = vec![pin.clone()];
+    let mut rt = runtime(state);
+
+    right_click(&mut rt, &format!("pin-{}", pin.display()));
+    let menu = rt.state.menu.as_ref().expect("a pin menu");
+    assert_eq!(menu.target.as_deref(), Some(pin.as_path()));
+    assert!(menu.pinned);
+    assert!(rt.find("menu-open").is_none());
+
+    click(&mut rt, "menu-unpin");
+    assert!(rt.state.menu.is_none());
+    assert!(rt.state.pinned.is_empty());
+}
+
+#[test]
 fn right_click_on_empty_space_offers_and_creates_a_folder() {
     let dir = PathBuf::from("/corrodex/a");
     let mut rt = runtime(fnav(dir.clone(), vec![entry(&dir, "a.txt")]));

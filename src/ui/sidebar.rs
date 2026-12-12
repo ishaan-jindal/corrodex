@@ -2,10 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
-use rune::{Color, El, Icon, col, icon, row, text};
+use rune::{Color, El, Icon, PointerPress, Tx, col, icon, row, text};
 
 use crate::app::{Fnav, SidebarTab, navigate};
 use crate::ui::icons;
+use crate::ui::menu;
 use crate::ui::theme::{
     MUTED, SECONDARY, SECTION, SIDEBAR, SIDEBAR_BG, SIDEBAR_ROW, SIDEBAR_SELECTED, SIDEBAR_WIDTH,
     TAB, TAB_ACTIVE, TEXT, theme,
@@ -24,13 +25,19 @@ pub(crate) fn sidebar(s: &Fnav) -> El {
     });
 
     let pinned = s.pinned.iter().fold(col().w_full(), |list, path| {
-        list.child(sidebar_row(
-            format!("pin-{}", path.display()),
-            name_of(path),
-            &icons::PIN,
-            &s.dir == path,
-            path.clone(),
-        ))
+        let target = path.clone();
+        list.child(
+            sidebar_row(
+                format!("pin-{}", path.display()),
+                name_of(path),
+                &icons::PIN,
+                &s.dir == path,
+                path.clone(),
+            )
+            .on_secondary_press(move |s: &mut Fnav, p: PointerPress, tx: &mut Tx| {
+                menu::open_pin(s, &target, p, tx)
+            }),
+        )
     });
 
     col()
