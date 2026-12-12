@@ -189,8 +189,6 @@ fn open_name_prompt(s: &mut Fnav, kind: PromptKind, initial: String) {
         kind,
         edit,
         target: None,
-        name: String::new(),
-        items: None,
     });
 }
 
@@ -212,17 +210,10 @@ pub(crate) fn delete_selected(s: &mut Fnav) {
     };
     let mut edit = TextEdit::new("");
     edit.focused = false;
-    let items = if entry.dir {
-        s.sizes.get(&entry.path).map(|state| state.items)
-    } else {
-        None
-    };
     s.prompt = Some(Prompt {
         kind: PromptKind::Delete,
         edit,
         target: Some(entry.path.clone()),
-        name: entry.name.clone(),
-        items,
     });
 }
 

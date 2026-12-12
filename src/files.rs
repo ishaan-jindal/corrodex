@@ -216,7 +216,11 @@ pub fn run_op(op: Op) -> OpDone {
             .map_err(|e| format!("Can't delete {}: {e}", path.display())),
         Op::Paste { from, dir, cut } => {
             let Some(name) = from.file_name().map(ToOwned::to_owned) else {
-                return failed("This item can't be pasted here");
+                return OpDone {
+                    select: None,
+                    error: Some("This item can't be pasted here".into()),
+                    cut: false,
+                };
             };
             let to = dir.join(name);
             if to == from {
@@ -247,14 +251,6 @@ pub fn run_op(op: Op) -> OpDone {
             error: Some(error),
             cut: false,
         },
-    }
-}
-
-fn failed(error: &str) -> OpDone {
-    OpDone {
-        select: None,
-        error: Some(error.to_owned()),
-        cut: false,
     }
 }
 
