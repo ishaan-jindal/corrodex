@@ -213,10 +213,7 @@ pub(crate) fn delete_selected(s: &mut Fnav) {
     let mut edit = TextEdit::new("");
     edit.focused = false;
     let items = if entry.dir {
-        s.dir_stats
-            .as_ref()
-            .filter(|stats| stats.path == entry.path)
-            .map(|stats| stats.items)
+        s.sizes.get(&entry.path).map(|state| state.items)
     } else {
         None
     };

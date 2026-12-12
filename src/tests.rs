@@ -1,5 +1,6 @@
 //! Runtime and state tests for the window, its keys, menus and prompts.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -10,13 +11,13 @@ use crate::actions::{
     select_path, submit_address, submit_prompt,
 };
 use crate::app::{
-    Clip, Fnav, PromptKind, SidebarTab, absolute, apply_listing, apply_op_done, back, forward,
-    navigate, places_in, resolve_path,
+    Clip, Fnav, PromptKind, SidebarTab, SizeState, absolute, apply_listing, apply_op_done, back,
+    ensure_sizes, forward, land_size, navigate, needs_size, places_in, refresh, resolve_path,
 };
 use crate::files::{DirStats, Entry, Listing, OpDone};
 use crate::ui::dialog::delete_body;
 use crate::ui::icons;
-use crate::ui::list::{empty_message, relative_time};
+use crate::ui::list::{empty_message, items_size, relative_time, size_label};
 use crate::ui::view;
 
 fn entry(dir: &Path, name: &str) -> Entry {
@@ -54,9 +55,12 @@ fn fnav(dir: PathBuf, entries: Vec<Entry>) -> Fnav {
         recent: Vec::new(),
         visits: Vec::new(),
         sidebar_tab: SidebarTab::Recent,
-        stats: Latest::default(),
-        stats_for: None,
-        dir_stats: None,
+        sizes: HashMap::new(),
+        size_queue: VecDeque::new(),
+        stats: Vec::new(),
+        sizes_revision: 0,
+        visible: 0..0,
+        now: 0.0,
     }
 }
 
@@ -931,14 +935,19 @@ fn the_delete_copy_names_what_goes_and_how_much() {
             entry(&dir, "a.txt"),
         ],
     );
-    s.dir_stats = Some(DirStats {
-        path: sub.clone(),
-        items: 14,
-        bytes: 0,
-    });
+    s.sizes.insert(
+        sub.clone(),
+        SizeState {
+            items: 14,
+            bytes: 0,
+            at: 0.0,
+            failed: false,
+        },
+    );
     select_path(&mut s, &sub);
     delete_selected(&mut s);
     let prompt = s.prompt.as_ref().expect("a delete prompt");
+    assert_eq!(prompt.items, Some(14));
     assert_eq!(
         delete_body(&s, prompt),
         "This permanently removes the folder and its 14 items. It can't be undone."
@@ -952,4 +961,160 @@ fn the_delete_copy_names_what_goes_and_how_much() {
         delete_body(&s, prompt),
         "This permanently removes the file. It can't be undone."
     );
+}
+
+#[test]
+fn folder_sizes_format_like_the_mockup() {
+    assert_eq!(items_size(1, 5), "1 item · 5 B");
+    assert_eq!(items_size(14, 217_088), "14 items · 212 KB");
+
+    assert_eq!(size_label(None, false), "");
+    assert_eq!(size_label(None, true), "…");
+
+    let failed = SizeState {
+        items: 0,
+        bytes: 0,
+        at: 0.0,
+        failed: true,
+    };
+    assert_eq!(size_label(Some(&failed), false), "–");
+
+    let known = SizeState {
+        items: 2,
+        bytes: 2048,
+        at: 0.0,
+        failed: false,
+    };
+    assert_eq!(size_label(Some(&known), true), "2 items · 2 KB");
+}
+
+#[test]
+fn a_size_is_reused_until_the_ttl_runs_out() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), Vec::new());
+    s.now = 100.0;
+    assert!(needs_size(&s, &dir));
+
+    s.sizes.insert(
+        dir.clone(),
+        SizeState {
+            items: 1,
+            bytes: 1,
+            at: 90.0,
+            failed: false,
+        },
+    );
+    assert!(!needs_size(&s, &dir));
+
+    s.now = 121.0;
+    assert!(needs_size(&s, &dir));
+}
+
+#[test]
+fn visible_folders_queue_once_and_fresh_ones_do_not() {
+    let a = PathBuf::from("/corrodex/a");
+    let b = PathBuf::from("/corrodex/b");
+    let mut s = fnav(PathBuf::from("/corrodex"), Vec::new());
+
+    assert!(ensure_sizes(&mut s, vec![a.clone(), b.clone()]));
+    assert!(!ensure_sizes(&mut s, vec![a.clone(), b.clone()]));
+    assert_eq!(s.size_queue.len(), 2);
+
+    s.sizes.insert(
+        a.clone(),
+        SizeState {
+            items: 1,
+            bytes: 1,
+            at: 0.0,
+            failed: false,
+        },
+    );
+    assert!(!ensure_sizes(&mut s, vec![a]));
+    assert_eq!(s.size_queue.len(), 2);
+}
+
+#[test]
+fn a_landed_count_replaces_the_entry_and_bumps_the_revision() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), Vec::new());
+
+    let stats = |items, bytes| DirStats {
+        path: dir.clone(),
+        items,
+        bytes,
+        error: None,
+    };
+    land_size(&mut s, stats(3, 10), 5.0);
+    assert_eq!(s.sizes[&dir].items, 3);
+    assert_eq!(s.sizes_revision, 1);
+
+    land_size(&mut s, stats(4, 20), 6.0);
+    assert_eq!(s.sizes[&dir].items, 4);
+    assert_eq!(s.sizes_revision, 2);
+}
+
+#[test]
+fn refresh_clears_sizes_but_navigation_keeps_them() {
+    let a = PathBuf::from("/corrodex/a");
+    let b = PathBuf::from("/corrodex/b");
+    let mut s = fnav(a.clone(), Vec::new());
+    s.sizes.insert(
+        a.clone(),
+        SizeState {
+            items: 2,
+            bytes: 2,
+            at: 0.0,
+            failed: false,
+        },
+    );
+
+    navigate(&mut s, b);
+    assert!(s.sizes.contains_key(&a));
+    assert!(s.size_queue.is_empty());
+
+    refresh(&mut s);
+    assert!(s.sizes.is_empty());
+}
+
+#[test]
+fn only_folders_in_view_are_asked_for() {
+    let dir = PathBuf::from("/corrodex/a");
+    let entries = (0..200)
+        .map(|i| Entry {
+            dir: true,
+            ..entry(&dir, &format!("folder-{i:03}"))
+        })
+        .collect();
+    let mut rt = runtime(fnav(dir.clone(), entries));
+    // The visible range is reported after the first layout, so it lands on the next frame.
+    rt.frame(0.0);
+
+    assert!(!rt.state.size_queue.is_empty());
+    assert!(rt.state.size_queue.len() < 200);
+    assert_eq!(rt.state.size_queue.front(), Some(&dir.join("folder-000")));
+}
+
+#[test]
+fn a_known_size_is_drawn_on_its_row() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![Entry {
+            dir: true,
+            ..entry(&dir, "sub")
+        }],
+    );
+    state.sizes.insert(
+        dir.join("sub"),
+        SizeState {
+            items: 1,
+            bytes: 5,
+            at: 0.0,
+            failed: false,
+        },
+    );
+    let rt = runtime(state);
+
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|text| text == "1 item · 5 B"), "{texts:?}");
 }

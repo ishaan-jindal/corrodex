@@ -1,11 +1,18 @@
-//! Application state and the frame lifecycle: the open folder, its listing, and the two
-//! latest-wins workers.
+//! Application state and the frame lifecycle: the open folder, its listing, and the workers
+//! that scan it and count folder sizes.
 
+use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use rune::{Latest, TextEdit, Tx, Waker};
 
 use crate::files::{self, DirStats, Entry, Listing, OpDone};
+
+/// How many folders are counted at once: one slow walk can't starve the others.
+const STATS_SLOTS: usize = 2;
+/// Seconds a shown folder size stays fresh before it is walked again.
+const SIZE_TTL: f64 = 30.0;
 
 /// The app's own copy/cut clipboard; the OS clipboard holds text, not files.
 #[derive(Clone)]
@@ -45,6 +52,24 @@ pub(crate) enum SidebarTab {
     Frequent,
 }
 
+/// A folder's cached count: its answer, when it landed, and whether the folder was unreadable.
+#[derive(Clone, Copy)]
+pub(crate) struct SizeState {
+    pub(crate) items: u64,
+    pub(crate) bytes: u64,
+    /// App-clock seconds when the walk landed.
+    pub(crate) at: f64,
+    /// The folder couldn't be read; the row shows a dash until the TTL retry.
+    pub(crate) failed: bool,
+}
+
+/// One counting worker and the folder it is walking, if any. A request is made only on an idle
+/// slot, so Latest's newest-answer-wins rule never drops an answer.
+pub(crate) struct StatsSlot {
+    pub(crate) latest: Latest<DirStats>,
+    pub(crate) path: Option<PathBuf>,
+}
+
 pub(crate) struct Fnav {
     pub(crate) dir: PathBuf,
     pub(crate) entries: Vec<Entry>,
@@ -76,10 +101,17 @@ pub(crate) struct Fnav {
     /// How often each folder was opened.
     pub(crate) visits: Vec<(PathBuf, u32)>,
     pub(crate) sidebar_tab: SidebarTab,
-    pub(crate) stats: Latest<DirStats>,
-    /// The folder the stats worker was last asked about.
-    pub(crate) stats_for: Option<PathBuf>,
-    pub(crate) dir_stats: Option<DirStats>,
+    /// Folder counts by path, kept across navigation and cleared on an explicit refresh.
+    pub(crate) sizes: HashMap<PathBuf, SizeState>,
+    /// Folders waiting for a free counting slot.
+    pub(crate) size_queue: VecDeque<PathBuf>,
+    pub(crate) stats: Vec<StatsSlot>,
+    /// Bumped whenever a row's size text can change, so the virtual list repaints it.
+    pub(crate) sizes_revision: u64,
+    /// The index range of rows the list last reported visible.
+    pub(crate) visible: Range<usize>,
+    /// The last poll clock, in seconds, for cache freshness in layout callbacks.
+    pub(crate) now: f64,
 }
 
 impl Fnav {
@@ -98,6 +130,20 @@ impl Fnav {
             .iter()
             .find(|e| e.path == path && e.dir)
             .map(|e| e.path.as_path())
+    }
+
+    /// The folder entries inside the last reported visible row range, in display order.
+    pub(crate) fn visible_dirs(&self) -> Vec<PathBuf> {
+        let indices = self.visible_indices();
+        let start = self.visible.start.min(indices.len());
+        let end = self.visible.end.min(indices.len());
+        indices[start..end]
+            .iter()
+            .filter_map(|&i| {
+                let entry = &self.entries[i];
+                entry.dir.then(|| entry.path.clone())
+            })
+            .collect()
     }
 }
 
@@ -187,18 +233,45 @@ pub(crate) fn init() -> Fnav {
         recent: Vec::new(),
         visits: Vec::new(),
         sidebar_tab: SidebarTab::Recent,
-        stats: Latest::default(),
-        stats_for: None,
-        dir_stats: None,
+        sizes: HashMap::new(),
+        size_queue: VecDeque::new(),
+        stats: (0..STATS_SLOTS)
+            .map(|_| StatsSlot {
+                latest: Latest::default(),
+                path: None,
+            })
+            .collect(),
+        sizes_revision: 0,
+        visible: 0..0,
+        now: 0.0,
     }
 }
 
+/// Re-scans the current folder and drops every cached size: the folder contents may have
+/// changed under us.
 pub(crate) fn refresh(s: &mut Fnav) {
+    clear_sizes(s);
+    reload(s);
+}
+
+/// Re-scans the current folder, keeping the size cache for folders seen before.
+fn reload(s: &mut Fnav) {
     s.loading = true;
     s.error = None;
     let request = (s.dir.clone(), s.show_hidden);
     s.scan
         .request(request, |(dir, hidden)| files::scan(dir, hidden));
+}
+
+/// Forgets every folder count and stops the counting workers.
+fn clear_sizes(s: &mut Fnav) {
+    s.sizes.clear();
+    s.size_queue.clear();
+    for slot in &mut s.stats {
+        slot.latest.cancel();
+        slot.path = None;
+    }
+    s.sizes_revision = s.sizes_revision.wrapping_add(1);
 }
 
 /// Opens a folder without touching the history, as a history move or a landing scene does.
@@ -208,8 +281,8 @@ fn set_dir(s: &mut Fnav, dir: PathBuf) {
     s.entries.clear();
     s.selected = None;
     s.menu = None;
-    s.dir_stats = None;
-    refresh(s);
+    s.size_queue.clear();
+    reload(s);
 }
 
 /// Notes a folder the app leaves, so the sidebar's recent and frequent lists know it.
@@ -266,11 +339,99 @@ pub(crate) fn row_key(name: &str) -> String {
     format!("entry-{name}")
 }
 
+// ── Folder sizes ────────────────────────────────────────────────────────────────────────────
+
+/// Whether a folder's count is missing or older than the TTL.
+pub(crate) fn needs_size(s: &Fnav, path: &Path) -> bool {
+    match s.sizes.get(path) {
+        Some(state) => s.now - state.at > SIZE_TTL,
+        None => true,
+    }
+}
+
+/// Whether a folder is already queued or being counted.
+pub(crate) fn is_counting(s: &Fnav, path: &Path) -> bool {
+    s.size_queue.iter().any(|queued| queued == path)
+        || s.stats
+            .iter()
+            .any(|slot| slot.path.as_deref() == Some(path))
+}
+
+/// Queues the folders that need a count, then starts them on free slots. True when something
+/// was queued, so the rows can show their pending state.
+pub(crate) fn ensure_sizes(s: &mut Fnav, dirs: Vec<PathBuf>) -> bool {
+    let mut queued = false;
+    for path in dirs {
+        if !needs_size(s, &path) || is_counting(s, &path) {
+            continue;
+        }
+        s.size_queue.push_back(path);
+        queued = true;
+    }
+    pump_stats(s);
+    queued
+}
+
+/// Queues one folder ahead of the rest, for the selection that actions act on.
+pub(crate) fn ensure_size_first(s: &mut Fnav, path: PathBuf) -> bool {
+    if !needs_size(s, &path)
+        || s.stats
+            .iter()
+            .any(|slot| slot.path.as_deref() == Some(path.as_path()))
+    {
+        return false;
+    }
+    let queued = match s.size_queue.iter().position(|queued| *queued == path) {
+        Some(0) => false,
+        Some(index) => {
+            s.size_queue.remove(index);
+            s.size_queue.push_front(path);
+            true
+        }
+        None => {
+            s.size_queue.push_front(path);
+            true
+        }
+    };
+    pump_stats(s);
+    queued
+}
+
+/// Starts queued folders on idle slots.
+fn pump_stats(s: &mut Fnav) {
+    for slot in &mut s.stats {
+        if slot.path.is_some() {
+            continue;
+        }
+        let Some(path) = s.size_queue.pop_front() else {
+            break;
+        };
+        slot.path = Some(path.clone());
+        slot.latest.request(path, files::dir_stats);
+    }
+}
+
+/// Stores a landed count, replacing any older value for the same folder.
+pub(crate) fn land_size(s: &mut Fnav, stats: DirStats, now: f64) {
+    s.sizes.insert(
+        stats.path,
+        SizeState {
+            items: stats.items,
+            bytes: stats.bytes,
+            at: now,
+            failed: stats.error.is_some(),
+        },
+    );
+    s.sizes_revision = s.sizes_revision.wrapping_add(1);
+}
+
 // ── Lifecycle ────────────────────────────────────────────────────────────────────────────────
 
 pub(crate) fn setup(s: &mut Fnav, waker: Waker) {
     s.scan.set_waker(waker.clone());
-    s.stats.set_waker(waker);
+    for slot in &mut s.stats {
+        slot.latest.set_waker(waker.clone());
+    }
     refresh(s);
 }
 
@@ -308,7 +469,8 @@ pub(crate) fn apply_op_done(s: &mut Fnav, done: OpDone) -> bool {
     true
 }
 
-pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
+pub(crate) fn poll(s: &mut Fnav, now: f64, tx: &mut Tx) -> bool {
+    s.now = now;
     let mut changed = false;
 
     if let Some(listing) = s.scan.take() {
@@ -335,20 +497,18 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
-    // The selected folder's size is counted off the UI thread, once per selection.
-    if let Some(stats) = s.stats.take() {
-        if s.selected.as_deref() == Some(stats.path.as_path()) {
-            s.dir_stats = Some(stats);
+    // Folder counts land per slot, then the rows in view (and the selection) are kept counted.
+    for i in 0..s.stats.len() {
+        if let Some(stats) = s.stats[i].latest.take() {
+            s.stats[i].path = None;
+            land_size(s, stats, now);
             changed = true;
         }
     }
-    let want = s.selected_dir().map(Path::to_path_buf);
-    if want != s.stats_for {
-        s.stats_for = want.clone();
-        s.dir_stats = None;
-        if let Some(path) = want {
-            s.stats.request(path, files::dir_stats);
-        }
+    let dirs = s.visible_dirs();
+    changed |= ensure_sizes(s, dirs);
+    if let Some(path) = s.selected_dir().map(Path::to_path_buf) {
+        changed |= ensure_size_first(s, path);
     }
 
     if changed {
@@ -362,10 +522,26 @@ pub(crate) fn scene_files(s: &mut Fnav) {
     s.address.text = s.dir.display().to_string();
     apply_listing(s, files::scan(s.dir.clone(), s.show_hidden));
     s.selected = s.entries.first().map(|e| e.path.clone());
-    if let Some(path) = s.selected_dir().map(Path::to_path_buf) {
-        s.stats_for = Some(path.clone());
-        s.dir_stats = Some(files::dir_stats(path));
-    }
+
+    // The snapshot's size column: every listed folder but the build tree, which is far too
+    // large to walk for one demo frame.
+    s.sizes = s
+        .entries
+        .iter()
+        .filter(|entry| entry.dir && entry.name != "target")
+        .map(|entry| {
+            let stats = files::dir_stats(entry.path.clone());
+            (
+                entry.path.clone(),
+                SizeState {
+                    items: stats.items,
+                    bytes: stats.bytes,
+                    at: 0.0,
+                    failed: stats.error.is_some(),
+                },
+            )
+        })
+        .collect();
 
     // Demo data for the headless scene: real folders, so every click in it still works.
     s.pinned = vec![s.dir.clone()];

@@ -57,11 +57,15 @@ pub fn scan(dir: PathBuf, show_hidden: bool) -> Listing {
     }
 }
 
-/// What a folder holds, counted recursively: every item, and the bytes of its files.
+/// What a folder holds: the entries directly inside it, and the bytes of every file below.
 pub struct DirStats {
     pub path: PathBuf,
+    /// Entries directly inside the folder, not the folders' own contents.
     pub items: u64,
+    /// Every file byte below the folder, counted recursively.
     pub bytes: u64,
+    /// Why the folder itself couldn't be read, when it couldn't; the counts are then zero.
+    pub error: Option<io::ErrorKind>,
 }
 
 /// Counts a folder's contents off the UI thread. Symlinks are counted but never followed, so a
@@ -69,12 +73,28 @@ pub struct DirStats {
 pub fn dir_stats(path: PathBuf) -> DirStats {
     let mut items = 0;
     let mut bytes = 0;
-    walk(&path, &mut items, &mut bytes);
-    DirStats { path, items, bytes }
+    let error = match fs::read_dir(&path) {
+        Ok(read) => {
+            count(read, &mut items, &mut bytes);
+            None
+        }
+        Err(e) => Some(e.kind()),
+    };
+    DirStats {
+        path,
+        items,
+        bytes,
+        error,
+    }
 }
 
 fn walk(dir: &Path, items: &mut u64, bytes: &mut u64) {
-    let Ok(read) = fs::read_dir(dir) else { return };
+    if let Ok(read) = fs::read_dir(dir) {
+        count(read, items, bytes);
+    }
+}
+
+fn count(read: fs::ReadDir, items: &mut u64, bytes: &mut u64) {
     for item in read.flatten() {
         *items += 1;
         let Ok(kind) = item.file_type() else { continue };
@@ -282,8 +302,20 @@ mod tests {
         assert_eq!(stats.items, 6);
         assert_eq!(stats.bytes, 11);
         assert_eq!(stats.path, dir);
+        assert!(stats.error.is_none());
 
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dir_stats_reports_a_folder_it_cannot_read() {
+        let missing = std::env::temp_dir().join(format!("corrodex-gone-{}", std::process::id()));
+
+        let stats = dir_stats(missing.clone());
+        assert_eq!(stats.path, missing);
+        assert_eq!(stats.items, 0);
+        assert_eq!(stats.bytes, 0);
+        assert_eq!(stats.error, Some(io::ErrorKind::NotFound));
     }
 
     #[test]
