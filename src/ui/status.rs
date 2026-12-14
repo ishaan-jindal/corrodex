@@ -1,11 +1,11 @@
 //! The bottom bar: the item count and selection, and the selected item's actions.
 
-use rune::{El, Span, rich, row};
+use rune::{El, Span, icon, rich, row, text};
 
 use crate::actions::{copy_selected, delete_selected, is_pinned, pin_selected, rename_selected};
-use crate::app::Fnav;
+use crate::app::{Fnav, SortDir};
 use crate::ui::icons;
-use crate::ui::theme::{META, SECONDARY, STATUS_HEIGHT, TEXT};
+use crate::ui::theme::{META, MUTED, SECONDARY, STATUS_HEIGHT, TEXT};
 use crate::ui::widgets::icon_button;
 
 pub(crate) fn status_bar(s: &Fnav) -> El {
@@ -73,7 +73,31 @@ pub(crate) fn status_bar(s: &Fnav) -> El {
                 .min_w(0.0)
                 .truncate(),
         )
+        .child(sort_indicator(s).mr(12.0))
         .child(actions)
+}
+
+/// The active order, small: its key and a chevron for the direction.
+fn sort_indicator(s: &Fnav) -> El {
+    row()
+        .gap(5.0)
+        .center_y()
+        .child(
+            text(format!("Sorted by {}", s.sort.key.label()))
+                .font(META)
+                .color(MUTED),
+        )
+        .child(
+            icon(
+                if s.sort.dir == SortDir::Asc {
+                    &icons::CHEVRON_UP
+                } else {
+                    &icons::CHEVRON_DOWN
+                },
+                12.0,
+            )
+            .color(MUTED),
+        )
 }
 
 /// The status line: the visible count, and the selection with its name picked out.

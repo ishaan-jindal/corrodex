@@ -223,6 +223,58 @@ fn cmd_s_cycles_the_sort_and_shift_flips_it() {
 }
 
 #[test]
+fn the_background_menu_sorts_and_flips_the_direction() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![
+            Entry {
+                size: 5,
+                ..entry(&dir, "a.txt")
+            },
+            Entry {
+                size: 9,
+                ..entry(&dir, "b.txt")
+            },
+        ],
+    ));
+
+    right_click_at(&mut rt, 400.0, 400.0);
+    click(&mut rt, "menu-sort-size");
+    assert_eq!(rt.state.sort.key, SortKey::Size);
+    assert_eq!(rt.state.sort.dir, SortDir::Desc);
+    assert_eq!(rt.state.entries[0].name, "b.txt");
+    assert!(rt.state.menu.is_none());
+
+    // Choosing the active key again flips it back.
+    right_click_at(&mut rt, 400.0, 400.0);
+    click(&mut rt, "menu-sort-size");
+    assert_eq!(rt.state.sort.dir, SortDir::Asc);
+    assert_eq!(rt.state.entries[0].name, "a.txt");
+
+    right_click_at(&mut rt, 400.0, 400.0);
+    click(&mut rt, "menu-sort-folders");
+    assert!(!rt.state.sort.folders_first);
+}
+
+#[test]
+fn the_status_bar_names_the_active_sort() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir, Vec::new()));
+    let texts = |rt: &Runtime<Fnav>| {
+        rt.elements()
+            .into_iter()
+            .filter_map(|e| e.text)
+            .collect::<Vec<_>>()
+    };
+
+    assert!(texts(&rt).iter().any(|text| text == "Sorted by name"));
+
+    press(&mut rt, Key::Command('s')); // modified, descending
+    assert!(texts(&rt).iter().any(|text| text == "Sorted by modified"));
+}
+
+#[test]
 fn f2_prefills_the_rename_prompt_with_the_selected_name() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(

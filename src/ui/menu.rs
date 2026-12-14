@@ -10,10 +10,13 @@ use crate::actions::{
     copy_selected_path, delete_selected, is_pinned, new_folder, open_path, paste, rename_selected,
     toggle_hidden,
 };
-use crate::app::{Fnav, Menu, refresh, toggle_pin};
+use crate::app::{
+    Fnav, Menu, SortDir, SortKey, refresh, sort_by, toggle_folders_first, toggle_pin,
+};
 use crate::ui::icons;
 use crate::ui::theme::{
-    FIELD_BORDER, MENU, MENU_BG, MENU_BORDER, MENU_HOVER, MENU_ICON, MUTED, SHORTCUT, TEXT, theme,
+    FIELD_BORDER, MENU, MENU_BG, MENU_BORDER, MENU_HOVER, MENU_ICON, MUTED, SECTION, SHORTCUT,
+    TEXT, theme,
 };
 
 /// Open the menu for a secondary press that no row or control claimed.
@@ -186,6 +189,43 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                     &icons::ROTATE_CW,
                     None,
                     |s, _| refresh(s),
+                ))
+                .child(separator())
+                .child(section_label("Sort by"))
+                .child(choice_item(
+                    "menu-sort-name",
+                    "Name",
+                    s.sort.key == SortKey::Name,
+                    sort_state(s, SortKey::Name),
+                    |s, _| sort_by(s, SortKey::Name),
+                ))
+                .child(choice_item(
+                    "menu-sort-modified",
+                    "Modified",
+                    s.sort.key == SortKey::Modified,
+                    sort_state(s, SortKey::Modified),
+                    |s, _| sort_by(s, SortKey::Modified),
+                ))
+                .child(choice_item(
+                    "menu-sort-size",
+                    "Size",
+                    s.sort.key == SortKey::Size,
+                    sort_state(s, SortKey::Size),
+                    |s, _| sort_by(s, SortKey::Size),
+                ))
+                .child(choice_item(
+                    "menu-sort-created",
+                    "Created",
+                    s.sort.key == SortKey::Created,
+                    sort_state(s, SortKey::Created),
+                    |s, _| sort_by(s, SortKey::Created),
+                ))
+                .child(choice_item(
+                    "menu-sort-folders",
+                    "Folders first",
+                    s.sort.folders_first,
+                    Some(if s.sort.folders_first { "On" } else { "Off" }),
+                    |s, _| toggle_folders_first(s),
                 ));
         }
     }
@@ -195,6 +235,62 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
 
 fn separator() -> El {
     el().h(1.0).w_full().my(6.0).fill(FIELD_BORDER)
+}
+
+fn section_label(label: &'static str) -> El {
+    text(label).px(10.0).my(4.0).font(SECTION).color(MUTED)
+}
+
+/// The direction shown beside the active sort key, if it is the active one.
+fn sort_state(s: &Fnav, key: SortKey) -> Option<&'static str> {
+    (s.sort.key == key).then(|| match s.sort.dir {
+        SortDir::Asc => "Asc",
+        SortDir::Desc => "Desc",
+    })
+}
+
+/// A checked menu choice: a check slot, the label, and an optional state on the right.
+fn choice_item(
+    key: &'static str,
+    label: &'static str,
+    active: bool,
+    state: Option<&'static str>,
+    f: impl Fn(&mut Fnav, &mut Tx) + 'static,
+) -> El {
+    let t = theme();
+    let mut item = row()
+        .key(key)
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .radius(8.0)
+        .center_y()
+        .fill(Color::TRANSPARENT)
+        .hover(MENU_HOVER)
+        .press(t.press)
+        .role("menuitemcheckbox")
+        .label(label)
+        .child(
+            el().w(16.0)
+                .mr(10.0)
+                .center()
+                .children(active.then(|| icon(&icons::CHECK, 14.0).color(MENU_ICON))),
+        )
+        .child(
+            text(label)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
+                .font(MENU)
+                .color(TEXT),
+        );
+    if let Some(state) = state {
+        item = item.child(text(state).font(SHORTCUT).color(MUTED));
+    }
+    item.on_press_tx(move |s: &mut Fnav, tx: &mut Tx| {
+        s.menu = None;
+        f(s, tx);
+    })
 }
 
 fn menu_item(

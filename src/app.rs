@@ -81,6 +81,16 @@ impl SortKey {
             _ => SortDir::Desc,
         }
     }
+
+    /// The key as the status bar names it.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            SortKey::Name => "name",
+            SortKey::Modified => "modified",
+            SortKey::Size => "size",
+            SortKey::Created => "created",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
