@@ -53,16 +53,12 @@ impl Selection {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.paths.clear();
-        self.anchor = None;
-        self.lead = None;
+        *self = Self::default();
     }
 
     /// Selects one path, dropping the rest: a plain press starts a new range.
     pub(crate) fn select(&mut self, path: PathBuf) {
-        self.paths = vec![path.clone()];
-        self.anchor = Some(path.clone());
-        self.lead = Some(path);
+        self.replace(vec![path]);
     }
 
     /// Adds or removes one path: a toggling press starts a new range there.
@@ -96,13 +92,6 @@ impl Selection {
         self.lead = Some(path.to_path_buf());
     }
 
-    /// Takes every row.
-    pub(crate) fn all(&mut self, rows: &[Entry]) {
-        self.paths = rows.iter().map(|entry| entry.path.clone()).collect();
-        self.anchor = self.paths.first().cloned();
-        self.lead = self.paths.last().cloned();
-    }
-
     /// Replaces the set with `paths` (an operation's results), keeping only valid entries.
     pub(crate) fn replace(&mut self, paths: Vec<PathBuf>) {
         self.paths = paths;
@@ -124,16 +113,17 @@ impl Selection {
     pub(crate) fn retain(&mut self, rows: &[Entry]) {
         self.paths
             .retain(|path| rows.iter().any(|entry| &entry.path == path));
-        let anchor = self.anchor.take();
-        self.anchor = anchor.filter(|path| self.paths.contains(path));
-        let lead = self.lead.take();
-        self.lead = lead.filter(|path| self.paths.contains(path));
-        if self.lead.is_none() {
-            self.lead = self.paths.last().cloned();
-        }
-        if self.anchor.is_none() {
-            self.anchor = self.lead.clone();
-        }
+        let keep = |path: &PathBuf| self.paths.contains(path);
+        self.lead = self
+            .lead
+            .take()
+            .filter(keep)
+            .or_else(|| self.paths.last().cloned());
+        self.anchor = self
+            .anchor
+            .take()
+            .filter(keep)
+            .or_else(|| self.lead.clone());
     }
 }
 

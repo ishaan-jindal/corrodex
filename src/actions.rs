@@ -174,15 +174,12 @@ fn open_file(path: &Path) -> std::io::Result<()> {
         let mut command = match terminal {
             Some((program, args)) => {
                 let mut command = std::process::Command::new(program);
-                command.args(args).arg("xdg-open").arg(path);
+                command.args(args).arg("xdg-open");
                 command
             }
-            None => {
-                let mut command = std::process::Command::new("xdg-open");
-                command.arg(path);
-                command
-            }
+            None => std::process::Command::new("xdg-open"),
         };
+        command.arg(path);
         if own_window {
             command
                 .stdin(std::process::Stdio::null())
@@ -335,12 +332,8 @@ pub(crate) fn copy_selected_path(s: &Fnav, tx: &mut Tx) {
 
 /// Takes every listed row, as Cmd+A does.
 pub(crate) fn select_all(s: &mut Fnav) {
-    let rows = if s.search.text.is_empty() {
-        &s.entries
-    } else {
-        &s.hits
-    };
-    s.selected.all(rows);
+    let paths = s.rows().iter().map(|entry| entry.path.clone()).collect();
+    s.selected.replace(paths);
 }
 
 pub(crate) fn toggle_hidden(s: &mut Fnav) {

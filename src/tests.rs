@@ -444,7 +444,12 @@ fn the_status_bar_sums_a_multi_selection() {
             },
         ],
     );
-    state.selected.all(&state.entries);
+    let paths = state
+        .entries
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect();
+    state.selected.replace(paths);
     let rt = runtime(state);
 
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
