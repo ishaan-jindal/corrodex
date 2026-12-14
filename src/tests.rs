@@ -5,9 +5,11 @@ use std::time::{Duration, SystemTime};
 
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
+#[cfg(unix)]
+use crate::actions::terminal_entry;
 use crate::actions::{
-    copy_selected, delete_selected, focus_address, on_key, open_plan, pin_selected, rename_selected,
-    select_path, submit_address, submit_prompt,
+    copy_selected, delete_selected, focus_address, on_key, open_plan, pin_selected,
+    rename_selected, select_path, submit_address, submit_prompt,
 };
 use crate::app::{
     Clip, Fnav, PromptKind, SizeState, SortDir, SortKey, absolute, apply_listing, apply_op_done,
@@ -367,6 +369,18 @@ fn opening_a_selection_launches_files_and_enters_the_lead_folder() {
     // Without a lead folder, the first one wins; tabs will open the rest.
     let (_, folder) = open_plan(&entries, Some(&dir.join("a.txt")));
     assert_eq!(folder, Some(dir.join("one")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_desktop_entry_says_when_it_wants_a_terminal() {
+    assert!(terminal_entry(
+        "[Desktop Entry]\nExec=nvim %F\nTerminal=true\n"
+    ));
+    assert!(!terminal_entry(
+        "[Desktop Entry]\nExec=zathura %F\nTerminal=false\n"
+    ));
+    assert!(!terminal_entry("[Desktop Entry]\nExec=mpv %F\n"));
 }
 
 #[test]

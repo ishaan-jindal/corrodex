@@ -168,9 +168,125 @@ fn open_file(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        std::process::Command::new("xdg-open").arg(path).spawn()?;
+        // A terminal editor would share this app's terminal: give it a window of its own.
+        let terminal = terminal_handler(path);
+        let own_window = terminal.is_some();
+        let mut command = match terminal {
+            Some((program, args)) => {
+                let mut command = std::process::Command::new(program);
+                command.args(args).arg("xdg-open").arg(path);
+                command
+            }
+            None => {
+                let mut command = std::process::Command::new("xdg-open");
+                command.arg(path);
+                command
+            }
+        };
+        if own_window {
+            command
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        }
+        command.spawn()?;
     }
     Ok(())
+}
+
+/// The terminal to run the file's handler in, when the handler is a terminal app and a
+/// terminal launcher is installed: the program and the args before the command.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn terminal_handler(path: &Path) -> Option<(String, &'static [&'static str])> {
+    handler_wants_terminal(path).then(find_terminal).flatten()
+}
+
+/// The default handler for the file is a terminal app: its desktop entry says Terminal=true.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn handler_wants_terminal(path: &Path) -> bool {
+    let Some(mime) = run_capture("xdg-mime", &["query", "filetype", &path.to_string_lossy()])
+    else {
+        return false;
+    };
+    let Some(entry) = run_capture("xdg-mime", &["query", "default", mime.trim()]) else {
+        return false;
+    };
+    let Some(file) = desktop_file(entry.trim()) else {
+        return false;
+    };
+    std::fs::read_to_string(file).is_ok_and(|text| terminal_entry(&text))
+}
+
+/// Whether a desktop entry asks for a terminal of its own.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn terminal_entry(text: &str) -> bool {
+    text.lines().any(|line| line.trim() == "Terminal=true")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn run_capture(program: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// A desktop entry by name, from the applications dirs, local first.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn desktop_file(name: &str) -> Option<PathBuf> {
+    if name.is_empty() {
+        return None;
+    }
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/share"));
+    let dirs = std::env::var_os("XDG_DATA_DIRS")
+        .map(|dirs| std::env::split_paths(&dirs).collect())
+        .unwrap_or_else(|| {
+            vec![
+                PathBuf::from("/usr/local/share"),
+                PathBuf::from("/usr/share"),
+            ]
+        });
+    std::iter::once(data)
+        .chain(dirs)
+        .map(|dir| dir.join("applications").join(name))
+        .find(|path| path.is_file())
+}
+
+/// A terminal launcher and its args before the command, best first: `$TERMINAL` when set,
+/// the standard xdg-terminal-exec, then common emulators. Terminals differ on how they take
+/// a command.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn find_terminal() -> Option<(String, &'static [&'static str])> {
+    const TERMINALS: &[(&str, &[&str])] = &[
+        ("xdg-terminal-exec", &[]),
+        ("ghostty", &["-e"]),
+        ("kitty", &[]),
+        ("alacritty", &["-e"]),
+        ("foot", &[]),
+        ("wezterm", &["start", "--"]),
+        ("konsole", &["-e"]),
+        ("gnome-terminal", &["--"]),
+        ("xterm", &["-e"]),
+    ];
+    // The user's own choice wins; it is assumed to take the command after `-e`.
+    if let Some(terminal) = std::env::var_os("TERMINAL").filter(|terminal| !terminal.is_empty()) {
+        return Some((terminal.to_string_lossy().into_owned(), &["-e"]));
+    }
+    TERMINALS
+        .iter()
+        .find(|(program, _)| in_path(program))
+        .map(|(program, args)| ((*program).to_owned(), *args))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn in_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
 }
 
 // ── Operations ────────────────────────────────────────────────────────────────────────────────
