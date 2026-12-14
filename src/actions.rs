@@ -1,6 +1,6 @@
 //! Selection, navigation, clipboard, prompts and the keyboard map.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
@@ -113,11 +113,45 @@ pub(crate) fn open_path(s: &mut Fnav, path: &Path) {
     }
 }
 
+/// Opens the whole selection: every selected file launches, and folders get their own tab
+/// once tabs exist - until then the lead folder (or the first one) opens in place.
 pub(crate) fn open_selected(s: &mut Fnav) {
-    if let Some(entry) = s.selected_entry() {
-        let path = entry.path.clone();
-        open_path(s, &path);
+    let entries: Vec<(PathBuf, bool)> = s
+        .selected_entries()
+        .iter()
+        .map(|entry| (entry.path.clone(), entry.dir))
+        .collect();
+    let lead = s.selected.lead().map(Path::to_path_buf);
+    let (files, folder) = open_plan(&entries, lead.as_deref());
+    for path in files {
+        if let Err(e) = open_file(&path) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            s.error = Some(format!("Can't open {name}: {e}"));
+        }
     }
+    if let Some(dir) = folder {
+        navigate(s, dir);
+    }
+}
+
+/// What opening a selection does: every file launches, and one folder is entered (the lead's,
+/// or the first) until folders get tabs of their own.
+pub(crate) fn open_plan(
+    entries: &[(PathBuf, bool)],
+    lead: Option<&Path>,
+) -> (Vec<PathBuf>, Option<PathBuf>) {
+    let mut files = Vec::new();
+    let mut folder = None;
+    for (path, dir) in entries {
+        if *dir {
+            if folder.is_none() || lead == Some(path.as_path()) {
+                folder = Some(path.clone());
+            }
+        } else {
+            files.push(path.clone());
+        }
+    }
+    (files, folder)
 }
 
 fn open_file(path: &Path) -> std::io::Result<()> {

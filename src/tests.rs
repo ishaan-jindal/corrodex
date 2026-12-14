@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use crate::actions::{
-    copy_selected, delete_selected, focus_address, on_key, pin_selected, rename_selected,
+    copy_selected, delete_selected, focus_address, on_key, open_plan, pin_selected, rename_selected,
     select_path, submit_address, submit_prompt,
 };
 use crate::app::{
@@ -348,6 +348,25 @@ fn shift_arrows_extend_the_selection_without_wrapping() {
     assert_eq!(paths(&rt), vec![dir.join("b.txt")]);
     shift(&mut rt, Key::Up);
     assert_eq!(paths(&rt), vec![dir.join("a.txt"), dir.join("b.txt")]);
+}
+
+#[test]
+fn opening_a_selection_launches_files_and_enters_the_lead_folder() {
+    let dir = PathBuf::from("/corrodex/a");
+    let entries = vec![
+        (dir.join("a.txt"), false),
+        (dir.join("one"), true),
+        (dir.join("b.txt"), false),
+        (dir.join("two"), true),
+    ];
+
+    let (files, folder) = open_plan(&entries, Some(&dir.join("two")));
+    assert_eq!(files, vec![dir.join("a.txt"), dir.join("b.txt")]);
+    assert_eq!(folder, Some(dir.join("two")));
+
+    // Without a lead folder, the first one wins; tabs will open the rest.
+    let (_, folder) = open_plan(&entries, Some(&dir.join("a.txt")));
+    assert_eq!(folder, Some(dir.join("one")));
 }
 
 #[test]
