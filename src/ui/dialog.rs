@@ -36,6 +36,11 @@ pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
             "Delete permanently?".to_owned(),
             "Delete",
         ),
+        PromptKind::ResetSettings => (
+            "Reset all settings".to_owned(),
+            "Reset all settings?".to_owned(),
+            "Reset",
+        ),
     };
     let mut sheet = col()
         .key("prompt")
@@ -55,6 +60,14 @@ pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
         PromptKind::Delete => {
             sheet = sheet.child(
                 text(delete_body(s, prompt))
+                    .font(DIALOG_BODY)
+                    .color(SECONDARY)
+                    .mt(8.0),
+            );
+        }
+        PromptKind::ResetSettings => {
+            sheet = sheet.child(
+                text("This restores defaults, including keybindings. Pins and recents are kept.")
                     .font(DIALOG_BODY)
                     .color(SECONDARY)
                     .mt(8.0),

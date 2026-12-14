@@ -3,13 +3,13 @@
 use rune::{El, Key, KeyEvent, Tx, el, icon, row, text, text_input};
 
 use crate::actions::{
-    clear_search, copy_current_path, new_folder, open_terminal, submit_address, toggle_hidden, up,
+    clear_search, copy_current_path, new_folder, open_settings, open_terminal, submit_address,
+    toggle_hidden, up,
 };
-use crate::app::{Fnav, back, forward, refresh, request_find, toggle_folders_first};
+use crate::app::{Fnav, back, forward, refresh, request_find};
+use crate::keymap::Action;
 use crate::ui::icons;
-use crate::ui::theme::{
-    FIELD_BG, FIELD_BORDER, KEYCAP, META, MUTED, SECONDARY, TEXT, TOOLBAR_HEIGHT,
-};
+use crate::ui::theme::{FIELD_BG, FIELD_BORDER, KEYCAP, META, MUTED, SECONDARY, TOOLBAR_HEIGHT};
 use crate::ui::widgets::icon_button;
 
 pub(crate) fn toolbar(s: &Fnav) -> El {
@@ -88,21 +88,12 @@ pub(crate) fn toolbar(s: &Fnav) -> El {
                     SECONDARY,
                     |s, _| open_terminal(s),
                 ))
-                .child(icon_button(
-                    if s.sort.folders_first {
-                        "Interleave folders"
-                    } else {
-                        "Group folders first"
-                    },
-                    &icons::ARROW_UP_DOWN,
-                    16.0,
-                    if s.sort.folders_first {
-                        TEXT
-                    } else {
-                        SECONDARY
-                    },
-                    |s, _| toggle_folders_first(s),
-                )),
+                .child(
+                    icon_button("Settings", &icons::SETTINGS, 16.0, SECONDARY, |s, _| {
+                        open_settings(s)
+                    })
+                    .help(format!("Settings  {}", s.keymap.label(Action::Settings))),
+                ),
         )
 }
 

@@ -3,20 +3,24 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune::{Chord, Env, Key, KeyEvent, Mods, Runtime};
 
 use crate::actions::{
-    copy_selected, delete_selected, focus_address, on_key, open_plan, pin_selected,
-    rename_selected, select_path, submit_address, submit_prompt,
+    begin_capture, copy_selected, delete_selected, focus_address, on_key, open_plan, open_settings,
+    pin_selected, rename_selected, reset_all, reset_scale, scale_by, select_path, submit_address,
+    submit_prompt,
 };
 #[cfg(unix)]
 use crate::actions::{terminal_entry, terminal_in};
 use crate::app::{
-    Clip, Fnav, PromptKind, SizeState, SortDir, SortKey, absolute, apply_listing, apply_op_done,
-    back, ensure_sizes, forward, land_find, land_size, navigate, needs_size, places_in, refresh,
-    request_find, resolve_path, resort, sort_by, toggle_folders_first,
+    Clip, Fnav, PromptKind, SettingsTab, SettingsView, SidebarTab, SizeState, Sort, SortDir,
+    SortKey, absolute, apply_listing, apply_op_done, apply_settings, back, ensure_sizes, forward,
+    land_find, land_size, navigate, needs_size, persist_state, places_in, refresh, request_find,
+    resolve_path, resort, sort_by, toggle_folders_first,
 };
 use crate::files::{DirStats, Entry, Listing, OpDone};
+use crate::keymap::Action;
+use crate::settings::{Settings, Window};
 use crate::ui::dialog::delete_body;
 use crate::ui::icons;
 use crate::ui::list::{empty_message, items_size, relative_time, size_label};
@@ -44,16 +48,25 @@ fn fnav(dir: PathBuf, entries: Vec<Entry>) -> Fnav {
 fn runtime(state: Fnav) -> Runtime<Fnav> {
     let mut rt = Runtime::new(state, view, (760.0, 520.0), Env::new(true, 1.0));
     rt.on_key = Some(on_key);
+    // As the app opts in: modifier presses arrive as key events.
+    rt.set_modifier_keys(true);
     rt.poll = Some(crate::app::poll);
     rt.frame(0.0);
     rt
 }
 
 fn press(rt: &mut Runtime<Fnav>, key: Key) {
-    rt.key(KeyEvent {
-        key,
-        mods: Mods::default(),
-    });
+    // A Command key arrives with the platform's primary modifier held, as the OS sends it:
+    // Cmd on macOS, Ctrl (reported as cmd too) elsewhere.
+    let mods = match key {
+        Key::Command(_) => Mods {
+            cmd: true,
+            ctrl: !cfg!(target_os = "macos"),
+            ..Mods::default()
+        },
+        _ => Mods::default(),
+    };
+    rt.key(KeyEvent { key, mods });
     rt.frame(0.0);
 }
 
@@ -208,6 +221,8 @@ fn cmd_s_cycles_the_sort_and_shift_flips_it() {
         key: Key::Command('s'),
         mods: Mods {
             shift: true,
+            cmd: true,
+            ctrl: !cfg!(target_os = "macos"),
             ..Default::default()
         },
     });
@@ -241,7 +256,8 @@ fn the_background_menu_sorts_and_flips_the_direction() {
         ],
     ));
 
-    right_click_at(&mut rt, 400.0, 400.0);
+    // Near the top, so the whole menu (it grew with terminal and settings) is on the window.
+    right_click_at(&mut rt, 20.0, 20.0);
     click(&mut rt, "menu-sort-size");
     assert_eq!(rt.state.sort.key, SortKey::Size);
     assert_eq!(rt.state.sort.dir, SortDir::Desc);
@@ -249,12 +265,12 @@ fn the_background_menu_sorts_and_flips_the_direction() {
     assert!(rt.state.menu.is_none());
 
     // Choosing the active key again flips it back.
-    right_click_at(&mut rt, 400.0, 400.0);
+    right_click_at(&mut rt, 20.0, 20.0);
     click(&mut rt, "menu-sort-size");
     assert_eq!(rt.state.sort.dir, SortDir::Asc);
     assert_eq!(rt.state.entries[0].name, "a.txt");
 
-    right_click_at(&mut rt, 400.0, 400.0);
+    right_click_at(&mut rt, 20.0, 20.0);
     click(&mut rt, "menu-sort-folders");
     assert!(!rt.state.sort.folders_first);
 }
@@ -507,6 +523,8 @@ fn cmd_shift_n_opens_an_empty_new_folder_prompt() {
         key: Key::Command('n'),
         mods: Mods {
             shift: true,
+            cmd: true,
+            ctrl: !cfg!(target_os = "macos"),
             ..Default::default()
         },
     });
@@ -1259,6 +1277,8 @@ fn ctrl_shift_c_copies_the_folder_path_without_a_selection() {
         key: Key::Command('c'),
         mods: Mods {
             shift: true,
+            cmd: true,
+            ctrl: !cfg!(target_os = "macos"),
             ..Default::default()
         },
     });
@@ -1354,7 +1374,9 @@ fn a_truncated_name_offers_its_whole_text_as_a_tooltip() {
         vec![entry(&dir, long), entry(&dir, "a.txt")],
     ));
     let helps: Vec<String> = rt.elements().into_iter().filter_map(|e| e.help).collect();
-    assert_eq!(helps, vec![long.to_owned()]);
+    assert!(helps.contains(&long.to_owned()), "{helps:?}");
+    // The short name stays quiet.
+    assert!(!helps.iter().any(|help| help == "a.txt"));
 
     // A search hit's tooltip carries the path, since its name can repeat across folders.
     let mut state = fnav(dir.clone(), Vec::new());
@@ -1362,7 +1384,10 @@ fn a_truncated_name_offers_its_whole_text_as_a_tooltip() {
     state.hits = vec![entry(&dir, long)];
     let rt = runtime(state);
     let helps: Vec<String> = rt.elements().into_iter().filter_map(|e| e.help).collect();
-    assert_eq!(helps, vec![dir.join(long).display().to_string()]);
+    assert!(
+        helps.contains(&dir.join(long).display().to_string()),
+        "{helps:?}"
+    );
 }
 
 #[test]
@@ -1574,4 +1599,278 @@ fn a_known_size_is_drawn_on_its_row() {
 
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(texts.iter().any(|text| text == "1 item · 5 B"), "{texts:?}");
+}
+
+#[test]
+fn the_settings_file_round_trips_the_session_state() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    state.show_hidden = true;
+    state.sort = Sort {
+        key: SortKey::Size,
+        dir: SortDir::Desc,
+        folders_first: false,
+    };
+    state.pinned = vec![dir.clone()];
+    state.recent = vec![dir.clone()];
+    state.visits = vec![(dir.clone(), 7), (dir.join("sub"), 2)];
+    state.sidebar_tab = SidebarTab::Frequent;
+    state.single_click = true;
+    state.ui_percent = 130;
+    state.restore_session = false;
+    state.window = Some(Window {
+        x: 10,
+        y: 20,
+        width: 900,
+        height: 600,
+    });
+    state
+        .keymap
+        .set(Action::Copy, vec![Chord::parse("mod+k").unwrap()]);
+
+    let (read, warnings) = Settings::parse(&persist_state(&state).render());
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let mut fresh = fnav(PathBuf::new(), Vec::new());
+    let warnings = apply_settings(&mut fresh, &read);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(fresh.show_hidden);
+    assert_eq!(fresh.sort.key, SortKey::Size);
+    assert_eq!(fresh.sort.dir, SortDir::Desc);
+    assert!(!fresh.sort.folders_first);
+    assert_eq!(fresh.pinned, vec![dir.clone()]);
+    assert_eq!(fresh.recent, vec![dir.clone()]);
+    assert_eq!(fresh.visits, vec![(dir.clone(), 7), (dir.join("sub"), 2)]);
+    assert_eq!(fresh.sidebar_tab, SidebarTab::Frequent);
+    assert!(fresh.single_click);
+    assert_eq!(fresh.ui_percent, 130);
+    assert!(!fresh.restore_session);
+    assert_eq!(fresh.window, state.window);
+    assert_eq!(
+        fresh.keymap.chords(Action::Copy),
+        [Chord::parse("mod+k").unwrap()]
+    );
+}
+
+#[test]
+fn a_rebound_key_runs_its_action_and_the_old_one_stops() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir, Vec::new()));
+    rt.state
+        .keymap
+        .set(Action::ToggleHidden, vec![Chord::parse("mod+t").unwrap()]);
+
+    press(&mut rt, Key::Command('t'));
+    assert!(rt.state.show_hidden);
+
+    // The chord it replaced no longer does anything.
+    press(&mut rt, Key::Command('h'));
+    assert!(rt.state.show_hidden);
+}
+
+#[test]
+fn capturing_a_chord_rebinds_the_action() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir, Vec::new()));
+    open_settings(&mut rt.state);
+    begin_capture(&mut rt.state, Action::Copy);
+
+    press(&mut rt, Key::Command('k'));
+
+    assert_eq!(
+        rt.state.keymap.chords(Action::Copy),
+        [Chord::parse("mod+k").unwrap()]
+    );
+    assert!(rt.state.settings.as_ref().unwrap().capture.is_none());
+}
+
+#[test]
+fn escape_backs_out_of_capture_then_closes_the_dialog() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir, Vec::new()));
+    open_settings(&mut rt.state);
+    begin_capture(&mut rt.state, Action::Copy);
+
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.settings.as_ref().unwrap().capture.is_none());
+
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.settings.is_none());
+}
+
+#[test]
+fn a_modifier_alone_is_not_a_shortcut() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir, Vec::new()));
+    open_settings(&mut rt.state);
+    begin_capture(&mut rt.state, Action::Copy);
+
+    rt.key(KeyEvent {
+        key: Key::Modifier {
+            modifier: rune::Modifier::ShiftLeft,
+            pressed: true,
+        },
+        mods: Mods {
+            shift: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(0.0);
+
+    let view = rt.state.settings.as_ref().unwrap();
+    assert_eq!(view.capture, Some(Action::Copy));
+    assert!(
+        view.capture_error
+            .as_deref()
+            .unwrap()
+            .contains("modifier alone")
+    );
+}
+
+#[test]
+fn a_single_click_opens_when_asked_and_double_is_the_default() {
+    let dir = PathBuf::from("/corrodex/a");
+    let folder = Entry {
+        dir: true,
+        ..entry(&dir, "sub")
+    };
+
+    // The default: one click selects, it does not enter.
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![Entry {
+            dir: true,
+            ..entry(&dir, "sub")
+        }],
+    ));
+    click(&mut rt, "entry-sub");
+    assert_eq!(rt.state.dir, dir);
+
+    // With the preference on, one click opens the row.
+    let mut rt = runtime(fnav(dir.clone(), vec![folder]));
+    rt.state.single_click = true;
+    click(&mut rt, "entry-sub");
+    assert_eq!(rt.state.dir, dir.join("sub"));
+}
+
+#[test]
+fn a_reset_restores_the_defaults_but_keeps_pins_and_recents() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), Vec::new());
+    state.pinned = vec![dir.clone()];
+    state.recent = vec![dir.clone()];
+    state.show_hidden = true;
+    state.sort = Sort {
+        key: SortKey::Size,
+        dir: SortDir::Desc,
+        folders_first: false,
+    };
+    state.single_click = true;
+    state.ui_percent = 150;
+    state.restore_session = false;
+    state
+        .keymap
+        .set(Action::Copy, vec![Chord::parse("mod+k").unwrap()]);
+
+    reset_all(&mut state);
+
+    assert!(!state.show_hidden);
+    assert_eq!(state.sort, Sort::default());
+    assert!(!state.single_click);
+    assert_eq!(state.ui_percent, 100);
+    assert!(state.restore_session);
+    assert!(!state.keymap.is_modified(Action::Copy));
+    assert_eq!(state.pinned, vec![dir.clone()]);
+    assert_eq!(state.recent, vec![dir]);
+}
+
+#[test]
+fn the_ui_scale_steps_and_clamps() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir, Vec::new());
+    state.ui_percent = 100;
+
+    scale_by(&mut state, 10);
+    assert_eq!(state.ui_percent, 110);
+    state.ui_percent = 195;
+    scale_by(&mut state, 10);
+    assert_eq!(state.ui_percent, 200);
+    state.ui_percent = 85;
+    scale_by(&mut state, -10);
+    assert_eq!(state.ui_percent, 80);
+
+    reset_scale(&mut state);
+    assert_eq!(state.ui_percent, 100);
+}
+
+#[test]
+fn the_settings_shortcut_opens_the_dialog() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir, Vec::new()));
+
+    press(&mut rt, Key::Command(','));
+
+    assert!(rt.state.settings.is_some());
+    assert!(rt.find("settings-sheet").is_some());
+}
+
+#[test]
+fn a_config_warning_shows_in_the_dialog() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir, Vec::new());
+    state.config_warning = Some("settings.toml couldn't be read.".into());
+    state.settings = Some(SettingsView::default());
+
+    let rt = runtime(state);
+
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts.iter().any(|text| text.contains("couldn't be read")),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn a_shared_chord_warns_on_both_rows() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir, Vec::new());
+    state
+        .keymap
+        .set(Action::Pin, vec![Chord::parse("mod+shift+c").unwrap()]);
+    state.settings = Some(SettingsView {
+        tab: SettingsTab::Keybindings,
+        ..SettingsView::default()
+    });
+
+    let rt = runtime(state);
+
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts.iter().any(|text| text == "Also used by Copy path"),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Also used by Pin folder"),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn the_reset_confirm_takes_escape_before_the_dialog() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir, Vec::new()));
+    open_settings(&mut rt.state);
+    rt.state.prompt = Some(crate::app::Prompt {
+        kind: PromptKind::ResetSettings,
+        edit: rune::TextEdit::new(""),
+        targets: Vec::new(),
+    });
+    rt.frame(0.0);
+    // A key turn lets the focus machine register the new modal.
+    press(&mut rt, Key::Tab);
+
+    press(&mut rt, Key::Escape);
+
+    assert!(rt.state.prompt.is_none());
+    assert!(rt.state.settings.is_some());
 }

@@ -7,12 +7,13 @@ use rune::{
 };
 
 use crate::actions::{
-    copy_selected_path, delete_selected, is_pinned, new_folder, open_path, open_terminal, paste,
-    rename_selected, toggle_hidden,
+    copy_selected_path, delete_selected, is_pinned, new_folder, open_path, open_settings,
+    open_terminal, paste, rename_selected, toggle_hidden,
 };
 use crate::app::{
     Fnav, Menu, SortDir, SortKey, refresh, sort_by, toggle_folders_first, toggle_pin,
 };
+use crate::keymap::Action;
 use crate::ui::icons;
 use crate::ui::theme::{
     FIELD_BORDER, MENU, MENU_BG, MENU_BORDER, MENU_HOVER, MENU_ICON, MUTED, SECTION, SHORTCUT,
@@ -106,7 +107,7 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                 "menu-open",
                 "Open",
                 &icons::FOLDER,
-                Some("Enter"),
+                shortcut(s, Action::Open),
                 move |s, _| open_path(s, &target),
             ));
             if dir {
@@ -120,7 +121,7 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                         "Pin to sidebar"
                     },
                     &icons::PIN,
-                    None,
+                    shortcut(s, Action::Pin),
                     move |s, _| toggle_pin(s, &target),
                 ));
             }
@@ -130,14 +131,14 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                     "menu-rename",
                     "Rename",
                     &icons::PENCIL,
-                    Some("F2"),
+                    shortcut(s, Action::Rename),
                     |s, _| rename_selected(s),
                 ))
                 .child(menu_item(
                     "menu-copy-path",
                     "Copy path",
                     &icons::COPY,
-                    None,
+                    shortcut(s, Action::CopyPath),
                     |s, tx| copy_selected_path(s, tx),
                 ))
                 .child(separator())
@@ -145,7 +146,7 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                     "menu-delete",
                     "Delete",
                     &icons::TRASH,
-                    Some("Del"),
+                    shortcut(s, Action::Delete),
                     |s, _| delete_selected(s),
                 ));
         }
@@ -237,7 +238,21 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
         }
     }
 
+    panel = panel.child(separator()).child(menu_item(
+        "menu-settings",
+        "Settings",
+        &icons::SETTINGS,
+        shortcut(s, Action::Settings),
+        |s, _| open_settings(s),
+    ));
+
     Some(panel)
+}
+
+/// The keymap's label for an action as a menu shortcut, when it is bound.
+fn shortcut(s: &Fnav, action: Action) -> Option<String> {
+    let label = s.keymap.label(action);
+    (!label.is_empty()).then_some(label)
 }
 
 fn separator() -> El {
@@ -304,7 +319,7 @@ fn menu_item(
     key: &'static str,
     label: &'static str,
     glyph: &'static Icon,
-    shortcut: Option<&'static str>,
+    shortcut: Option<String>,
     f: impl Fn(&mut Fnav, &mut Tx) + 'static,
 ) -> El {
     let t = theme();

@@ -13,26 +13,67 @@ mod actions;
 mod app;
 mod files;
 mod fuzzy;
+mod keymap;
+mod settings;
 mod ui;
 
 #[cfg(test)]
 mod tests;
 
-use rune::AppSpec;
+use std::sync::OnceLock;
+
+use rune::{AppSpec, Tx, WindowHandle, WindowOptions};
 
 use crate::app::Fnav;
 
+/// The window's handle, kept from first-frame readiness so a close can save its frame.
+static WINDOW: OnceLock<WindowHandle> = OnceLock::new();
+
 fn main() {
     rune::prewarm_gpu();
+    // The saved frame applies before the window exists; the app reads the rest itself.
+    let mut options = WindowOptions::default();
+    if let Some(window) = settings::load().0.window {
+        options.position = Some((window.x, window.y));
+        options.physical_size = Some((window.width, window.height));
+    }
     // Modifier presses arrive as key events, so a click knows Shift and Cmd are held.
     rune::App::new(AppSpec::<Fnav> {
-        scenes: &[("files", app::scene_files)],
+        scenes: &[
+            ("files", app::scene_files),
+            ("settings", app::scene_settings),
+            ("keybindings", app::scene_keybindings),
+        ],
         setup: Some(app::setup),
         poll: Some(app::poll),
         on_key: Some(actions::on_key),
         min_size: Some((520.0, 400.0)),
         ..AppSpec::new("corrodex", (1120.0, 760.0), app::init, ui::view)
     })
+    .window_options(options)
+    .on_ready(|handle| {
+        let _ = WINDOW.set(handle.clone());
+    })
+    .on_close(save_window)
+    .on_quit(save_window)
     .modifier_keys()
     .run();
+}
+
+/// Remembers the window's normal frame for the next launch. A maximized, minimized or
+/// full-screen close keeps the last normal one instead of saving that size as the frame.
+fn save_window(s: &mut Fnav, _: &mut Tx) {
+    let Some(placement) = WINDOW.get().and_then(|handle| handle.placement()) else {
+        return;
+    };
+    if placement.maximized || placement.minimized || placement.full_screen {
+        return;
+    }
+    s.window = Some(settings::Window {
+        x: placement.position.0,
+        y: placement.position.1,
+        width: placement.content_size.0,
+        height: placement.content_size.1,
+    });
+    app::persist_now(s);
 }

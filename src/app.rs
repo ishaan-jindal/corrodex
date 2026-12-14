@@ -7,9 +7,11 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rune::{Latest, Mods, TextEdit, Tx, Waker};
+use rune::{Chord, Latest, Mods, TextEdit, Tx, Waker};
 
 use crate::files::{self, DirStats, Entry, Listing, OpDone};
+use crate::keymap::{Action, Keymap};
+use crate::settings::{self, Settings};
 
 /// How many folders are counted at once: one slow walk can't starve the others.
 const STATS_SLOTS: usize = 2;
@@ -142,6 +144,27 @@ pub(crate) enum PromptKind {
     NewFolder,
     Rename,
     Delete,
+    /// The settings dialog's reset-all confirmation; it changes nothing about the file list.
+    ResetSettings,
+}
+
+/// Which page the settings dialog shows.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum SettingsTab {
+    #[default]
+    General,
+    Keybindings,
+}
+
+/// The settings dialog's own state: the page, the expanded sort choices, and a key capture.
+#[derive(Default)]
+pub(crate) struct SettingsView {
+    pub(crate) tab: SettingsTab,
+    pub(crate) sort_open: bool,
+    /// The action waiting for a key, while capture mode is on.
+    pub(crate) capture: Option<Action>,
+    /// Why the last captured key can't be a shortcut.
+    pub(crate) capture_error: Option<String>,
 }
 
 /// One modal: a name to type, or a permanent delete to confirm.
@@ -153,11 +176,28 @@ pub(crate) struct Prompt {
 }
 
 /// Which list the sidebar shows under the Recent/Frequent tabs.
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum SidebarTab {
     #[default]
     Recent,
     Frequent,
+}
+
+impl SidebarTab {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            SidebarTab::Recent => "recent",
+            SidebarTab::Frequent => "frequent",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<SidebarTab> {
+        Some(match name {
+            "recent" => SidebarTab::Recent,
+            "frequent" => SidebarTab::Frequent,
+            _ => return None,
+        })
+    }
 }
 
 /// What the list is ordered by.
@@ -198,6 +238,16 @@ impl SortKey {
             SortKey::Created => "created",
         }
     }
+
+    pub(crate) fn from_name(name: &str) -> Option<SortKey> {
+        Some(match name {
+            "name" => SortKey::Name,
+            "modified" => SortKey::Modified,
+            "size" => SortKey::Size,
+            "created" => SortKey::Created,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -217,7 +267,7 @@ impl SortDir {
 }
 
 /// The list order: the key, its direction, and whether folders stay grouped on top.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Sort {
     pub(crate) key: SortKey,
     pub(crate) dir: SortDir,
@@ -327,6 +377,24 @@ pub(crate) struct Fnav {
     pub(crate) stats: Vec<StatsSlot>,
     /// The index range of rows the list last reported visible.
     pub(crate) visible: Range<usize>,
+    /// The settings dialog, while it is open.
+    pub(crate) settings: Option<SettingsView>,
+    /// The command table and the user's shortcut overrides.
+    pub(crate) keymap: Keymap,
+    /// A plain press on a row opens it instead of only selecting it.
+    pub(crate) single_click: bool,
+    /// The UI zoom as a percentage; the view divides by 100.
+    pub(crate) ui_percent: u32,
+    /// Whether a launch with no folder argument reopens the last folder.
+    pub(crate) restore_session: bool,
+    /// The window's last frame: main.rs restores it at launch and saves it on close.
+    pub(crate) window: Option<settings::Window>,
+    /// The settings as last read or written, so only real changes are saved.
+    pub(crate) saved: Settings,
+    /// The settings file couldn't be read; it is left alone until it is fixed.
+    pub(crate) config_warning: Option<String>,
+    /// The last save failed; changes live in memory only.
+    pub(crate) write_warning: Option<String>,
 }
 
 impl Fnav {
@@ -406,11 +474,19 @@ pub(crate) fn resolve_path(raw: &str, base: &Path, home: &Path) -> PathBuf {
     }
 }
 
-fn start_dir() -> PathBuf {
+fn start_dir(settings: &Settings) -> PathBuf {
     if let Some(arg) = rune::extra_args().first() {
         let path = absolute(PathBuf::from(arg));
         if path.is_dir() {
             return path;
+        }
+    }
+    // With no folder argument, reopen where the last session was.
+    if settings.restore_session {
+        if let Some(last) = &settings.last_dir {
+            if last.is_dir() {
+                return last.clone();
+            }
         }
     }
     std::env::current_dir().unwrap_or_else(|_| home())
@@ -440,8 +516,9 @@ pub(crate) fn home() -> PathBuf {
 }
 
 pub(crate) fn init() -> Fnav {
-    let dir = start_dir();
-    Fnav {
+    let (loaded, warnings) = settings::load();
+    let dir = start_dir(&loaded);
+    let mut state = Fnav {
         address: TextEdit::new(dir.display().to_string()),
         dir,
         places: places(),
@@ -454,6 +531,90 @@ pub(crate) fn init() -> Fnav {
             })
             .collect(),
         ..Fnav::default()
+    };
+    let mut warnings = warnings;
+    warnings.extend(apply_settings(&mut state, &loaded));
+    if !warnings.is_empty() {
+        state.config_warning = Some(warnings.join(" "));
+    }
+    state
+}
+
+/// Fills the state from the settings file, and remembers them as saved so nothing is written
+/// back before a real change. Returns what couldn't be read from the key overrides.
+pub(crate) fn apply_settings(s: &mut Fnav, loaded: &Settings) -> Vec<String> {
+    s.show_hidden = loaded.show_hidden;
+    s.sort = Sort {
+        key: SortKey::from_name(&loaded.sort_by).unwrap_or_default(),
+        dir: if loaded.sort_descending {
+            SortDir::Desc
+        } else {
+            SortDir::Asc
+        },
+        folders_first: loaded.folders_first,
+    };
+    s.sidebar_tab = SidebarTab::from_name(&loaded.sidebar_tab).unwrap_or_default();
+    s.pinned = loaded.pinned.clone();
+    s.recent = loaded.recent.clone();
+    s.visits = loaded.visits.clone();
+    s.restore_session = loaded.restore_session;
+    s.single_click = loaded.single_click;
+    s.ui_percent = loaded.ui_percent.clamp(80, 200);
+    s.window = loaded.window;
+    let (keymap, warnings) = Keymap::from_map(&loaded.keys);
+    s.keymap = keymap;
+    s.saved = loaded.clone();
+    warnings
+}
+
+/// The current state as the file holds it.
+pub(crate) fn persist_state(s: &Fnav) -> Settings {
+    Settings {
+        show_hidden: s.show_hidden,
+        single_click: s.single_click,
+        ui_percent: s.ui_percent,
+        restore_session: s.restore_session,
+        sort_by: s.sort.key.label().to_owned(),
+        sort_descending: s.sort.dir == SortDir::Desc,
+        folders_first: s.sort.folders_first,
+        sidebar_tab: s.sidebar_tab.name().to_owned(),
+        pinned: s.pinned.clone(),
+        recent: s.recent.clone(),
+        // Only the most frequent survive a restart; the list shows five.
+        visits: {
+            let mut visits = s.visits.clone();
+            visits.sort_by(|a, b| b.1.cmp(&a.1));
+            visits.truncate(25);
+            visits
+        },
+        last_dir: Some(s.dir.clone()),
+        window: s.window,
+        keys: s.keymap.to_map(),
+    }
+}
+
+/// Writes the state when it differs from the file's last read or written version. A file that
+/// failed to read is left alone so it can be fixed, not overwritten.
+pub(crate) fn persist_now(s: &mut Fnav) {
+    if !settings::persistent() || s.config_warning.is_some() {
+        return;
+    }
+    let current = persist_state(s);
+    if current == s.saved {
+        return;
+    }
+    match settings::save(&current) {
+        Ok(()) => {
+            s.saved = current;
+            s.write_warning = None;
+        }
+        Err(error) => {
+            // Don't retry every frame: the next change tries again, and the warning says why.
+            s.saved = current;
+            s.write_warning = Some(format!(
+                "Couldn't save settings: {error}. Changes last until you quit."
+            ));
+        }
     }
 }
 
@@ -769,6 +930,9 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
     let dirs = s.visible_dirs();
     changed |= ensure_sizes(s, dirs);
 
+    // Preferences, session and key overrides save themselves once per change, wherever it came from.
+    persist_now(s);
+
     if changed {
         tx.instant();
     }
@@ -802,4 +966,23 @@ pub(crate) fn scene_files(s: &mut Fnav) {
         .filter(|path| path.is_dir())
         .collect();
     s.visits = s.recent.iter().map(|path| (path.clone(), 3)).collect();
+}
+
+pub(crate) fn scene_settings(s: &mut Fnav) {
+    scene_files(s);
+    s.show_hidden = true;
+    s.settings = Some(SettingsView::default());
+}
+
+pub(crate) fn scene_keybindings(s: &mut Fnav) {
+    scene_files(s);
+    // The mockup's conflict: two actions on the same chord, each row naming the other.
+    s.keymap.set(
+        Action::Pin,
+        vec![Chord::parse("mod+shift+c").expect("chord")],
+    );
+    s.settings = Some(SettingsView {
+        tab: SettingsTab::Keybindings,
+        ..SettingsView::default()
+    });
 }
