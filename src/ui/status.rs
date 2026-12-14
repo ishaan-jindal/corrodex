@@ -5,6 +5,7 @@ use rune::{El, Span, icon, rich, row, text};
 use crate::actions::{copy_selected, delete_selected, is_pinned, pin_selected, rename_selected};
 use crate::app::{Fnav, SortDir};
 use crate::ui::icons;
+use crate::ui::list::human_size;
 use crate::ui::theme::{META, MUTED, SECONDARY, STATUS_HEIGHT, TEXT};
 use crate::ui::widgets::icon_button;
 
@@ -119,12 +120,34 @@ fn status_text(s: &Fnav) -> (String, Vec<Span>) {
         (n, true) => format!("{n} items"),
     };
     let mut spans = Vec::new();
-    if let Some(entry) = s.selected_entry() {
-        line.push_str(" · ");
-        let start = line.len();
-        line.push_str(&entry.name);
-        spans.push(Span::new(start, line.len()).color(TEXT).weight(500.0));
-        line.push_str(" selected");
+    match s.selected.len() {
+        0 => {}
+        1 => {
+            if let Some(entry) = s.selected_entry() {
+                line.push_str(" · ");
+                let start = line.len();
+                line.push_str(&entry.name);
+                spans.push(Span::new(start, line.len()).color(TEXT).weight(500.0));
+                line.push_str(" selected");
+            }
+        }
+        count => {
+            line.push_str(&format!(" · {count} items selected"));
+            let bytes: u64 = s
+                .selected_entries()
+                .iter()
+                .map(|entry| {
+                    if entry.dir {
+                        s.sizes.get(&entry.path).map_or(0, |state| state.bytes)
+                    } else {
+                        entry.size
+                    }
+                })
+                .sum();
+            if bytes > 0 {
+                line.push_str(&format!(" · {}", human_size(bytes, 1)));
+            }
+        }
     }
     (line, spans)
 }

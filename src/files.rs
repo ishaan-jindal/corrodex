@@ -209,10 +209,10 @@ pub enum Op {
         to: PathBuf,
     },
     Delete {
-        path: PathBuf,
+        paths: Vec<PathBuf>,
     },
     Paste {
-        from: PathBuf,
+        from: Vec<PathBuf>,
         dir: PathBuf,
         cut: bool,
     },
@@ -220,7 +220,7 @@ pub enum Op {
 
 /// What an operation left behind: what to select, or why it failed.
 pub struct OpDone {
-    pub select: Option<PathBuf>,
+    pub select: Vec<PathBuf>,
     pub error: Option<String>,
     /// A cut's move succeeded, so the app's clipboard should be cleared.
     pub cut: bool,
@@ -228,62 +228,79 @@ pub struct OpDone {
 
 pub fn run_op(op: Op) -> OpDone {
     let cut = matches!(&op, Op::Paste { cut: true, .. });
-    let result = match op {
+    let done = |select, error| OpDone { select, error, cut };
+    match op {
         Op::NewFolder { dir, name } => {
             let path = dir.join(&name);
-            fs::create_dir(&path)
-                .map(|_| Some(path.clone()))
-                .map_err(|e| format!("Can't create {}: {e}", path.display()))
+            match fs::create_dir(&path) {
+                Ok(()) => done(vec![path], None),
+                Err(e) => done(
+                    Vec::new(),
+                    Some(format!("Can't create {}: {e}", path.display())),
+                ),
+            }
         }
         Op::Rename { from, to } => {
             if exists(&to) {
-                Err(format!("{} already exists", to.display()))
+                done(Vec::new(), Some(format!("{} already exists", to.display())))
             } else {
-                fs::rename(&from, &to)
-                    .map(|_| Some(to.clone()))
-                    .map_err(|e| format!("Can't rename {}: {e}", from.display()))
+                match fs::rename(&from, &to) {
+                    Ok(()) => done(vec![to], None),
+                    Err(e) => done(
+                        Vec::new(),
+                        Some(format!("Can't rename {}: {e}", from.display())),
+                    ),
+                }
             }
         }
-        Op::Delete { path } => remove(&path)
-            .map(|_| None)
-            .map_err(|e| format!("Can't delete {}: {e}", path.display())),
+        Op::Delete { paths } => {
+            let mut error = None;
+            for path in paths {
+                if let Err(e) = remove(&path) {
+                    error = Some(format!("Can't delete {}: {e}", path.display()));
+                    break;
+                }
+            }
+            done(Vec::new(), error)
+        }
         Op::Paste { from, dir, cut } => {
-            let Some(name) = from.file_name().map(ToOwned::to_owned) else {
-                return OpDone {
-                    select: None,
-                    error: Some("This item can't be pasted here".into()),
-                    cut: false,
-                };
-            };
-            let to = dir.join(name);
-            if to == from {
-                Err("Already in this folder".into())
-            } else if to.starts_with(&from) {
-                Err("Can't paste a folder into itself".into())
-            } else if exists(&to) {
-                Err(format!("{} already exists", to.display()))
-            } else if cut {
-                move_path(&from, &to)
-                    .map(|_| Some(to.clone()))
-                    .map_err(|e| format!("Can't move {}: {e}", from.display()))
-            } else {
-                copy_path(&from, &to)
-                    .map(|_| Some(to.clone()))
-                    .map_err(|e| format!("Can't copy {}: {e}", from.display()))
+            // Stops at the first failure; what already landed is still selected and refreshed.
+            let mut select = Vec::new();
+            let mut error = None;
+            for path in from {
+                match paste_one(&path, &dir, cut) {
+                    Ok(to) => select.push(to),
+                    Err(e) => {
+                        error = Some(e);
+                        break;
+                    }
+                }
             }
+            done(select, error)
         }
+    }
+}
+
+/// One item of a paste: where it landed, or why it didn't.
+fn paste_one(from: &Path, dir: &Path, cut: bool) -> Result<PathBuf, String> {
+    let Some(name) = from.file_name().map(ToOwned::to_owned) else {
+        return Err("This item can't be pasted here".into());
     };
-    match result {
-        Ok(select) => OpDone {
-            select,
-            error: None,
-            cut,
-        },
-        Err(error) => OpDone {
-            select: None,
-            error: Some(error),
-            cut: false,
-        },
+    let to = dir.join(name);
+    if to == from {
+        Err("Already in this folder".into())
+    } else if to.starts_with(from) {
+        Err("Can't paste a folder into itself".into())
+    } else if exists(&to) {
+        Err(format!("{} already exists", to.display()))
+    } else if cut {
+        move_path(from, &to)
+            .map(|_| to.clone())
+            .map_err(|e| format!("Can't move {}: {e}", from.display()))
+    } else {
+        copy_path(from, &to)
+            .map(|_| to.clone())
+            .map_err(|e| format!("Can't copy {}: {e}", from.display()))
     }
 }
 
@@ -468,7 +485,7 @@ mod tests {
             name: "made".into(),
         });
         assert!(done.error.is_none());
-        assert_eq!(done.select.as_deref(), Some(made.as_path()));
+        assert_eq!(done.select, vec![made.clone()]);
         assert!(made.is_dir());
 
         let renamed = dir.join("renamed");
@@ -477,11 +494,11 @@ mod tests {
             to: renamed.clone(),
         });
         assert!(done.error.is_none());
-        assert_eq!(done.select.as_deref(), Some(renamed.as_path()));
+        assert_eq!(done.select, vec![renamed.clone()]);
         assert!(!made.exists() && renamed.is_dir());
 
         let done = run_op(Op::Paste {
-            from: dir.join("b.txt"),
+            from: vec![dir.join("b.txt")],
             dir: renamed.clone(),
             cut: false,
         });
@@ -490,19 +507,16 @@ mod tests {
 
         fs::write(dir.join("cut.txt"), b"x").unwrap();
         let done = run_op(Op::Paste {
-            from: dir.join("cut.txt"),
+            from: vec![dir.join("cut.txt")],
             dir: renamed.clone(),
             cut: true,
         });
         assert!(done.error.is_none() && done.cut);
-        assert_eq!(
-            done.select.as_deref(),
-            Some(renamed.join("cut.txt").as_path())
-        );
+        assert_eq!(done.select, vec![renamed.join("cut.txt")]);
         assert!(!dir.join("cut.txt").exists() && renamed.join("cut.txt").is_file());
 
         let done = run_op(Op::Paste {
-            from: dir.join("alpha"),
+            from: vec![dir.join("alpha")],
             dir: renamed.clone(),
             cut: false,
         });
@@ -510,7 +524,7 @@ mod tests {
         assert!(renamed.join("alpha").is_dir());
 
         let done = run_op(Op::Delete {
-            path: renamed.clone(),
+            paths: vec![renamed.clone()],
         });
         assert!(done.error.is_none());
         assert!(!renamed.exists());
@@ -554,7 +568,7 @@ mod tests {
         fs::create_dir(&dest).unwrap();
         fs::write(dest.join("b.txt"), b"keep").unwrap();
         let done = run_op(Op::Paste {
-            from: dir.join("b.txt"),
+            from: vec![dir.join("b.txt")],
             dir: dest.clone(),
             cut: false,
         });
@@ -574,7 +588,7 @@ mod tests {
         let inside = dir.join("alpha").join("inside");
         fs::create_dir(&inside).unwrap();
         let done = run_op(Op::Paste {
-            from: dir.join("alpha"),
+            from: vec![dir.join("alpha")],
             dir: inside.clone(),
             cut: false,
         });
@@ -592,7 +606,7 @@ mod tests {
     fn paste_refuses_the_same_folder() {
         let dir = temp_tree("paste-same");
         let done = run_op(Op::Paste {
-            from: dir.join("b.txt"),
+            from: vec![dir.join("b.txt")],
             dir: dir.clone(),
             cut: false,
         });
@@ -614,7 +628,7 @@ mod tests {
         let dest = dir.join("dest");
         fs::create_dir(&dest).unwrap();
         let done = run_op(Op::Paste {
-            from: dir.join("alpha"),
+            from: vec![dir.join("alpha")],
             dir: dest.clone(),
             cut: false,
         });
@@ -628,17 +642,49 @@ mod tests {
     }
 
     #[test]
+    fn paste_copies_every_clipboard_item() {
+        let dir = temp_tree("paste-many");
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+        let done = run_op(Op::Paste {
+            from: vec![dir.join("b.txt"), dir.join("alpha")],
+            dir: dest.clone(),
+            cut: false,
+        });
+        assert!(done.error.is_none());
+        assert_eq!(done.select, vec![dest.join("b.txt"), dest.join("alpha")]);
+        assert!(dest.join("b.txt").is_file() && dest.join("alpha").is_dir());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn paste_stops_at_the_first_failure_and_keeps_what_landed() {
+        let dir = temp_tree("paste-partial");
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+        let done = run_op(Op::Paste {
+            from: vec![dir.join("b.txt"), dir.join("missing.txt")],
+            dir: dest.clone(),
+            cut: false,
+        });
+        assert!(done.error.is_some());
+        assert_eq!(done.select, vec![dest.join("b.txt")]);
+        assert!(dest.join("b.txt").is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn cut_paste_moves_a_folder() {
         let dir = temp_tree("cut-folder");
         let dest = dir.join("dest");
         fs::create_dir(&dest).unwrap();
         let done = run_op(Op::Paste {
-            from: dir.join("alpha"),
+            from: vec![dir.join("alpha")],
             dir: dest.clone(),
             cut: true,
         });
         assert!(done.error.is_none() && done.cut);
-        assert_eq!(done.select.as_deref(), Some(dest.join("alpha").as_path()));
+        assert_eq!(done.select, vec![dest.join("alpha")]);
         assert!(!dir.join("alpha").exists() && dest.join("alpha").is_dir());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -651,7 +697,9 @@ mod tests {
         fs::write(dir.join("target.txt"), b"keep").unwrap();
         let link = dir.join("link.txt");
         symlink(dir.join("target.txt"), &link).unwrap();
-        let done = run_op(Op::Delete { path: link.clone() });
+        let done = run_op(Op::Delete {
+            paths: vec![link.clone()],
+        });
         assert!(done.error.is_none());
         assert!(fs::symlink_metadata(&link).is_err());
         assert_eq!(fs::read(dir.join("target.txt")).unwrap(), b"keep");

@@ -16,13 +16,13 @@ pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
         (
             rows.len(),
             s.selected
-                .as_ref()
-                .and_then(|path| rows.iter().position(|e| &e.path == path)),
+                .lead()
+                .and_then(|path| rows.iter().position(|e| e.path == path)),
         )
     };
     let len = len as isize;
     if len == 0 {
-        s.selected = None;
+        s.selected.clear();
         return;
     }
     let next = match (current, delta) {
@@ -30,7 +30,37 @@ pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
         (None, d) if d > 0 => 0,
         (None, _) => (len - 1) as usize,
     };
-    s.selected = s.rows().get(next).map(|e| e.path.clone());
+    if let Some(path) = s.rows().get(next).map(|e| e.path.clone()) {
+        s.selected.select(path);
+    }
+}
+
+/// Extends the selection one row past the lead, as Shift+Arrow does: the anchor stays, so
+/// the range grows and shrinks from where it started. Clamps at the ends instead of wrapping.
+pub(crate) fn extend_selection(s: &mut Fnav, delta: isize) {
+    let (len, lead) = {
+        let rows = s.rows();
+        (
+            rows.len(),
+            s.selected
+                .lead()
+                .and_then(|path| rows.iter().position(|entry| entry.path == path)),
+        )
+    };
+    if len == 0 {
+        return;
+    }
+    let Some(lead) = lead else {
+        return move_selection(s, delta);
+    };
+    let next = (lead as isize + delta).clamp(0, len as isize - 1) as usize;
+    let path = s.rows()[next].path.clone();
+    let rows = if s.search.text.is_empty() {
+        &s.entries
+    } else {
+        &s.hits
+    };
+    s.selected.range(&path, rows);
 }
 
 pub(crate) fn reveal_selected(s: &Fnav, tx: &mut Tx) {
@@ -39,10 +69,28 @@ pub(crate) fn reveal_selected(s: &Fnav, tx: &mut Tx) {
     }
 }
 
+/// A left press on a row: plain replaces, Cmd/Ctrl toggles, Shift extends from the anchor.
 pub(crate) fn select_path(s: &mut Fnav, path: &Path) {
-    if s.rows().iter().any(|e| e.path == path) {
-        s.selected = Some(path.to_path_buf());
+    if !s.rows().iter().any(|e| e.path == path) {
+        return;
     }
+    if s.held.shift {
+        let rows = if s.search.text.is_empty() {
+            &s.entries
+        } else {
+            &s.hits
+        };
+        s.selected.range(path, rows);
+    } else if s.held.cmd || s.held.ctrl {
+        s.selected.toggle(path);
+    } else {
+        s.selected.select(path.to_path_buf());
+    }
+}
+
+/// A secondary press: the row becomes the lead, joining the set only if it wasn't in it.
+pub(crate) fn focus_row(s: &mut Fnav, path: &Path) {
+    s.selected.focus(path);
 }
 
 pub(crate) fn up(s: &mut Fnav) {
@@ -103,9 +151,9 @@ pub(crate) fn start_op(s: &mut Fnav, op: Op) {
 }
 
 pub(crate) fn copy_selected(s: &mut Fnav, cut: bool) {
-    if let Some(entry) = s.selected_entry() {
+    if !s.selected.is_empty() {
         s.clip = Some(Clip {
-            path: entry.path.clone(),
+            paths: s.selected.paths().to_vec(),
             cut,
         });
     }
@@ -116,7 +164,7 @@ pub(crate) fn paste(s: &mut Fnav) {
     start_op(
         s,
         Op::Paste {
-            from: clip.path,
+            from: clip.paths,
             dir: s.dir.clone(),
             cut: clip.cut,
         },
@@ -124,9 +172,25 @@ pub(crate) fn paste(s: &mut Fnav) {
 }
 
 pub(crate) fn copy_selected_path(s: &Fnav, tx: &mut Tx) {
-    if let Some(entry) = s.selected_entry() {
-        tx.copy(entry.path.display().to_string());
+    let paths = s
+        .selected
+        .paths()
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>();
+    if !paths.is_empty() {
+        tx.copy(paths.join("\n"));
     }
+}
+
+/// Takes every listed row, as Cmd+A does.
+pub(crate) fn select_all(s: &mut Fnav) {
+    let rows = if s.search.text.is_empty() {
+        &s.entries
+    } else {
+        &s.hits
+    };
+    s.selected.all(rows);
 }
 
 pub(crate) fn toggle_hidden(s: &mut Fnav) {
@@ -188,7 +252,7 @@ fn open_name_prompt(s: &mut Fnav, kind: PromptKind, initial: String) {
     s.prompt = Some(Prompt {
         kind,
         edit,
-        target: None,
+        targets: Vec::new(),
     });
 }
 
@@ -205,15 +269,15 @@ pub(crate) fn rename_selected(s: &mut Fnav) {
 }
 
 pub(crate) fn delete_selected(s: &mut Fnav) {
-    let Some(entry) = s.selected_entry() else {
+    if s.selected.is_empty() {
         return;
-    };
+    }
     let mut edit = TextEdit::new("");
     edit.focused = false;
     s.prompt = Some(Prompt {
         kind: PromptKind::Delete,
         edit,
-        target: Some(entry.path.clone()),
+        targets: s.selected.paths().to_vec(),
     });
 }
 
@@ -223,11 +287,21 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
     };
     match prompt.kind {
         PromptKind::Delete => {
-            let Some(path) = prompt.target else { return };
-            if s.clip.as_ref().is_some_and(|clip| clip.path == path) {
+            if prompt.targets.is_empty() {
+                return;
+            }
+            if let Some(clip) = &mut s.clip {
+                clip.paths.retain(|path| !prompt.targets.contains(path));
+            }
+            if s.clip.as_ref().is_some_and(|clip| clip.paths.is_empty()) {
                 s.clip = None;
             }
-            start_op(s, Op::Delete { path });
+            start_op(
+                s,
+                Op::Delete {
+                    paths: prompt.targets,
+                },
+            );
         }
         PromptKind::NewFolder | PromptKind::Rename => {
             let Some(name) = files::clean_name(&prompt.edit.text) else {
@@ -253,7 +327,10 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
                         return;
                     }
                     let from = entry.path.clone();
-                    if s.clip.as_ref().is_some_and(|clip| clip.path == from) {
+                    if s.clip
+                        .as_ref()
+                        .is_some_and(|clip| clip.paths.contains(&from))
+                    {
                         s.clip = None;
                     }
                     let to = s.dir.join(&name);
@@ -268,6 +345,8 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
 // ── Keyboard ─────────────────────────────────────────────────────────────────────────────────
 
 pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // A press reads the modifiers the last key event reported.
+    s.held = ev.mods;
     if s.menu.is_some() {
         if ev.key == Key::Escape {
             s.menu = None;
@@ -294,6 +373,14 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     match ev.key {
+        Key::Down if ev.mods.shift => {
+            extend_selection(s, 1);
+            reveal_selected(s, tx);
+        }
+        Key::Up if ev.mods.shift => {
+            extend_selection(s, -1);
+            reveal_selected(s, tx);
+        }
         Key::Down => {
             move_selection(s, 1);
             reveal_selected(s, tx);
@@ -303,13 +390,18 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
             reveal_selected(s, tx);
         }
         Key::Home => {
-            s.selected = s.rows().first().map(|e| e.path.clone());
+            if let Some(path) = s.rows().first().map(|e| e.path.clone()) {
+                s.selected.select(path);
+            }
             reveal_selected(s, tx);
         }
         Key::End => {
-            s.selected = s.rows().last().map(|e| e.path.clone());
+            if let Some(path) = s.rows().last().map(|e| e.path.clone()) {
+                s.selected.select(path);
+            }
             reveal_selected(s, tx);
         }
+        Key::Command('a') if !s.search.focused => select_all(s),
         Key::Enter => open_selected(s),
         Key::Backspace => up(s),
         Key::Delete => delete_selected(s),

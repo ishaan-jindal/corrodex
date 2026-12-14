@@ -24,12 +24,15 @@ use crate::app::Fnav;
 
 fn main() {
     rune::prewarm_gpu();
-    rune::run(AppSpec::<Fnav> {
+    // Modifier presses arrive as key events, so a click knows Shift and Cmd are held.
+    rune::App::new(AppSpec::<Fnav> {
         scenes: &[("files", app::scene_files)],
         setup: Some(app::setup),
         poll: Some(app::poll),
         on_key: Some(actions::on_key),
         min_size: Some((520.0, 400.0)),
         ..AppSpec::new("corrodex", (1120.0, 760.0), app::init, ui::view)
-    });
+    })
+    .modifier_keys()
+    .run();
 }

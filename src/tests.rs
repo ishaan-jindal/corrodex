@@ -84,7 +84,7 @@ fn arrow_keys_move_the_selection_and_wrap_at_the_edges() {
             entry(&dir, "c.txt"),
         ],
     ));
-    let selected = |rt: &Runtime<Fnav>| rt.state.selected.clone();
+    let selected = |rt: &Runtime<Fnav>| rt.state.selected.lead().map(Path::to_path_buf);
 
     press(&mut rt, Key::Down);
     assert_eq!(selected(&rt), Some(dir.join("a.txt")));
@@ -275,13 +275,162 @@ fn the_status_bar_names_the_active_sort() {
 }
 
 #[test]
+fn shift_click_selects_the_range_and_cmd_click_toggles() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(
+        dir.clone(),
+        vec![
+            entry(&dir, "a.txt"),
+            entry(&dir, "b.txt"),
+            entry(&dir, "c.txt"),
+        ],
+    );
+    let names = |s: &Fnav| s.selected.paths().to_vec();
+
+    select_path(&mut s, &dir.join("a.txt"));
+    assert_eq!(names(&s), vec![dir.join("a.txt")]);
+
+    s.held = Mods {
+        shift: true,
+        ..Default::default()
+    };
+    select_path(&mut s, &dir.join("c.txt"));
+    assert_eq!(
+        names(&s),
+        vec![dir.join("a.txt"), dir.join("b.txt"), dir.join("c.txt")]
+    );
+    // The anchor stays, so a shorter Shift range shrinks the set again.
+    select_path(&mut s, &dir.join("b.txt"));
+    assert_eq!(names(&s), vec![dir.join("a.txt"), dir.join("b.txt")]);
+
+    s.held = Mods {
+        cmd: true,
+        ..Default::default()
+    };
+    select_path(&mut s, &dir.join("a.txt"));
+    assert_eq!(names(&s), vec![dir.join("b.txt")]);
+    select_path(&mut s, &dir.join("c.txt"));
+    assert_eq!(names(&s), vec![dir.join("b.txt"), dir.join("c.txt")]);
+}
+
+#[test]
+fn shift_arrows_extend_the_selection_without_wrapping() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![
+            entry(&dir, "a.txt"),
+            entry(&dir, "b.txt"),
+            entry(&dir, "c.txt"),
+        ],
+    );
+    state.selected.select(dir.join("b.txt"));
+    let mut rt = runtime(state);
+    let shift = |rt: &mut Runtime<Fnav>, key: Key| {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods {
+                shift: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.0);
+    };
+    let paths = |rt: &Runtime<Fnav>| rt.state.selected.paths().to_vec();
+
+    shift(&mut rt, Key::Down);
+    assert_eq!(paths(&rt), vec![dir.join("b.txt"), dir.join("c.txt")]);
+    // Clamps at the end instead of wrapping.
+    shift(&mut rt, Key::Down);
+    assert_eq!(paths(&rt), vec![dir.join("b.txt"), dir.join("c.txt")]);
+    // Shrinking walks back toward the anchor.
+    shift(&mut rt, Key::Up);
+    assert_eq!(paths(&rt), vec![dir.join("b.txt")]);
+    shift(&mut rt, Key::Up);
+    assert_eq!(paths(&rt), vec![dir.join("a.txt"), dir.join("b.txt")]);
+}
+
+#[test]
+fn cmd_a_selects_every_row() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    ));
+
+    press(&mut rt, Key::Command('a'));
+
+    assert_eq!(
+        rt.state.selected.paths().to_vec(),
+        vec![dir.join("a.txt"), dir.join("b.txt")]
+    );
+}
+
+#[test]
+fn a_multi_selection_copies_and_deletes_together() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(
+        dir.clone(),
+        vec![
+            entry(&dir, "a.txt"),
+            entry(&dir, "b.txt"),
+            entry(&dir, "c.txt"),
+        ],
+    );
+    s.held = Mods {
+        cmd: true,
+        ..Default::default()
+    };
+    select_path(&mut s, &dir.join("a.txt"));
+    select_path(&mut s, &dir.join("c.txt"));
+
+    copy_selected(&mut s, true);
+    let clip = s.clip.as_ref().expect("a clipboard");
+    assert_eq!(clip.paths, vec![dir.join("a.txt"), dir.join("c.txt")]);
+    assert!(clip.cut);
+
+    delete_selected(&mut s);
+    let prompt = s.prompt.as_ref().expect("a delete prompt");
+    assert_eq!(prompt.targets, vec![dir.join("a.txt"), dir.join("c.txt")]);
+    assert!(delete_body(&s, prompt).contains("2 items"));
+}
+
+#[test]
+fn the_status_bar_sums_a_multi_selection() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![
+            Entry {
+                size: 1024,
+                ..entry(&dir, "a.bin")
+            },
+            Entry {
+                size: 2048,
+                ..entry(&dir, "b.bin")
+            },
+        ],
+    );
+    state.selected.all(&state.entries);
+    let rt = runtime(state);
+
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("2 items selected · 3.0 KB")),
+        "{texts:?}"
+    );
+}
+
+#[test]
 fn f2_prefills_the_rename_prompt_with_the_selected_name() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(
         dir.clone(),
         vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
     );
-    state.selected = Some(dir.join("b.txt"));
+    state.selected.select(dir.join("b.txt"));
     let mut rt = runtime(state);
 
     press(&mut rt, Key::Function(2));
@@ -319,13 +468,13 @@ fn delete_asks_to_confirm_the_selected_path_and_escape_cancels() {
         dir.clone(),
         vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
     );
-    state.selected = Some(dir.join("a.txt"));
+    state.selected.select(dir.join("a.txt"));
     let mut rt = runtime(state);
 
     press(&mut rt, Key::Delete);
     let prompt = rt.state.prompt.as_ref().expect("a delete prompt");
     assert!(matches!(prompt.kind, PromptKind::Delete));
-    assert_eq!(prompt.target.as_deref(), Some(dir.join("a.txt").as_path()));
+    assert_eq!(prompt.targets, vec![dir.join("a.txt")]);
 
     press(&mut rt, Key::Escape);
     assert!(rt.state.prompt.is_none());
@@ -340,7 +489,7 @@ fn row_menu_copy_path_copies_the_right_clicked_row() {
         dir.clone(),
         vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
     );
-    state.selected = Some(dir.join("b.txt"));
+    state.selected.select(dir.join("b.txt"));
     let mut rt = runtime(state);
     rt.use_clipboard(&clipboard);
 
@@ -352,10 +501,7 @@ fn row_menu_copy_path_copies_the_right_clicked_row() {
             .and_then(|menu| menu.target.as_deref()),
         Some(dir.join("a.txt").as_path())
     );
-    assert_eq!(
-        rt.state.selected.as_deref(),
-        Some(dir.join("a.txt").as_path())
-    );
+    assert_eq!(rt.state.selected.lead(), Some(dir.join("a.txt").as_path()));
 
     click(&mut rt, "menu-copy-path");
     assert!(rt.state.menu.is_none());
@@ -389,7 +535,7 @@ fn the_empty_space_menu_offers_paste_only_with_a_clipboard() {
 
     rt.update(|s, _| {
         s.clip = Some(Clip {
-            path: dir.join("b.txt"),
+            paths: vec![dir.join("b.txt")],
             cut: false,
         });
     });
@@ -405,7 +551,7 @@ fn menu_rename_targets_the_right_clicked_row() {
         dir.clone(),
         vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
     );
-    state.selected = Some(dir.join("b.txt"));
+    state.selected.select(dir.join("b.txt"));
     let mut rt = runtime(state);
 
     right_click(&mut rt, "entry-a.txt");
@@ -539,10 +685,7 @@ fn escape_closes_the_row_menu_and_frees_the_keys() {
     assert!(rt.state.menu.is_none());
 
     press(&mut rt, Key::Down);
-    assert_eq!(
-        rt.state.selected.as_deref(),
-        Some(dir.join("b.txt").as_path())
-    );
+    assert_eq!(rt.state.selected.lead(), Some(dir.join("b.txt").as_path()));
 }
 
 #[test]
@@ -558,14 +701,14 @@ fn enter_opens_a_folder_and_backspace_returns() {
             entry(&dir, "a.txt"),
         ],
     );
-    state.selected = Some(dir.join("sub"));
+    state.selected.select(dir.join("sub"));
     let mut rt = runtime(state);
 
     press(&mut rt, Key::Enter);
     assert_eq!(rt.state.dir, dir.join("sub"));
     assert!(rt.state.entries.is_empty());
     assert!(rt.state.loading);
-    assert!(rt.state.selected.is_none());
+    assert!(rt.state.selected.is_empty());
 
     press(&mut rt, Key::Backspace);
     assert_eq!(rt.state.dir, dir);
@@ -577,7 +720,7 @@ fn clicking_a_place_navigates_to_it() {
     let dir = PathBuf::from("/corrodex/a");
     let other = PathBuf::from("/corrodex/b");
     let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
-    state.selected = Some(dir.join("a.txt"));
+    state.selected.select(dir.join("a.txt"));
     state.places = vec![
         ("Home".into(), dir.clone()),
         ("Other".into(), other.clone()),
@@ -588,7 +731,7 @@ fn clicking_a_place_navigates_to_it() {
 
     assert_eq!(rt.state.dir, other);
     assert!(rt.state.entries.is_empty());
-    assert!(rt.state.selected.is_none());
+    assert!(rt.state.selected.is_empty());
     assert!(rt.state.loading);
 }
 
@@ -649,13 +792,13 @@ fn command_x_cuts_the_selected_item() {
         dir.clone(),
         vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
     );
-    state.selected = Some(dir.join("a.txt"));
+    state.selected.select(dir.join("a.txt"));
     let mut rt = runtime(state);
 
     press(&mut rt, Key::Command('x'));
 
     let clip = rt.state.clip.as_ref().expect("a clipboard");
-    assert_eq!(clip.path, dir.join("a.txt"));
+    assert_eq!(clip.paths, vec![dir.join("a.txt")]);
     assert!(clip.cut);
 }
 
@@ -667,7 +810,7 @@ fn listing_keeps_a_listed_selection_and_ignores_stale_ones() {
         dir.clone(),
         vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
     );
-    s.selected = Some(kept.clone());
+    s.selected.select(kept.clone());
     s.loading = true;
 
     let listing = Listing {
@@ -676,12 +819,12 @@ fn listing_keeps_a_listed_selection_and_ignores_stale_ones() {
         error: Some("nope".into()),
     };
     assert!(apply_listing(&mut s, listing));
-    assert_eq!(s.selected.as_deref(), Some(kept.as_path()));
+    assert_eq!(s.selected.lead(), Some(kept.as_path()));
     assert!(!s.loading);
     assert_eq!(s.error.as_deref(), Some("nope"));
 
     // A listing for another folder changes nothing.
-    s.selected = Some(kept.clone());
+    s.selected.select(kept.clone());
     s.loading = true;
     let stale = Listing {
         dir: PathBuf::from("/corrodex/b"),
@@ -691,7 +834,7 @@ fn listing_keeps_a_listed_selection_and_ignores_stale_ones() {
     assert!(!apply_listing(&mut s, stale));
     assert_eq!(s.entries.len(), 2);
     assert_eq!(s.entries[0].name, "a.txt");
-    assert_eq!(s.selected.as_deref(), Some(kept.as_path()));
+    assert_eq!(s.selected.lead(), Some(kept.as_path()));
     assert!(s.loading);
     assert_eq!(s.error.as_deref(), Some("nope"));
 }
@@ -700,10 +843,10 @@ fn listing_keeps_a_listed_selection_and_ignores_stale_ones() {
 fn a_selection_the_rows_lose_is_cleared_on_the_next_poll() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
-    state.selected = Some(dir.join("gone.txt"));
+    state.selected.select(dir.join("gone.txt"));
 
     let rt = runtime(state);
-    assert!(rt.state.selected.is_none());
+    assert!(rt.state.selected.is_empty());
 }
 
 #[test]
@@ -712,7 +855,7 @@ fn finished_cut_clears_the_clipboard() {
     let path = dir.join("a.txt");
     let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
     s.clip = Some(Clip {
-        path: path.clone(),
+        paths: vec![path.clone()],
         cut: true,
     });
     s.op_pending = true;
@@ -720,12 +863,12 @@ fn finished_cut_clears_the_clipboard() {
     let done = OpDone {
         cut: true,
         error: None,
-        select: Some(path.clone()),
+        select: vec![path.clone()],
     };
-    assert!(apply_op_done(&mut s, done));
+    apply_op_done(&mut s, done);
     assert!(s.clip.is_none());
     assert!(!s.op_pending);
-    assert_eq!(s.select_after.as_deref(), Some(path.as_path()));
+    assert_eq!(s.select_after, vec![path]);
 }
 
 #[test]
@@ -734,7 +877,7 @@ fn operation_error_keeps_the_clipboard_and_sets_the_error() {
     let path = dir.join("a.txt");
     let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
     s.clip = Some(Clip {
-        path: path.clone(),
+        paths: vec![path],
         cut: true,
     });
     s.op_pending = true;
@@ -742,12 +885,12 @@ fn operation_error_keeps_the_clipboard_and_sets_the_error() {
     let done = OpDone {
         cut: true,
         error: Some("Can't paste".into()),
-        select: Some(path),
+        select: Vec::new(),
     };
-    assert!(!apply_op_done(&mut s, done));
+    apply_op_done(&mut s, done);
     assert!(s.clip.is_some());
     assert_eq!(s.error.as_deref(), Some("Can't paste"));
-    assert!(s.select_after.is_none());
+    assert!(s.select_after.is_empty());
     assert!(!s.op_pending);
 }
 
@@ -757,44 +900,44 @@ fn select_after_lands_after_the_next_listing() {
     let old = dir.join("old.txt");
     let fresh = dir.join("fresh.txt");
     let mut s = fnav(dir.clone(), vec![entry(&dir, "old.txt")]);
-    s.selected = Some(old.clone());
+    s.selected.select(old.clone());
 
     let done = OpDone {
         cut: false,
         error: None,
-        select: Some(fresh.clone()),
+        select: vec![fresh.clone()],
     };
-    assert!(apply_op_done(&mut s, done));
+    apply_op_done(&mut s, done);
     let listing = Listing {
         dir: dir.clone(),
         entries: vec![entry(&dir, "old.txt"), entry(&dir, "fresh.txt")],
         error: None,
     };
     assert!(apply_listing(&mut s, listing));
-    assert_eq!(s.selected.as_deref(), Some(fresh.as_path()));
+    assert_eq!(s.selected.lead(), Some(fresh.as_path()));
 
     // A select_after the listing lacks clears the selection, even if the old path survived.
-    s.selected = Some(old.clone());
+    s.selected.select(old.clone());
     let done = OpDone {
         cut: false,
         error: None,
-        select: Some(dir.join("vanished.txt")),
+        select: vec![dir.join("vanished.txt")],
     };
-    assert!(apply_op_done(&mut s, done));
+    apply_op_done(&mut s, done);
     let listing = Listing {
         dir: dir.clone(),
         entries: vec![entry(&dir, "old.txt")],
         error: None,
     };
     assert!(apply_listing(&mut s, listing));
-    assert!(s.selected.is_none());
+    assert!(s.selected.is_empty());
 }
 
 #[test]
 fn invalid_rename_keeps_the_prompt_open() {
     let dir = PathBuf::from("/corrodex/a");
     let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
-    s.selected = Some(dir.join("a.txt"));
+    s.selected.select(dir.join("a.txt"));
 
     rename_selected(&mut s);
     let prompt = s.prompt.as_mut().expect("a rename prompt");
@@ -818,7 +961,7 @@ fn delete_prompt_targets_the_selected_path() {
 
     let prompt = s.prompt.as_ref().expect("a delete prompt");
     assert!(matches!(prompt.kind, PromptKind::Delete));
-    assert_eq!(prompt.target.as_deref(), Some(target.as_path()));
+    assert_eq!(prompt.targets, vec![target]);
 }
 
 #[test]
@@ -834,12 +977,12 @@ fn copy_and_cut_set_a_single_item_clipboard() {
     copy_selected(&mut s, false);
     copy_selected(&mut s, false);
     let clip = s.clip.as_ref().expect("a clipboard");
-    assert_eq!(clip.path, target);
+    assert_eq!(clip.paths, vec![target.clone()]);
     assert!(!clip.cut);
 
     copy_selected(&mut s, true);
     let clip = s.clip.as_ref().expect("a clipboard");
-    assert_eq!(clip.path, target);
+    assert_eq!(clip.paths, vec![target.clone()]);
     assert!(clip.cut);
 }
 
@@ -850,22 +993,22 @@ fn a_search_clears_a_selection_it_hides() {
 
     // The selected entry is still among the hits: the selection stays.
     let mut state = fnav(dir.clone(), entries());
-    state.selected = Some(dir.join("beta.txt"));
+    state.selected.select(dir.join("beta.txt"));
     state.search.text = "be".into();
     state.hits = vec![entry(&dir, "beta.txt")];
     let rt = runtime(state);
     assert_eq!(
-        rt.state.selected.as_deref(),
+        rt.state.selected.lead(),
         Some(dir.join("beta.txt").as_path())
     );
 
     // The query no longer matches it: the selection is dropped.
     let mut state = fnav(dir.clone(), entries());
-    state.selected = Some(dir.join("alpha.txt"));
+    state.selected.select(dir.join("alpha.txt"));
     state.search.text = "be".into();
     state.hits = vec![entry(&dir, "beta.txt")];
     let rt = runtime(state);
-    assert!(rt.state.selected.is_none());
+    assert!(rt.state.selected.is_empty());
 }
 
 #[test]
