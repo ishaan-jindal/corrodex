@@ -1,5 +1,6 @@
 //! The filesystem side: scanning a folder, searching below it, and the file operations.
 
+use std::cmp::Ordering;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,7 @@ pub struct Entry {
     pub dir: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    pub created: Option<SystemTime>,
 }
 
 /// One entry for `path`, with its metadata read once.
@@ -24,7 +26,42 @@ fn entry(path: PathBuf, name: String, meta: Option<fs::Metadata>) -> Entry {
         dir: meta.as_ref().is_some_and(|m| m.is_dir()),
         size: meta.as_ref().map_or(0, |m| m.len()),
         modified: meta.as_ref().and_then(|m| m.modified().ok()),
+        created: meta.as_ref().and_then(|m| m.created().ok()),
     }
+}
+
+/// Natural, case-insensitive name order: `file2` before `file10`, `alpha` before `Beta`.
+/// Digit runs compare as numbers, everything else lowercased.
+pub fn name_cmp(a: &str, b: &str) -> Ordering {
+    let a: Vec<char> = a.chars().flat_map(char::to_lowercase).collect();
+    let b: Vec<char> = b.chars().flat_map(char::to_lowercase).collect();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i].is_ascii_digit() && b[j].is_ascii_digit() {
+            let (start_i, start_j) = (i, j);
+            while i < a.len() && a[i].is_ascii_digit() {
+                i += 1;
+            }
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            // Leading zeros don't change the number: `file02` equals `file2`.
+            let x = &a[start_i..i];
+            let y = &b[start_j..j];
+            let x = &x[x.iter().position(|c| *c != '0').unwrap_or(x.len())..];
+            let y = &y[y.iter().position(|c| *c != '0').unwrap_or(y.len())..];
+            let ord = x.len().cmp(&y.len()).then_with(|| x.cmp(y));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        } else if a[i] != b[j] {
+            return a[i].cmp(&b[j]);
+        } else {
+            i += 1;
+            j += 1;
+        }
+    }
+    (a.len() - i).cmp(&(b.len() - j))
 }
 
 /// What a scan of one folder answers.
@@ -34,7 +71,7 @@ pub struct Listing {
     pub error: Option<String>,
 }
 
-/// Reads a folder on a worker thread: folders first, then names, case-insensitively.
+/// Reads a folder on a worker thread: folders first, then natural name order.
 pub fn scan(dir: PathBuf, show_hidden: bool) -> Listing {
     let mut entries = Vec::new();
     let mut error = None;
@@ -52,11 +89,7 @@ pub fn scan(dir: PathBuf, show_hidden: bool) -> Listing {
         }
         Err(e) => error = Some(format!("Can't read {}: {e}", dir.display())),
     }
-    entries.sort_by(|a, b| {
-        b.dir
-            .cmp(&a.dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| name_cmp(&a.name, &b.name)));
     Listing {
         dir,
         entries,
@@ -151,7 +184,7 @@ pub fn find(root: PathBuf, query: &str, show_hidden: bool) -> Vec<Entry> {
     }
     hits.sort_by(|a, b| {
         b.0.cmp(&a.0)
-            .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
+            .then_with(|| name_cmp(&a.1.name, &b.1.name))
             .then_with(|| a.1.path.cmp(&b.1.path))
     });
     hits.into_iter().map(|(_, entry)| entry).collect()
@@ -336,6 +369,15 @@ mod tests {
                 .any(|e| e.name == ".hidden")
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn names_collate_case_insensitively_and_naturally() {
+        assert_eq!(name_cmp("file2", "file10"), Ordering::Less);
+        assert_eq!(name_cmp("File2", "file10"), Ordering::Less);
+        assert_eq!(name_cmp("alpha", "Beta"), Ordering::Less);
+        assert_eq!(name_cmp("file02", "file2"), Ordering::Equal);
+        assert_eq!(name_cmp("a", "a.txt"), Ordering::Less);
     }
 
     #[test]

@@ -10,9 +10,9 @@ use crate::actions::{
     select_path, submit_address, submit_prompt,
 };
 use crate::app::{
-    Clip, Fnav, PromptKind, SizeState, absolute, apply_listing, apply_op_done, back, ensure_sizes,
-    forward, land_find, land_size, navigate, needs_size, places_in, refresh, request_find,
-    resolve_path,
+    Clip, Fnav, PromptKind, SizeState, SortDir, SortKey, absolute, apply_listing, apply_op_done,
+    back, ensure_sizes, forward, land_find, land_size, navigate, needs_size, places_in, refresh,
+    request_find, resolve_path, resort, sort_by, toggle_folders_first,
 };
 use crate::files::{DirStats, Entry, Listing, OpDone};
 use crate::ui::dialog::delete_body;
@@ -27,6 +27,7 @@ fn entry(dir: &Path, name: &str) -> Entry {
         dir: false,
         size: 0,
         modified: None,
+        created: None,
     }
 }
 
@@ -99,6 +100,126 @@ fn arrow_keys_move_the_selection_and_wrap_at_the_edges() {
     assert_eq!(selected(&rt), Some(dir.join("c.txt")));
     press(&mut rt, Key::Home);
     assert_eq!(selected(&rt), Some(dir.join("a.txt")));
+}
+
+#[test]
+fn sorting_orders_by_key_direction_and_folder_grouping() {
+    let dir = PathBuf::from("/corrodex/a");
+    let file = |name: &str, size: u64| Entry {
+        size,
+        ..entry(&dir, name)
+    };
+    let folder = |name: &str, size: u64| Entry {
+        dir: true,
+        size,
+        ..entry(&dir, name)
+    };
+    let mut s = fnav(
+        dir.clone(),
+        vec![
+            file("b10.txt", 5),
+            folder("Zdir", 7),
+            file("b2.txt", 9),
+            folder("adir", 1),
+        ],
+    );
+    let names = |s: &Fnav| s.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+
+    // The default: folders on top, names natural and case-insensitive.
+    resort(&mut s);
+    assert_eq!(names(&s), ["adir", "Zdir", "b2.txt", "b10.txt"]);
+
+    // Size starts at the biggest, folders still grouped.
+    sort_by(&mut s, SortKey::Size);
+    assert_eq!(names(&s), ["Zdir", "adir", "b2.txt", "b10.txt"]);
+
+    // Pressing the same key flips the direction.
+    sort_by(&mut s, SortKey::Size);
+    assert_eq!(names(&s), ["adir", "Zdir", "b10.txt", "b2.txt"]);
+
+    // Interleaved, folders join the size order.
+    toggle_folders_first(&mut s);
+    assert_eq!(names(&s), ["adir", "b10.txt", "Zdir", "b2.txt"]);
+}
+
+#[test]
+fn a_landed_listing_and_find_follow_the_sort() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), Vec::new());
+    sort_by(&mut s, SortKey::Size); // the biggest first
+    let item = |name: &str, size: u64| Entry {
+        size,
+        ..entry(&dir, name)
+    };
+
+    apply_listing(
+        &mut s,
+        Listing {
+            dir: dir.clone(),
+            entries: vec![item("small.txt", 1), item("big.txt", 9)],
+            error: None,
+        },
+    );
+    assert_eq!(s.entries[0].name, "big.txt");
+
+    land_find(&mut s, vec![item("small.txt", 1), item("big.txt", 9)]);
+    assert_eq!(s.hits[0].name, "big.txt");
+}
+
+#[test]
+fn clicking_a_header_sorts_and_clicking_again_flips_it() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![
+            Entry {
+                size: 5,
+                ..entry(&dir, "a.txt")
+            },
+            Entry {
+                size: 9,
+                ..entry(&dir, "b.txt")
+            },
+        ],
+    ));
+
+    click(&mut rt, "header-size");
+    assert_eq!(rt.state.sort.key, SortKey::Size);
+    assert_eq!(rt.state.sort.dir, SortDir::Desc);
+    assert_eq!(rt.state.entries[0].name, "b.txt");
+
+    click(&mut rt, "header-size");
+    assert_eq!(rt.state.sort.dir, SortDir::Asc);
+    assert_eq!(rt.state.entries[0].name, "a.txt");
+}
+
+#[test]
+fn cmd_s_cycles_the_sort_and_shift_flips_it() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir, Vec::new()));
+
+    press(&mut rt, Key::Command('s'));
+    assert_eq!(rt.state.sort.key, SortKey::Modified);
+    assert_eq!(rt.state.sort.dir, SortDir::Desc);
+
+    rt.key(KeyEvent {
+        key: Key::Command('s'),
+        mods: Mods {
+            shift: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(0.0);
+    assert_eq!(rt.state.sort.dir, SortDir::Asc);
+
+    // The cycle reaches Created, which has no column, and wraps to Name.
+    for key in [SortKey::Size, SortKey::Created, SortKey::Name] {
+        press(&mut rt, Key::Command('s'));
+        assert_eq!(rt.state.sort.key, key);
+    }
+
+    press(&mut rt, Key::Command('g'));
+    assert!(!rt.state.sort.folders_first);
 }
 
 #[test]

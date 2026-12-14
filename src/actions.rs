@@ -5,8 +5,8 @@ use std::path::Path;
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::app::{
-    Clip, Fnav, Prompt, PromptKind, absolute, home, navigate, refresh, request_find, resolve_path,
-    toggle_pin,
+    Clip, Fnav, Prompt, PromptKind, absolute, cycle_sort, flip_sort, home, navigate, refresh,
+    request_find, resolve_path, toggle_folders_first, toggle_pin,
 };
 use crate::files::{self, Op};
 
@@ -324,6 +324,9 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('v') => paste(s),
         Key::Command('h') => toggle_hidden(s),
         Key::Command('r') => refresh(s),
+        Key::Command('s') if ev.mods.shift => flip_sort(s),
+        Key::Command('s') => cycle_sort(s),
+        Key::Command('g') => toggle_folders_first(s),
         Key::Command('f') => focus_search(s),
         Key::Command('l') => focus_address(s),
         _ => return false,
