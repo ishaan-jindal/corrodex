@@ -1,6 +1,6 @@
 //! Selection, navigation, clipboard, prompts and the keyboard map.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
@@ -16,13 +16,13 @@ pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
         (
             rows.len(),
             s.selected
-                .as_ref()
-                .and_then(|path| rows.iter().position(|e| &e.path == path)),
+                .lead()
+                .and_then(|path| rows.iter().position(|e| e.path == path)),
         )
     };
     let len = len as isize;
     if len == 0 {
-        s.selected = None;
+        s.selected.clear();
         return;
     }
     let next = match (current, delta) {
@@ -30,7 +30,37 @@ pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
         (None, d) if d > 0 => 0,
         (None, _) => (len - 1) as usize,
     };
-    s.selected = s.rows().get(next).map(|e| e.path.clone());
+    if let Some(path) = s.rows().get(next).map(|e| e.path.clone()) {
+        s.selected.select(path);
+    }
+}
+
+/// Extends the selection one row past the lead, as Shift+Arrow does: the anchor stays, so
+/// the range grows and shrinks from where it started. Clamps at the ends instead of wrapping.
+pub(crate) fn extend_selection(s: &mut Fnav, delta: isize) {
+    let (len, lead) = {
+        let rows = s.rows();
+        (
+            rows.len(),
+            s.selected
+                .lead()
+                .and_then(|path| rows.iter().position(|entry| entry.path == path)),
+        )
+    };
+    if len == 0 {
+        return;
+    }
+    let Some(lead) = lead else {
+        return move_selection(s, delta);
+    };
+    let next = (lead as isize + delta).clamp(0, len as isize - 1) as usize;
+    let path = s.rows()[next].path.clone();
+    let rows = if s.search.text.is_empty() {
+        &s.entries
+    } else {
+        &s.hits
+    };
+    s.selected.range(&path, rows);
 }
 
 pub(crate) fn reveal_selected(s: &Fnav, tx: &mut Tx) {
@@ -39,10 +69,28 @@ pub(crate) fn reveal_selected(s: &Fnav, tx: &mut Tx) {
     }
 }
 
+/// A left press on a row: plain replaces, Cmd/Ctrl toggles, Shift extends from the anchor.
 pub(crate) fn select_path(s: &mut Fnav, path: &Path) {
-    if s.rows().iter().any(|e| e.path == path) {
-        s.selected = Some(path.to_path_buf());
+    if !s.rows().iter().any(|e| e.path == path) {
+        return;
     }
+    if s.held.shift {
+        let rows = if s.search.text.is_empty() {
+            &s.entries
+        } else {
+            &s.hits
+        };
+        s.selected.range(path, rows);
+    } else if s.held.cmd || s.held.ctrl {
+        s.selected.toggle(path);
+    } else {
+        s.selected.select(path.to_path_buf());
+    }
+}
+
+/// A secondary press: the row becomes the lead, joining the set only if it wasn't in it.
+pub(crate) fn focus_row(s: &mut Fnav, path: &Path) {
+    s.selected.focus(path);
 }
 
 pub(crate) fn up(s: &mut Fnav) {
@@ -65,11 +113,45 @@ pub(crate) fn open_path(s: &mut Fnav, path: &Path) {
     }
 }
 
+/// Opens the whole selection: every selected file launches, and folders get their own tab
+/// once tabs exist - until then the lead folder (or the first one) opens in place.
 pub(crate) fn open_selected(s: &mut Fnav) {
-    if let Some(entry) = s.selected_entry() {
-        let path = entry.path.clone();
-        open_path(s, &path);
+    let entries: Vec<(PathBuf, bool)> = s
+        .selected_entries()
+        .iter()
+        .map(|entry| (entry.path.clone(), entry.dir))
+        .collect();
+    let lead = s.selected.lead().map(Path::to_path_buf);
+    let (files, folder) = open_plan(&entries, lead.as_deref());
+    for path in files {
+        if let Err(e) = open_file(&path) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            s.error = Some(format!("Can't open {name}: {e}"));
+        }
     }
+    if let Some(dir) = folder {
+        navigate(s, dir);
+    }
+}
+
+/// What opening a selection does: every file launches, and one folder is entered (the lead's,
+/// or the first) until folders get tabs of their own.
+pub(crate) fn open_plan(
+    entries: &[(PathBuf, bool)],
+    lead: Option<&Path>,
+) -> (Vec<PathBuf>, Option<PathBuf>) {
+    let mut files = Vec::new();
+    let mut folder = None;
+    for (path, dir) in entries {
+        if *dir {
+            if folder.is_none() || lead == Some(path.as_path()) {
+                folder = Some(path.clone());
+            }
+        } else {
+            files.push(path.clone());
+        }
+    }
+    (files, folder)
 }
 
 fn open_file(path: &Path) -> std::io::Result<()> {
@@ -86,9 +168,122 @@ fn open_file(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        std::process::Command::new("xdg-open").arg(path).spawn()?;
+        // A terminal editor would share this app's terminal: give it a window of its own.
+        let terminal = terminal_handler(path);
+        let own_window = terminal.is_some();
+        let mut command = match terminal {
+            Some((program, args)) => {
+                let mut command = std::process::Command::new(program);
+                command.args(args).arg("xdg-open");
+                command
+            }
+            None => std::process::Command::new("xdg-open"),
+        };
+        command.arg(path);
+        if own_window {
+            command
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        }
+        command.spawn()?;
     }
     Ok(())
+}
+
+/// The terminal to run the file's handler in, when the handler is a terminal app and a
+/// terminal launcher is installed: the program and the args before the command.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn terminal_handler(path: &Path) -> Option<(String, &'static [&'static str])> {
+    handler_wants_terminal(path).then(find_terminal).flatten()
+}
+
+/// The default handler for the file is a terminal app: its desktop entry says Terminal=true.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn handler_wants_terminal(path: &Path) -> bool {
+    let Some(mime) = run_capture("xdg-mime", &["query", "filetype", &path.to_string_lossy()])
+    else {
+        return false;
+    };
+    let Some(entry) = run_capture("xdg-mime", &["query", "default", mime.trim()]) else {
+        return false;
+    };
+    let Some(file) = desktop_file(entry.trim()) else {
+        return false;
+    };
+    std::fs::read_to_string(file).is_ok_and(|text| terminal_entry(&text))
+}
+
+/// Whether a desktop entry asks for a terminal of its own.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn terminal_entry(text: &str) -> bool {
+    text.lines().any(|line| line.trim() == "Terminal=true")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn run_capture(program: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// A desktop entry by name, from the applications dirs, local first.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn desktop_file(name: &str) -> Option<PathBuf> {
+    if name.is_empty() {
+        return None;
+    }
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/share"));
+    let dirs = std::env::var_os("XDG_DATA_DIRS")
+        .map(|dirs| std::env::split_paths(&dirs).collect())
+        .unwrap_or_else(|| {
+            vec![
+                PathBuf::from("/usr/local/share"),
+                PathBuf::from("/usr/share"),
+            ]
+        });
+    std::iter::once(data)
+        .chain(dirs)
+        .map(|dir| dir.join("applications").join(name))
+        .find(|path| path.is_file())
+}
+
+/// A terminal launcher and its args before the command, best first: `$TERMINAL` when set,
+/// the standard xdg-terminal-exec, then common emulators. Terminals differ on how they take
+/// a command.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn find_terminal() -> Option<(String, &'static [&'static str])> {
+    const TERMINALS: &[(&str, &[&str])] = &[
+        ("xdg-terminal-exec", &[]),
+        ("ghostty", &["-e"]),
+        ("kitty", &[]),
+        ("alacritty", &["-e"]),
+        ("foot", &[]),
+        ("wezterm", &["start", "--"]),
+        ("konsole", &["-e"]),
+        ("gnome-terminal", &["--"]),
+        ("xterm", &["-e"]),
+    ];
+    // The user's own choice wins; it is assumed to take the command after `-e`.
+    if let Some(terminal) = std::env::var_os("TERMINAL").filter(|terminal| !terminal.is_empty()) {
+        return Some((terminal.to_string_lossy().into_owned(), &["-e"]));
+    }
+    TERMINALS
+        .iter()
+        .find(|(program, _)| in_path(program))
+        .map(|(program, args)| ((*program).to_owned(), *args))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn in_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
 }
 
 // ── Operations ────────────────────────────────────────────────────────────────────────────────
@@ -103,9 +298,9 @@ pub(crate) fn start_op(s: &mut Fnav, op: Op) {
 }
 
 pub(crate) fn copy_selected(s: &mut Fnav, cut: bool) {
-    if let Some(entry) = s.selected_entry() {
+    if !s.selected.is_empty() {
         s.clip = Some(Clip {
-            path: entry.path.clone(),
+            paths: s.selected.paths().to_vec(),
             cut,
         });
     }
@@ -116,7 +311,7 @@ pub(crate) fn paste(s: &mut Fnav) {
     start_op(
         s,
         Op::Paste {
-            from: clip.path,
+            from: clip.paths,
             dir: s.dir.clone(),
             cut: clip.cut,
         },
@@ -124,9 +319,21 @@ pub(crate) fn paste(s: &mut Fnav) {
 }
 
 pub(crate) fn copy_selected_path(s: &Fnav, tx: &mut Tx) {
-    if let Some(entry) = s.selected_entry() {
-        tx.copy(entry.path.display().to_string());
+    let paths = s
+        .selected
+        .paths()
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>();
+    if !paths.is_empty() {
+        tx.copy(paths.join("\n"));
     }
+}
+
+/// Takes every listed row, as Cmd+A does.
+pub(crate) fn select_all(s: &mut Fnav) {
+    let paths = s.rows().iter().map(|entry| entry.path.clone()).collect();
+    s.selected.replace(paths);
 }
 
 pub(crate) fn toggle_hidden(s: &mut Fnav) {
@@ -188,7 +395,7 @@ fn open_name_prompt(s: &mut Fnav, kind: PromptKind, initial: String) {
     s.prompt = Some(Prompt {
         kind,
         edit,
-        target: None,
+        targets: Vec::new(),
     });
 }
 
@@ -205,15 +412,15 @@ pub(crate) fn rename_selected(s: &mut Fnav) {
 }
 
 pub(crate) fn delete_selected(s: &mut Fnav) {
-    let Some(entry) = s.selected_entry() else {
+    if s.selected.is_empty() {
         return;
-    };
+    }
     let mut edit = TextEdit::new("");
     edit.focused = false;
     s.prompt = Some(Prompt {
         kind: PromptKind::Delete,
         edit,
-        target: Some(entry.path.clone()),
+        targets: s.selected.paths().to_vec(),
     });
 }
 
@@ -223,11 +430,21 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
     };
     match prompt.kind {
         PromptKind::Delete => {
-            let Some(path) = prompt.target else { return };
-            if s.clip.as_ref().is_some_and(|clip| clip.path == path) {
+            if prompt.targets.is_empty() {
+                return;
+            }
+            if let Some(clip) = &mut s.clip {
+                clip.paths.retain(|path| !prompt.targets.contains(path));
+            }
+            if s.clip.as_ref().is_some_and(|clip| clip.paths.is_empty()) {
                 s.clip = None;
             }
-            start_op(s, Op::Delete { path });
+            start_op(
+                s,
+                Op::Delete {
+                    paths: prompt.targets,
+                },
+            );
         }
         PromptKind::NewFolder | PromptKind::Rename => {
             let Some(name) = files::clean_name(&prompt.edit.text) else {
@@ -253,7 +470,10 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
                         return;
                     }
                     let from = entry.path.clone();
-                    if s.clip.as_ref().is_some_and(|clip| clip.path == from) {
+                    if s.clip
+                        .as_ref()
+                        .is_some_and(|clip| clip.paths.contains(&from))
+                    {
                         s.clip = None;
                     }
                     let to = s.dir.join(&name);
@@ -268,6 +488,8 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
 // ── Keyboard ─────────────────────────────────────────────────────────────────────────────────
 
 pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // A press reads the modifiers the last key event reported.
+    s.held = ev.mods;
     if s.menu.is_some() {
         if ev.key == Key::Escape {
             s.menu = None;
@@ -294,6 +516,14 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     match ev.key {
+        Key::Down if ev.mods.shift => {
+            extend_selection(s, 1);
+            reveal_selected(s, tx);
+        }
+        Key::Up if ev.mods.shift => {
+            extend_selection(s, -1);
+            reveal_selected(s, tx);
+        }
         Key::Down => {
             move_selection(s, 1);
             reveal_selected(s, tx);
@@ -303,13 +533,18 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
             reveal_selected(s, tx);
         }
         Key::Home => {
-            s.selected = s.rows().first().map(|e| e.path.clone());
+            if let Some(path) = s.rows().first().map(|e| e.path.clone()) {
+                s.selected.select(path);
+            }
             reveal_selected(s, tx);
         }
         Key::End => {
-            s.selected = s.rows().last().map(|e| e.path.clone());
+            if let Some(path) = s.rows().last().map(|e| e.path.clone()) {
+                s.selected.select(path);
+            }
             reveal_selected(s, tx);
         }
+        Key::Command('a') if !s.search.focused => select_all(s),
         Key::Enter => open_selected(s),
         Key::Backspace => up(s),
         Key::Delete => delete_selected(s),

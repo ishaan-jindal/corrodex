@@ -1,7 +1,5 @@
 //! The modal: a name prompt or a permanent delete to confirm.
 
-use std::path::Path;
-
 use rune::tok;
 use rune::{Color, El, Transition, col, el, icon, oklch, row, text, text_input};
 
@@ -31,7 +29,10 @@ pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
         PromptKind::NewFolder => ("New folder".to_owned(), "New folder".to_owned(), "Create"),
         PromptKind::Rename => ("Rename".to_owned(), "Rename".to_owned(), "Rename"),
         PromptKind::Delete => (
-            format!("Delete permanently: {}", target_name(prompt)),
+            match prompt.targets.len() {
+                1 => format!("Delete permanently: {}", target_name(prompt)),
+                count => format!("Delete permanently: {count} items"),
+            },
             "Delete permanently?".to_owned(),
             "Delete",
         ),
@@ -103,16 +104,22 @@ pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
 /// The delete target's file name, for the prompt's label.
 fn target_name(prompt: &Prompt) -> String {
     prompt
-        .target
-        .as_deref()
-        .and_then(Path::file_name)
+        .targets
+        .first()
+        .and_then(|target| target.file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
 
 /// The delete copy: what goes, how much of it, and that it can't be undone.
 pub(crate) fn delete_body(s: &Fnav, prompt: &Prompt) -> String {
-    let target = prompt.target.as_deref();
+    if prompt.targets.len() > 1 {
+        return format!(
+            "This permanently removes {} items. It can't be undone.",
+            prompt.targets.len()
+        );
+    }
+    let target = prompt.targets.first().map(|target| target.as_path());
     let folder = target
         .and_then(|target| s.rows().iter().find(|entry| entry.path == target))
         .is_some_and(|entry| entry.dir);

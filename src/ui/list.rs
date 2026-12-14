@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use rune::tok;
 use rune::{Color, El, GrowthSpec, PointerPress, ScrollSpec, Spring, Tx, col, el, icon, row, text};
 
-use crate::actions::{open_path, select_path};
+use crate::actions::{focus_row, open_path, select_path};
 use crate::app::{Fnav, Menu, SizeState, SortDir, SortKey, ensure_sizes, is_counting, sort_by};
 use crate::files::Entry;
 use crate::ui::icons;
@@ -144,7 +144,7 @@ fn rows(s: &Fnav) -> El {
 
 fn entry_row(s: &Fnav, entry: &Entry) -> El {
     let t = theme();
-    let selected = s.selected.as_deref() == Some(entry.path.as_path());
+    let selected = s.selected.contains(&entry.path);
     let name = entry.name.clone();
     // A search hit can live anywhere below the folder, so its row says where.
     let parent = (!s.search.text.is_empty())
@@ -235,7 +235,7 @@ fn entry_row(s: &Fnav, entry: &Entry) -> El {
         .on_press(move |s: &mut Fnav| select_path(s, &press_path))
         .on_double_press(move |s: &mut Fnav| open_path(s, &open))
         .on_secondary_press(move |s: &mut Fnav, p: PointerPress, tx: &mut Tx| {
-            select_path(s, &menu_path);
+            focus_row(s, &menu_path);
             s.menu = Some(Menu {
                 target: Some(menu_path.clone()),
                 pinned: false,
@@ -285,7 +285,7 @@ pub(crate) fn relative_time(modified: Option<SystemTime>, now: SystemTime) -> St
 
 /// A byte count in the largest unit that fits, with `decimals` places: files keep one
 /// (`1.4 MB`), a folder's total rounds the way the design does (`212 KB`, not `211.7 KB`).
-fn human_size(bytes: u64, decimals: usize) -> String {
+pub(crate) fn human_size(bytes: u64, decimals: usize) -> String {
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     if bytes < 1024 {
         return format!("{bytes} B");

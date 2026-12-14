@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rune::{Latest, TextEdit, Tx, Waker};
+use rune::{Latest, Mods, TextEdit, Tx, Waker};
 
 use crate::files::{self, DirStats, Entry, Listing, OpDone};
 
@@ -17,8 +17,114 @@ const STATS_SLOTS: usize = 2;
 /// The app's own copy/cut clipboard; the OS clipboard holds text, not files.
 #[derive(Clone)]
 pub(crate) struct Clip {
-    pub(crate) path: PathBuf,
+    pub(crate) paths: Vec<PathBuf>,
     pub(crate) cut: bool,
+}
+
+/// The selected rows: a path set, the anchor a Shift range extends from, and the lead row
+/// that one-item actions (open, rename) use.
+#[derive(Default)]
+pub(crate) struct Selection {
+    paths: Vec<PathBuf>,
+    anchor: Option<PathBuf>,
+    lead: Option<PathBuf>,
+}
+
+impl Selection {
+    pub(crate) fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.paths.len()
+    }
+
+    pub(crate) fn contains(&self, path: &Path) -> bool {
+        self.paths.iter().any(|selected| selected == path)
+    }
+
+    /// The primary path: the last one pressed, while it is still selected.
+    pub(crate) fn lead(&self) -> Option<&Path> {
+        self.lead.as_deref()
+    }
+
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Selects one path, dropping the rest: a plain press starts a new range.
+    pub(crate) fn select(&mut self, path: PathBuf) {
+        self.replace(vec![path]);
+    }
+
+    /// Adds or removes one path: a toggling press starts a new range there.
+    pub(crate) fn toggle(&mut self, path: &Path) {
+        match self.paths.iter().position(|selected| selected == path) {
+            Some(index) => {
+                self.paths.remove(index);
+            }
+            None => self.paths.push(path.to_path_buf()),
+        }
+        self.anchor = Some(path.to_path_buf());
+        self.lead = if self.contains(path) {
+            Some(path.to_path_buf())
+        } else {
+            self.paths.last().cloned()
+        };
+    }
+
+    /// Selects every row between the anchor and `path`, in row order.
+    pub(crate) fn range(&mut self, path: &Path, rows: &[Entry]) {
+        let anchor = self.anchor.as_deref().unwrap_or(path);
+        let find = |target: &Path| rows.iter().position(|entry| entry.path == target);
+        let (Some(a), Some(b)) = (find(anchor), find(path)) else {
+            return self.select(path.to_path_buf());
+        };
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        self.paths = rows[lo..=hi]
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        self.lead = Some(path.to_path_buf());
+    }
+
+    /// Replaces the set with `paths` (an operation's results), keeping only valid entries.
+    pub(crate) fn replace(&mut self, paths: Vec<PathBuf>) {
+        self.paths = paths;
+        self.anchor = self.paths.first().cloned();
+        self.lead = self.paths.last().cloned();
+    }
+
+    /// Moves the lead to an already selected row, as a secondary press does.
+    pub(crate) fn focus(&mut self, path: &Path) {
+        if self.contains(path) {
+            self.lead = Some(path.to_path_buf());
+            self.anchor = self.lead.clone();
+        } else {
+            self.select(path.to_path_buf());
+        }
+    }
+
+    /// Drops paths the rows no longer show.
+    pub(crate) fn retain(&mut self, rows: &[Entry]) {
+        self.paths
+            .retain(|path| rows.iter().any(|entry| &entry.path == path));
+        let keep = |path: &PathBuf| self.paths.contains(path);
+        self.lead = self
+            .lead
+            .take()
+            .filter(keep)
+            .or_else(|| self.paths.last().cloned());
+        self.anchor = self
+            .anchor
+            .take()
+            .filter(keep)
+            .or_else(|| self.lead.clone());
+    }
 }
 
 /// An open context menu: a row's actions, the empty-space actions, or a pinned sidebar row's,
@@ -42,7 +148,8 @@ pub(crate) enum PromptKind {
 pub(crate) struct Prompt {
     pub(crate) kind: PromptKind,
     pub(crate) edit: TextEdit,
-    pub(crate) target: Option<PathBuf>,
+    /// What a delete removes: one path, or the whole selection.
+    pub(crate) targets: Vec<PathBuf>,
 }
 
 /// Which list the sidebar shows under the Recent/Frequent tabs.
@@ -175,7 +282,9 @@ pub(crate) struct StatsSlot {
 pub(crate) struct Fnav {
     pub(crate) dir: PathBuf,
     pub(crate) entries: Vec<Entry>,
-    pub(crate) selected: Option<PathBuf>,
+    pub(crate) selected: Selection,
+    /// The modifiers held, from the key events: a press reads them for Shift and Cmd clicks.
+    pub(crate) held: Mods,
     /// The sidebar's shortcuts, resolved once at startup.
     pub(crate) places: Vec<(String, PathBuf)>,
     pub(crate) error: Option<String>,
@@ -196,7 +305,8 @@ pub(crate) struct Fnav {
     pub(crate) prompt: Option<Prompt>,
     pub(crate) op: Latest<OpDone>,
     pub(crate) op_pending: bool,
-    pub(crate) select_after: Option<PathBuf>,
+    /// Paths an operation created: selected once the next listing shows them.
+    pub(crate) select_after: Vec<PathBuf>,
     pub(crate) scan: Latest<Listing>,
     /// Bumped whenever the rows' keys or text can change: a landed listing, a cleared size
     /// cache or a landed folder count.
@@ -238,10 +348,18 @@ impl Fnav {
         }
     }
 
-    /// The selected entry, while it is still listed.
+    /// The lead selected entry, while it is still listed.
     pub(crate) fn selected_entry(&self) -> Option<&Entry> {
-        let path = self.selected.as_deref()?;
-        self.rows().iter().find(|e| e.path == path)
+        let path = self.selected.lead()?;
+        self.rows().iter().find(|entry| entry.path == path)
+    }
+
+    /// Every selected entry, in row order.
+    pub(crate) fn selected_entries(&self) -> Vec<&Entry> {
+        self.rows()
+            .iter()
+            .filter(|entry| self.selected.contains(&entry.path))
+            .collect()
     }
 
     /// The selected entry, when it is a folder.
@@ -439,7 +557,7 @@ fn set_dir(s: &mut Fnav, dir: PathBuf) {
     s.dir = dir;
     s.address.text = s.dir.display().to_string();
     s.entries.clear();
-    s.selected = None;
+    s.selected.clear();
     s.menu = None;
     s.size_queue.clear();
     end_search(s);
@@ -578,25 +696,33 @@ pub(crate) fn apply_listing(s: &mut Fnav, listing: Listing) -> bool {
     s.sort.apply(&mut s.entries);
     s.error = listing.error;
     s.loading = false;
-    if let Some(path) = s.select_after.take() {
-        s.selected = s.rows().iter().any(|e| e.path == path).then_some(path);
+    if !s.select_after.is_empty() {
+        let paths = std::mem::take(&mut s.select_after);
+        let rows = if s.search.text.is_empty() {
+            &s.entries
+        } else {
+            &s.hits
+        };
+        let present = paths
+            .into_iter()
+            .filter(|path| rows.iter().any(|entry| &entry.path == path))
+            .collect();
+        s.selected.replace(present);
     }
     true
 }
 
-/// Lands a finished operation; errors keep the clipboard and report, successes land the selection
-/// and clear a used cut. True when the folder needs a refresh.
-pub(crate) fn apply_op_done(s: &mut Fnav, done: OpDone) -> bool {
+/// Lands a finished operation: errors report and keep the clipboard, successes land the
+/// selection and clear a used cut. The caller refreshes either way, since a batch that failed
+/// halfway still changed the folder.
+pub(crate) fn apply_op_done(s: &mut Fnav, done: OpDone) {
     s.op_pending = false;
+    s.select_after = done.select;
     if let Some(error) = done.error {
         s.error = Some(error);
-        return false;
-    }
-    if done.cut {
+    } else if done.cut {
         s.clip = None;
     }
-    s.select_after = done.select;
-    true
 }
 
 pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
@@ -610,9 +736,8 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
     }
 
     if let Some(done) = s.op.take() {
-        if apply_op_done(s, done) {
-            refresh(s);
-        }
+        apply_op_done(s, done);
+        refresh(s);
         changed = true;
     }
 
@@ -621,12 +746,16 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
-    // A selection the list no longer shows is cleared, so it never acts on an invisible row.
-    if let Some(selected) = s.selected.clone() {
-        if !s.rows().iter().any(|entry| entry.path == selected) {
-            s.selected = None;
-            changed = true;
-        }
+    // Selected paths the list no longer shows are dropped, so actions never hit invisible rows.
+    if !s.selected.is_empty() {
+        let before = s.selected.len();
+        let rows = if s.search.text.is_empty() {
+            &s.entries
+        } else {
+            &s.hits
+        };
+        s.selected.retain(rows);
+        changed |= s.selected.len() != before;
     }
 
     // Folder counts land per slot, then the rows in view are kept counted.
@@ -650,7 +779,9 @@ pub(crate) fn scene_files(s: &mut Fnav) {
     s.dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     s.address.text = s.dir.display().to_string();
     apply_listing(s, files::scan(s.dir.clone(), s.show_hidden));
-    s.selected = s.entries.first().map(|e| e.path.clone());
+    if let Some(first) = s.entries.first() {
+        s.selected.select(first.path.clone());
+    }
 
     // The snapshot's size column: one demo count, no walking; the rows still click through.
     if let Some(entry) = s.entries.iter().find(|entry| entry.dir) {
