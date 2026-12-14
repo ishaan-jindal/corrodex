@@ -3,7 +3,7 @@
 use rune::{El, Key, KeyEvent, Tx, el, icon, row, text, text_input};
 
 use crate::actions::{
-    clear_search, copy_current_path, new_folder, submit_address, toggle_hidden, up,
+    clear_search, copy_current_path, new_folder, open_terminal, submit_address, toggle_hidden, up,
 };
 use crate::app::{Fnav, back, forward, refresh, request_find, toggle_folders_first};
 use crate::ui::icons;
@@ -80,6 +80,13 @@ pub(crate) fn toolbar(s: &Fnav) -> El {
                     16.0,
                     SECONDARY,
                     |s, _| refresh(s),
+                ))
+                .child(icon_button(
+                    "Open terminal here",
+                    &icons::TERMINAL,
+                    16.0,
+                    SECONDARY,
+                    |s, _| open_terminal(s),
                 ))
                 .child(icon_button(
                     if s.sort.folders_first {

@@ -5,12 +5,12 @@ use std::time::{Duration, SystemTime};
 
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
-#[cfg(unix)]
-use crate::actions::terminal_entry;
 use crate::actions::{
     copy_selected, delete_selected, focus_address, on_key, open_plan, pin_selected,
     rename_selected, select_path, submit_address, submit_prompt,
 };
+#[cfg(unix)]
+use crate::actions::{terminal_entry, terminal_in};
 use crate::app::{
     Clip, Fnav, PromptKind, SizeState, SortDir, SortKey, absolute, apply_listing, apply_op_done,
     back, ensure_sizes, forward, land_find, land_size, navigate, needs_size, places_in, refresh,
@@ -373,6 +373,24 @@ fn opening_a_selection_launches_files_and_enters_the_lead_folder() {
 
 #[cfg(unix)]
 #[test]
+fn a_terminal_opens_in_the_requested_folder() {
+    let dir = PathBuf::from("/corrodex/a");
+
+    let command = terminal_in("ghostty", &dir);
+    assert_eq!(command.get_current_dir(), Some(dir.as_path()));
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        ["--working-directory=/corrodex/a"]
+    );
+
+    // A terminal with no working-directory flag still inherits the folder.
+    let command = terminal_in("xterm", &dir);
+    assert_eq!(command.get_current_dir(), Some(dir.as_path()));
+    assert_eq!(command.get_args().next(), None);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_desktop_entry_says_when_it_wants_a_terminal() {
     assert!(terminal_entry(
         "[Desktop Entry]\nExec=nvim %F\nTerminal=true\n"
@@ -598,6 +616,17 @@ fn menu_rename_targets_the_right_clicked_row() {
     let prompt = rt.state.prompt.as_ref().expect("a rename prompt");
     assert!(matches!(prompt.kind, PromptKind::Rename));
     assert_eq!(prompt.edit.text, "a.txt");
+}
+
+#[test]
+fn the_background_menu_opens_a_terminal_here() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir, Vec::new()));
+
+    right_click_at(&mut rt, 400.0, 400.0);
+
+    // Offered, not pressed: pressing would spawn a real terminal.
+    assert!(rt.find("menu-terminal").is_some());
 }
 
 #[test]
