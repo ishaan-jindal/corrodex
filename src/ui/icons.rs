@@ -21,6 +21,21 @@ pub(crate) static CHEVRON_RIGHT: Icon = glyph(
     r#"<path d="m9 18 6-6-6-6" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
+pub(crate) static CHEVRON_UP: Icon = glyph(
+    "chevron-up",
+    r#"<path d="m18 15-6-6-6 6" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+
+pub(crate) static CHEVRON_DOWN: Icon = glyph(
+    "chevron-down",
+    r#"<path d="m6 9 6 6 6-6" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+
+pub(crate) static ARROW_UP_DOWN: Icon = glyph(
+    "arrow-up-down",
+    r#"<path d="m21 16-4 4-4-4" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M17 20V4" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m3 8 4-4 4 4" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 4v16" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+
 pub(crate) static UP: Icon = glyph(
     "arrow-up",
     r#"<path d="m5 12 7-7 7 7" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 19V5" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
@@ -49,6 +64,11 @@ pub(crate) static ROTATE_CW: Icon = glyph(
 pub(crate) static SEARCH: Icon = glyph(
     "search",
     r#"<circle cx="11" cy="11" r="8" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m21 21-4.3-4.3" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+
+pub(crate) static CHECK: Icon = glyph(
+    "check",
+    r#"<path d="M20 6 9 17l-5-5" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
 pub(crate) static COPY: Icon = glyph(

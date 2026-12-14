@@ -1,6 +1,7 @@
 //! Application state and the frame lifecycle: the open folder, its listing, and the workers
 //! that scan it and count folder sizes.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -52,6 +53,108 @@ pub(crate) enum SidebarTab {
     Frequent,
 }
 
+/// What the list is ordered by.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum SortKey {
+    #[default]
+    Name,
+    Modified,
+    Size,
+    Created,
+}
+
+impl SortKey {
+    /// The next key in the cycle the keybinding walks.
+    fn next(self) -> SortKey {
+        match self {
+            SortKey::Name => SortKey::Modified,
+            SortKey::Modified => SortKey::Size,
+            SortKey::Size => SortKey::Created,
+            SortKey::Created => SortKey::Name,
+        }
+    }
+
+    /// Ascending for names; the useful end first for time and size: newest and biggest.
+    fn default_dir(self) -> SortDir {
+        match self {
+            SortKey::Name => SortDir::Asc,
+            _ => SortDir::Desc,
+        }
+    }
+
+    /// The key as the status bar names it.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            SortKey::Name => "name",
+            SortKey::Modified => "modified",
+            SortKey::Size => "size",
+            SortKey::Created => "created",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum SortDir {
+    #[default]
+    Asc,
+    Desc,
+}
+
+impl SortDir {
+    fn flip(self) -> SortDir {
+        match self {
+            SortDir::Asc => SortDir::Desc,
+            SortDir::Desc => SortDir::Asc,
+        }
+    }
+}
+
+/// The list order: the key, its direction, and whether folders stay grouped on top.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Sort {
+    pub(crate) key: SortKey,
+    pub(crate) dir: SortDir,
+    pub(crate) folders_first: bool,
+}
+
+impl Default for Sort {
+    fn default() -> Self {
+        Sort {
+            key: SortKey::Name,
+            dir: SortDir::Asc,
+            folders_first: true,
+        }
+    }
+}
+
+impl Sort {
+    /// Orders entries in place; the name breaks every tie so equal keys never shuffle.
+    pub(crate) fn apply(&self, entries: &mut [Entry]) {
+        entries.sort_by(|a, b| self.cmp(a, b));
+    }
+
+    fn cmp(&self, a: &Entry, b: &Entry) -> Ordering {
+        let group = if self.folders_first {
+            b.dir.cmp(&a.dir)
+        } else {
+            Ordering::Equal
+        };
+        let key = match self.key {
+            SortKey::Name => files::name_cmp(&a.name, &b.name),
+            SortKey::Modified => a.modified.cmp(&b.modified),
+            SortKey::Size => a.size.cmp(&b.size),
+            SortKey::Created => a.created.cmp(&b.created),
+        };
+        let key = match self.dir {
+            SortDir::Asc => key,
+            SortDir::Desc => key.reverse(),
+        };
+        group
+            .then(key)
+            .then_with(|| files::name_cmp(&a.name, &b.name))
+    }
+}
+
 /// A folder's cached count: its answer, when it landed, and whether the folder was unreadable.
 #[derive(Clone, Copy)]
 pub(crate) struct SizeState {
@@ -78,6 +181,8 @@ pub(crate) struct Fnav {
     pub(crate) error: Option<String>,
     pub(crate) loading: bool,
     pub(crate) show_hidden: bool,
+    /// The list order, kept for the session; search hits follow it too.
+    pub(crate) sort: Sort,
     /// The search field: its text finds files below the folder, its focus routes typing to it.
     pub(crate) search: TextEdit,
     /// The finder's hits for the query, best first: the list shows these while it has text.
@@ -251,6 +356,42 @@ fn reload(s: &mut Fnav) {
         .request(request, |(dir, hidden)| files::scan(dir, hidden));
 }
 
+// ── Sorting ─────────────────────────────────────────────────────────────────────────────────
+
+/// Re-orders the listing and the search hits after a sort change.
+pub(crate) fn resort(s: &mut Fnav) {
+    s.sort.apply(&mut s.entries);
+    s.sort.apply(&mut s.hits);
+    s.revision = s.revision.wrapping_add(1);
+}
+
+/// Sorts by `key`, flipping the direction when it is already the active key.
+pub(crate) fn sort_by(s: &mut Fnav, key: SortKey) {
+    let dir = if s.sort.key == key {
+        s.sort.dir.flip()
+    } else {
+        key.default_dir()
+    };
+    s.sort = Sort { key, dir, ..s.sort };
+    resort(s);
+}
+
+/// Walks the sort keys, including Created, which has no column of its own.
+pub(crate) fn cycle_sort(s: &mut Fnav) {
+    sort_by(s, s.sort.key.next());
+}
+
+pub(crate) fn flip_sort(s: &mut Fnav) {
+    s.sort.dir = s.sort.dir.flip();
+    resort(s);
+}
+
+/// Groups folders on top, or interleaves them when off.
+pub(crate) fn toggle_folders_first(s: &mut Fnav) {
+    s.sort.folders_first = !s.sort.folders_first;
+    resort(s);
+}
+
 // ── Search ──────────────────────────────────────────────────────────────────────────────────
 
 /// Asks the finder for the current query below the open folder, or stops it and drops the hits
@@ -277,6 +418,7 @@ fn end_search(s: &mut Fnav) {
 /// Lands a finished finder walk; the list shows the hits from here on.
 pub(crate) fn land_find(s: &mut Fnav, hits: Vec<Entry>) -> bool {
     s.hits = hits;
+    s.sort.apply(&mut s.hits);
     s.revision = s.revision.wrapping_add(1);
     true
 }
@@ -433,6 +575,7 @@ pub(crate) fn apply_listing(s: &mut Fnav, listing: Listing) -> bool {
     }
     s.revision = s.revision.wrapping_add(1);
     s.entries = listing.entries;
+    s.sort.apply(&mut s.entries);
     s.error = listing.error;
     s.loading = false;
     if let Some(path) = s.select_after.take() {

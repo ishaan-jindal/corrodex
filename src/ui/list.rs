@@ -7,7 +7,7 @@ use rune::tok;
 use rune::{Color, El, GrowthSpec, PointerPress, ScrollSpec, Spring, Tx, col, el, icon, row, text};
 
 use crate::actions::{open_path, select_path};
-use crate::app::{Fnav, Menu, SizeState, ensure_sizes, is_counting};
+use crate::app::{Fnav, Menu, SizeState, SortDir, SortKey, ensure_sizes, is_counting, sort_by};
 use crate::files::Entry;
 use crate::ui::icons;
 use crate::ui::theme::theme;
@@ -21,7 +21,7 @@ pub(crate) fn body(s: &Fnav) -> El {
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
-        .child(header())
+        .child(header(s))
         .child(el().h(1.0).w_full().fill(SEPARATOR))
         .child(if s.rows().is_empty() {
             empty(s)
@@ -30,7 +30,7 @@ pub(crate) fn body(s: &Fnav) -> El {
         })
 }
 
-fn header() -> El {
+fn header(s: &Fnav) -> El {
     row()
         .w_full()
         .h(HEADER_HEIGHT)
@@ -38,14 +38,49 @@ fn header() -> El {
         .pr(25.5)
         .pt(2.0)
         .center_y()
-        .child(text("Name").grow(1.0).min_w(0.0).font(HEADER).color(MUTED))
-        .child(text("Modified").w(120.5).font(HEADER).color(MUTED))
         .child(
-            row()
-                .w(108.0)
-                .justify_end()
-                .child(text("Size").font(HEADER).color(MUTED)),
+            sort_cell(s, "header-name", "Name", SortKey::Name)
+                .grow(1.0)
+                .min_w(0.0),
         )
+        .child(sort_cell(s, "header-modified", "Modified", SortKey::Modified).w(120.5))
+        .child(row().w(108.0).justify_end().child(sort_cell(
+            s,
+            "header-size",
+            "Size",
+            SortKey::Size,
+        )))
+}
+
+/// A column label that sorts by its column; pressing the active one flips the direction.
+fn sort_cell(s: &Fnav, id: &'static str, label: &'static str, key: SortKey) -> El {
+    let active = s.sort.key == key;
+    let mut cell = row()
+        .key(id)
+        .gap(4.0)
+        .center_y()
+        .role("button")
+        .label(format!("Sort by {label}"))
+        .on_press(move |s: &mut Fnav| sort_by(s, key))
+        .child(
+            text(label)
+                .font(HEADER)
+                .color(if active { TEXT } else { MUTED }),
+        );
+    if active {
+        cell = cell.child(
+            icon(
+                if s.sort.dir == SortDir::Asc {
+                    &icons::CHEVRON_UP
+                } else {
+                    &icons::CHEVRON_DOWN
+                },
+                12.0,
+            )
+            .color(SECONDARY),
+        );
+    }
+    cell
 }
 
 fn empty(s: &Fnav) -> El {
