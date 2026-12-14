@@ -146,6 +146,12 @@ fn entry_row(s: &Fnav, entry: &Entry) -> El {
     let t = theme();
     let selected = s.selected.contains(&entry.path);
     let name = entry.name.clone();
+    // A cut-off name still reads in full on hover; a search hit also says where it lives.
+    let tip = if s.search.text.is_empty() {
+        name.clone()
+    } else {
+        entry.path.display().to_string()
+    };
     // A search hit can live anywhere below the folder, so its row says where.
     let parent = (!s.search.text.is_empty())
         .then(|| {
@@ -211,7 +217,13 @@ fn entry_row(s: &Fnav, entry: &Entry) -> El {
                         .grow(1.0)
                         .min_w(0.0)
                         .pl(12.0)
-                        .child(text(name).truncate().font(LIST_NAME).color(TEXT))
+                        .child(
+                            text(name)
+                                .truncate()
+                                .help_when_truncated(tip)
+                                .font(LIST_NAME)
+                                .color(TEXT),
+                        )
                         .children(parent.map(|parent| {
                             text(parent).pl(10.0).truncate().font(META).color(MUTED)
                         })),

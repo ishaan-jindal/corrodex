@@ -1317,6 +1317,26 @@ fn the_folder_menu_pins_and_unpins_the_folder() {
 }
 
 #[test]
+fn a_truncated_name_offers_its_whole_text_as_a_tooltip() {
+    let dir = PathBuf::from("/corrodex/a");
+    let long = "a-very-long-file-name-that-cannot-fit-in-the-name-column-of-the-list.txt";
+    let rt = runtime(fnav(
+        dir.clone(),
+        vec![entry(&dir, long), entry(&dir, "a.txt")],
+    ));
+    let helps: Vec<String> = rt.elements().into_iter().filter_map(|e| e.help).collect();
+    assert_eq!(helps, vec![long.to_owned()]);
+
+    // A search hit's tooltip carries the path, since its name can repeat across folders.
+    let mut state = fnav(dir.clone(), Vec::new());
+    state.search.text = "long".into();
+    state.hits = vec![entry(&dir, long)];
+    let rt = runtime(state);
+    let helps: Vec<String> = rt.elements().into_iter().filter_map(|e| e.help).collect();
+    assert_eq!(helps, vec![dir.join(long).display().to_string()]);
+}
+
+#[test]
 fn modified_times_are_relative_and_short() {
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let at = |secs| Some(now - Duration::from_secs(secs));
