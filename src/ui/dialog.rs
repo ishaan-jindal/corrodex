@@ -60,6 +60,7 @@ pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
         PromptKind::Delete => {
             sheet = sheet.child(
                 text(delete_body(s, prompt))
+                    .wrap()
                     .font(DIALOG_BODY)
                     .color(SECONDARY)
                     .mt(8.0),
@@ -68,6 +69,7 @@ pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
         PromptKind::ResetSettings => {
             sheet = sheet.child(
                 text("This restores defaults, including keybindings. Pins and recents are kept.")
+                    .wrap()
                     .font(DIALOG_BODY)
                     .color(SECONDARY)
                     .mt(8.0),
