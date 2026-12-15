@@ -40,6 +40,19 @@ pub(crate) const MENU_HOVER: Color = grey(0.012286);
 pub(crate) const MENU_ICON: Color = grey(0.434154);
 pub(crate) const CANCEL_BORDER: Color = grey(0.020289);
 
+/// The only hue in the app: amber, for warnings and shortcut conflicts. Its sRGB source
+/// (#e2b96a) converted to linear.
+pub(crate) const WARNING: Color = Color {
+    r: 0.7605,
+    g: 0.4851,
+    b: 0.1442,
+    a: 1.0,
+};
+/// The filled option of a segmented control, and a switch's on track.
+pub(crate) const CONTROL_BG: Color = grey(0.025);
+pub(crate) const TRACK_OFF: Color = grey(0.03);
+pub(crate) const TRACK_ON: Color = grey(0.10);
+
 pub(crate) const LIST_NAME: TextStyle = TextStyle::new(14.0, 400.0);
 pub(crate) const META: TextStyle = TextStyle::new(13.0, 400.0);
 pub(crate) const SIDEBAR: TextStyle = TextStyle::new(13.0, 400.0);

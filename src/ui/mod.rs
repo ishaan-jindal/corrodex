@@ -4,6 +4,7 @@ pub(crate) mod dialog;
 pub(crate) mod icons;
 pub(crate) mod list;
 mod menu;
+mod settings;
 mod sidebar;
 mod status;
 mod theme;
@@ -15,7 +16,13 @@ use rune::{Color, Cx, El, col, el, row};
 
 use crate::app::Fnav;
 
-pub(crate) fn view(s: &Fnav, _: &mut Cx<Fnav>) -> El {
+pub(crate) fn view(s: &Fnav, cx: &mut Cx<Fnav>) -> El {
+    // The user's UI scale, as a browser's page zoom; 0 is the derived default, unzoomed.
+    cx.zoom(if s.ui_percent == 0 {
+        1.0
+    } else {
+        s.ui_percent as f32 / 100.0
+    });
     col()
         .w_full()
         .h_full()
@@ -39,6 +46,8 @@ pub(crate) fn view(s: &Fnav, _: &mut Cx<Fnav>) -> El {
         .children(menu::menu_anchor(s))
         .children(menu::menu_scrim(s))
         .children(menu::context_menu(s))
+        .children(settings::settings_scrim(s))
+        .children(settings::settings_sheet(s))
         .children(dialog::prompt_scrim(s))
         .children(dialog::prompt_sheet(s))
 }

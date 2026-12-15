@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::app::{
-    Clip, Fnav, Prompt, PromptKind, absolute, cycle_sort, flip_sort, home, navigate, refresh,
-    request_find, resolve_path, toggle_folders_first, toggle_pin,
+    Clip, Fnav, Prompt, PromptKind, absolute, apply_settings, cycle_sort, flip_sort, home,
+    navigate, refresh, request_find, resolve_path, resort, toggle_folders_first, toggle_pin,
 };
 use crate::files::{self, Op};
+use crate::keymap::{Action, chord_of};
 
 pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
     let (len, current) = {
@@ -70,6 +71,8 @@ pub(crate) fn reveal_selected(s: &Fnav, tx: &mut Tx) {
 }
 
 /// A left press on a row: plain replaces, Cmd/Ctrl toggles, Shift extends from the anchor.
+/// With single-click opening on, a plain press also opens the row; the modified presses keep
+/// selecting.
 pub(crate) fn select_path(s: &mut Fnav, path: &Path) {
     if !s.rows().iter().any(|e| e.path == path) {
         return;
@@ -85,6 +88,9 @@ pub(crate) fn select_path(s: &mut Fnav, path: &Path) {
         s.selected.toggle(path);
     } else {
         s.selected.select(path.to_path_buf());
+        if s.single_click {
+            open_path(s, path);
+        }
     }
 }
 
@@ -554,9 +560,10 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
                     let to = s.dir.join(&name);
                     start_op(s, Op::Rename { from, to });
                 }
-                PromptKind::Delete => unreachable!(),
+                PromptKind::Delete | PromptKind::ResetSettings => unreachable!(),
             }
         }
+        PromptKind::ResetSettings => reset_all(s),
     }
 }
 
@@ -571,75 +578,190 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    // A prompt (including the settings reset confirmation) owns its keys first.
     if s.prompt.is_some() || s.op_pending {
         return false;
     }
+    if s.settings.is_some() {
+        return settings_key(s, ev);
+    }
+    // Escape clears the search before anything else.
+    if ev.key == Key::Escape && !s.search.text.is_empty() {
+        clear_search(s);
+        return true;
+    }
+    let action = s.keymap.action_for(ev, tx);
+    // A focused address field keeps its typing: only its own shortcut runs.
     if s.address.focused {
-        if ev.key == Key::Command('l') {
+        if action == Some(Action::Address) {
             focus_address(s);
             return true;
         }
         return false;
     }
-    // The keycap the search field advertises. A focused field keeps its own slash.
-    if !s.search.focused && matches!(&ev.key, Key::Text(text) if text == "/") {
-        focus_search(s);
-        return true;
-    }
-    if ev.key == Key::Escape && !s.search.text.is_empty() {
-        clear_search(s);
-        return true;
-    }
-    match ev.key {
-        Key::Down if ev.mods.shift => {
-            extend_selection(s, 1);
-            reveal_selected(s, tx);
-        }
-        Key::Up if ev.mods.shift => {
-            extend_selection(s, -1);
-            reveal_selected(s, tx);
-        }
-        Key::Down => {
-            move_selection(s, 1);
-            reveal_selected(s, tx);
-        }
-        Key::Up => {
-            move_selection(s, -1);
-            reveal_selected(s, tx);
-        }
-        Key::Home => {
-            if let Some(path) = s.rows().first().map(|e| e.path.clone()) {
-                s.selected.select(path);
-            }
-            reveal_selected(s, tx);
-        }
-        Key::End => {
-            if let Some(path) = s.rows().last().map(|e| e.path.clone()) {
-                s.selected.select(path);
-            }
-            reveal_selected(s, tx);
-        }
-        Key::Command('a') if !s.search.focused => select_all(s),
-        Key::Enter => open_selected(s),
-        Key::Backspace => up(s),
-        Key::Delete => delete_selected(s),
-        Key::Function(2) => rename_selected(s),
-        Key::Command('n') if ev.mods.shift => new_folder(s),
-        Key::Command('c') if ev.mods.shift => match s.selected_entry() {
-            Some(_) => copy_selected_path(s, tx),
-            None => copy_current_path(s, tx),
-        },
-        Key::Command('c') => copy_selected(s, false),
-        Key::Command('x') => copy_selected(s, true),
-        Key::Command('v') => paste(s),
-        Key::Command('h') => toggle_hidden(s),
-        Key::Command('r') => refresh(s),
-        Key::Command('s') if ev.mods.shift => flip_sort(s),
-        Key::Command('s') => cycle_sort(s),
-        Key::Command('g') => toggle_folders_first(s),
-        Key::Command('f') => focus_search(s),
-        Key::Command('l') => focus_address(s),
-        _ => return false,
-    }
+    let Some(action) = action else {
+        return false;
+    };
+    action.run(s, tx);
     true
+}
+
+/// The keys the settings dialog takes: Escape backs out one level at a time, capture mode
+/// binds the next chord, and the rest is swallowed except focus traversal.
+fn settings_key(s: &mut Fnav, ev: &KeyEvent) -> bool {
+    let capturing = s
+        .settings
+        .as_ref()
+        .is_some_and(|view| view.capture.is_some());
+    if ev.key == Key::Escape {
+        if let Some(view) = s.settings.as_mut() {
+            if view.capture.is_some() {
+                view.capture = None;
+                view.capture_error = None;
+            } else if view.sort_open {
+                view.sort_open = false;
+            } else {
+                s.settings = None;
+            }
+        }
+        return true;
+    }
+    if capturing {
+        match chord_of(ev) {
+            Ok(chord) => {
+                if let Some(view) = s.settings.as_mut() {
+                    if let Some(action) = view.capture.take() {
+                        view.capture_error = None;
+                        s.keymap.set(action, vec![chord]);
+                    }
+                }
+            }
+            Err(error) => {
+                if let Some(view) = s.settings.as_mut() {
+                    view.capture_error = Some(error);
+                }
+            }
+        }
+        return true;
+    }
+    // Tab keeps moving focus through the dialog; every other key is the dialog's.
+    !matches!(ev.key, Key::Tab | Key::Modifier { .. })
+}
+
+/// Opens the settings dialog, retrying a failed read first: fixing the file and reopening
+/// settings applies it.
+pub(crate) fn open_settings(s: &mut Fnav) {
+    if s.config_warning.is_some() {
+        let (loaded, mut warnings) = crate::settings::load();
+        warnings.extend(apply_settings(s, &loaded));
+        if warnings.is_empty() {
+            s.config_warning = None;
+            // The fixed file may change what is listed or how it is ordered.
+            refresh(s);
+        } else {
+            s.config_warning = Some(warnings.join(" "));
+        }
+    }
+    s.settings = Some(crate::app::SettingsView::default());
+}
+
+/// Puts every preference back to its default, including the shortcuts; the sidebar's pins and
+/// recents are session state, and stay.
+pub(crate) fn reset_all(s: &mut Fnav) {
+    s.show_hidden = false;
+    s.sort = crate::app::Sort::default();
+    s.single_click = false;
+    s.ui_percent = 100;
+    s.restore_session = true;
+    s.keymap.reset_all();
+    resort(s);
+    refresh(s);
+}
+
+/// Starts a rebind: the next chord pressed goes to `action`.
+pub(crate) fn begin_capture(s: &mut Fnav, action: Action) {
+    if let Some(view) = s.settings.as_mut() {
+        view.capture = Some(action);
+        view.capture_error = None;
+    }
+}
+
+pub(crate) fn unbind_action(s: &mut Fnav, action: Action) {
+    s.keymap.unbind(action);
+}
+
+pub(crate) fn reset_action(s: &mut Fnav, action: Action) {
+    s.keymap.reset(action);
+}
+
+/// Steps the UI zoom, within the range the settings file accepts.
+pub(crate) fn scale_by(s: &mut Fnav, delta: i64) {
+    let percent = s.ui_percent as i64 + delta;
+    s.ui_percent = percent.clamp(80, 200) as u32;
+}
+
+pub(crate) fn reset_scale(s: &mut Fnav) {
+    s.ui_percent = 100;
+}
+
+/// What a bound chord does.
+impl Action {
+    pub(crate) fn run(self, s: &mut Fnav, tx: &mut Tx) {
+        match self {
+            Action::MoveDown => {
+                move_selection(s, 1);
+                reveal_selected(s, tx);
+            }
+            Action::MoveUp => {
+                move_selection(s, -1);
+                reveal_selected(s, tx);
+            }
+            Action::ExtendDown => {
+                extend_selection(s, 1);
+                reveal_selected(s, tx);
+            }
+            Action::ExtendUp => {
+                extend_selection(s, -1);
+                reveal_selected(s, tx);
+            }
+            Action::First => {
+                if let Some(path) = s.rows().first().map(|e| e.path.clone()) {
+                    s.selected.select(path);
+                }
+                reveal_selected(s, tx);
+            }
+            Action::Last => {
+                if let Some(path) = s.rows().last().map(|e| e.path.clone()) {
+                    s.selected.select(path);
+                }
+                reveal_selected(s, tx);
+            }
+            Action::SelectAll => {
+                if !s.search.focused {
+                    select_all(s);
+                }
+            }
+            Action::Open => open_selected(s),
+            Action::Parent => up(s),
+            Action::NewFolder => new_folder(s),
+            Action::Rename => rename_selected(s),
+            Action::Delete => delete_selected(s),
+            Action::Copy => copy_selected(s, false),
+            Action::Cut => copy_selected(s, true),
+            Action::Paste => paste(s),
+            Action::CopyPath => match s.selected_entry() {
+                Some(_) => copy_selected_path(s, tx),
+                None => copy_current_path(s, tx),
+            },
+            Action::Pin => pin_selected(s),
+            Action::ToggleHidden => toggle_hidden(s),
+            Action::Refresh => refresh(s),
+            Action::Search => focus_search(s),
+            Action::CycleSort => cycle_sort(s),
+            Action::FlipSort => flip_sort(s),
+            Action::FoldersFirst => toggle_folders_first(s),
+            Action::Address => focus_address(s),
+            Action::Settings => open_settings(s),
+        }
+    }
 }
