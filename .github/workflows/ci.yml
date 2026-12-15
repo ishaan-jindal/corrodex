@@ -17,8 +17,98 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  linux:
-    name: Linux checks and headless render
+  changes:
+    name: Detect relevant changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Diff against the base commit
+        id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Only a clean diff against Rust inputs skips the checks: a missing
+          # base (first push, force push, dispatch) runs them.
+          if [ -n "$BASE" ] &&
+            git diff --quiet "$BASE" HEAD -- src Cargo.toml Cargo.lock .github/workflows/ci.yml; then
+            echo 'rust=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'rust=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  fmt:
+    name: Format
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Format
+        run: cargo fmt --check
+
+  check:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check
+        run: cargo check --all-targets --locked
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked
+
+  snap:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    name: Headless render
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -31,20 +121,9 @@ jobs:
 
       - name: Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
-
-      - name: Format
-        run: cargo fmt --check
-
-      - name: Check
-        run: cargo check --all-targets --locked
-
-      - name: Test
-        run: cargo test --locked
 
       - name: Headless render
         run: |
