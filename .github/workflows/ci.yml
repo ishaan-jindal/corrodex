@@ -17,8 +17,35 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: Detect relevant changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Diff against the base commit
+        id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Only a clean diff against Rust inputs skips the checks: a missing
+          # base (first push, force push, dispatch) runs them.
+          if [ -n "$BASE" ] &&
+            git diff --quiet "$BASE" HEAD -- src Cargo.toml Cargo.lock .github/workflows/ci.yml; then
+            echo 'rust=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'rust=true' >> "$GITHUB_OUTPUT"
+          fi
+
   fmt:
     name: Format
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -33,6 +60,8 @@ jobs:
         run: cargo fmt --check
 
   check:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     name: Check
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -54,6 +83,8 @@ jobs:
         run: cargo check --all-targets --locked
 
   test:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     name: Test
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -75,6 +106,8 @@ jobs:
         run: cargo test --locked
 
   snap:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     name: Headless render
     runs-on: ubuntu-latest
     timeout-minutes: 30
