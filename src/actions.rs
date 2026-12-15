@@ -168,12 +168,14 @@ fn open_file(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        // A terminal editor would share this app's terminal: give it a window of its own.
+        // A terminal editor would share this app's terminal: give it a window of its own,
+        // opened in the file's folder.
         let terminal = terminal_handler(path);
         let own_window = terminal.is_some();
         let mut command = match terminal {
             Some((program, args)) => {
-                let mut command = std::process::Command::new(program);
+                let dir = path.parent().unwrap_or(Path::new("/"));
+                let mut command = terminal_in(&program, dir);
                 command.args(args).arg("xdg-open");
                 command
             }
@@ -254,36 +256,109 @@ fn desktop_file(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// A terminal launcher and its args before the command, best first: `$TERMINAL` when set,
-/// the standard xdg-terminal-exec, then common emulators. Terminals differ on how they take
-/// a command.
+/// Terminals tried in order, with the args each needs before a command.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn find_terminal() -> Option<(String, &'static [&'static str])> {
-    const TERMINALS: &[(&str, &[&str])] = &[
-        ("xdg-terminal-exec", &[]),
-        ("ghostty", &["-e"]),
-        ("kitty", &[]),
-        ("alacritty", &["-e"]),
-        ("foot", &[]),
-        ("wezterm", &["start", "--"]),
-        ("konsole", &["-e"]),
-        ("gnome-terminal", &["--"]),
-        ("xterm", &["-e"]),
-    ];
-    // The user's own choice wins; it is assumed to take the command after `-e`.
+const TERMINALS: &[(&str, &[&str])] = &[
+    ("xdg-terminal-exec", &[]),
+    ("ghostty", &["-e"]),
+    ("kitty", &[]),
+    ("alacritty", &["-e"]),
+    ("foot", &[]),
+    ("wezterm", &["start", "--"]),
+    ("konsole", &["-e"]),
+    ("gnome-terminal", &["--"]),
+    ("xterm", &["-e"]),
+];
+
+/// The user's terminal: `$TERMINAL` when set, the standard xdg-terminal-exec, then common
+/// emulators.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn terminal_program() -> Option<String> {
     if let Some(terminal) = std::env::var_os("TERMINAL").filter(|terminal| !terminal.is_empty()) {
-        return Some((terminal.to_string_lossy().into_owned(), &["-e"]));
+        return Some(terminal.to_string_lossy().into_owned());
     }
     TERMINALS
         .iter()
         .find(|(program, _)| in_path(program))
-        .map(|(program, args)| ((*program).to_owned(), *args))
+        .map(|(program, _)| (*program).to_owned())
+}
+
+/// A terminal opening in `dir`: its own working-directory argument where it has one, and the
+/// inherited folder for the rest.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn terminal_in(program: &str, dir: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.current_dir(dir);
+    // The flag's path follows it, joined or as the next arg per the table's shape.
+    if let Some(flag) = working_dir_flag(program) {
+        command.arg(format!("{flag}{}", dir.display()));
+    }
+    command
+}
+
+/// The flag that opens a terminal in a folder, when it has one.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn working_dir_flag(program: &str) -> Option<&'static str> {
+    let name = Path::new(program).file_name()?.to_string_lossy();
+    match name.as_ref() {
+        "ghostty" => Some("--working-directory="),
+        "kitty" => Some("--directory="),
+        "alacritty" => Some("--working-directory="),
+        "foot" => Some("--working-directory="),
+        "konsole" => Some("--workdir="),
+        "gnome-terminal" => Some("--working-directory="),
+        // xdg-terminal-exec, wezterm and xterm inherit the current folder.
+        _ => None,
+    }
+}
+
+/// A terminal launcher and its args before the command. Terminals differ on how they take
+/// a command.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn find_terminal() -> Option<(String, &'static [&'static str])> {
+    let program = terminal_program()?;
+    let args = TERMINALS
+        .iter()
+        .find(|(known, _)| *known == program.as_str())
+        .map(|(_, args)| *args)
+        // An unknown $TERMINAL is assumed to take the command after `-e`.
+        .unwrap_or(&["-e"]);
+    Some((program, args))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn in_path(program: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+}
+
+/// Opens the user's terminal in the open folder, reporting a spawn failure in the status bar.
+pub(crate) fn open_terminal(s: &mut Fnav) {
+    #[cfg(target_os = "macos")]
+    let spawned = std::process::Command::new("open")
+        .args(["-a", "Terminal"])
+        .arg(&s.dir)
+        .spawn();
+    #[cfg(target_os = "windows")]
+    let spawned = std::process::Command::new("cmd")
+        .current_dir(&s.dir)
+        .args(["/C", "start", "cmd"])
+        .spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let spawned = {
+        let Some(program) = terminal_program() else {
+            s.error = Some("No terminal found to open".into());
+            return;
+        };
+        terminal_in(&program, &s.dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    };
+    if let Err(e) = spawned {
+        s.error = Some(format!("Can't open a terminal: {e}"));
+    }
 }
 
 // ── Operations ────────────────────────────────────────────────────────────────────────────────
