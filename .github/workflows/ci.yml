@@ -139,3 +139,19 @@ jobs:
           name: corrodex-headless
           path: ${{ runner.temp }}/corrodex.png
           if-no-files-found: ignore
+
+  packaging:
+    name: Packaging assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Ungated on purpose: these files change without touching Rust.
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install desktop-file-utils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y desktop-file-utils
+
+      - name: Validate the launcher entry
+        run: desktop-file-validate assets/corrodex.desktop

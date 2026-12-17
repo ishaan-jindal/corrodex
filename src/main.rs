@@ -31,6 +31,8 @@ static WINDOW: OnceLock<WindowHandle> = OnceLock::new();
 
 fn main() {
     rune::prewarm_gpu();
+    // Matches the window to corrodex.desktop: Wayland app_id, X11 WM_CLASS.
+    rune::tooling::set_app_id("corrodex");
     // The saved frame applies before the window exists; the app reads the rest itself.
     let mut options = WindowOptions::default();
     if let Some(window) = settings::load().0.window {
