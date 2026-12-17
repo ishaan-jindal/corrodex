@@ -61,9 +61,39 @@ jobs:
           name: corrodex-${{ runner.os }}
           path: dist/
 
+  deb:
+    name: Package .deb
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-deb
+        run: cargo install cargo-deb --locked
+
+      - name: Build the package
+        run: cargo deb --locked --deb-version "${GITHUB_REF_NAME#v}"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: corrodex-deb
+          path: target/debian/*.deb
+
   release:
     name: Publish the GitHub release
-    needs: build
+    needs: [build, deb]
     runs-on: ubuntu-latest
     permissions:
       contents: write

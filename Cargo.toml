@@ -8,6 +8,21 @@ description = "A native file manager written in Rust with Rune."
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
 
+# `cargo deb` reads this: a Linux package with the binary, the launcher entry and the icon.
+[package.metadata.deb]
+maintainer = "Ishaan <ishaanjindal2006@gmail.com>"
+copyright = "2026, Ishaan Jindal"
+license-file = ["LICENSE", "0"]
+extended-description = "A native file manager written in Rust with Rune: browse folders, search, and manage files."
+depends = "$auto"
+section = "utils"
+priority = "optional"
+assets = [
+    ["target/release/corrodex", "usr/bin/", "755"],
+    ["assets/corrodex.desktop", "usr/share/applications/", "644"],
+    ["assets/corrodex-icon.png", "usr/share/icons/hicolor/256x256/apps/corrodex.png", "644"],
+]
+
 # Cargo does not inherit a dependency's patches: Rune's winit/sctk-adwaita fork is required for
 # Wayland frames, and each vendored crate must come from the same revision as Rune.
 [patch.crates-io]
