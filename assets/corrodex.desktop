@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=corrodex
+GenericName=File Manager
+Comment=A native file manager written in Rust with Rune
+Exec=corrodex %f
+Icon=corrodex
+Terminal=false
+Categories=Utility;FileManager;
+MimeType=inode/directory;
+Keywords=files;folder;manager;explorer;
+StartupWMClass=corrodex
