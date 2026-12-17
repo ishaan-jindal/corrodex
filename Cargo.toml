@@ -21,6 +21,7 @@ assets = [
     ["target/release/corrodex", "usr/bin/", "755"],
     ["assets/corrodex.desktop", "usr/share/applications/", "644"],
     ["assets/corrodex-icon.png", "usr/share/icons/hicolor/256x256/apps/corrodex.png", "644"],
+    ["assets/corrodex-icon-small.png", "usr/share/icons/hicolor/32x32/apps/corrodex.png", "644"],
 ]
 
 # Cargo does not inherit a dependency's patches: Rune's winit/sctk-adwaita fork is required for
