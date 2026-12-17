@@ -91,9 +91,51 @@ jobs:
           name: corrodex-deb
           path: target/debian/*.deb
 
+  appimage:
+    name: Package AppImage
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Build the AppImage
+        run: |
+          # Pinned: appimagetool is an AppImage itself, run extracted to dodge FUSE.
+          curl -fsSL -o appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          mkdir -p AppDir/usr/bin dist
+          cp target/release/corrodex AppDir/usr/bin/
+          cp assets/corrodex.desktop AppDir/
+          cp assets/corrodex-icon.png AppDir/corrodex.png
+          ln -sf usr/bin/corrodex AppDir/AppRun
+          ln -sf corrodex.png AppDir/.DirIcon
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 ./appimagetool --no-appstream \
+            AppDir "dist/corrodex-${GITHUB_REF_NAME}-x86_64.AppImage"
+
+      - name: Upload the AppImage
+        uses: actions/upload-artifact@v7
+        with:
+          name: corrodex-appimage
+          path: dist/*.AppImage
+
   release:
     name: Publish the GitHub release
-    needs: [build, deb]
+    needs: [build, deb, appimage]
     runs-on: ubuntu-latest
     permissions:
       contents: write
