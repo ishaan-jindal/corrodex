@@ -586,6 +586,29 @@ fn row_menu_copy_path_copies_the_right_clicked_row() {
 }
 
 #[test]
+fn row_menu_copy_and_cut_fill_the_clipboard() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    state.selected.select(dir.join("b.txt"));
+    let mut rt = runtime(state);
+
+    right_click(&mut rt, "entry-a.txt");
+    click(&mut rt, "menu-copy");
+    let clip = rt.state.clip.as_ref().expect("a copied clipboard");
+    assert_eq!(clip.paths, vec![dir.join("a.txt")]);
+    assert!(!clip.cut);
+
+    right_click(&mut rt, "entry-a.txt");
+    click(&mut rt, "menu-cut");
+    let clip = rt.state.clip.as_ref().expect("a cut clipboard");
+    assert_eq!(clip.paths, vec![dir.join("a.txt")]);
+    assert!(clip.cut);
+}
+
+#[test]
 fn the_empty_space_menu_offers_paste_only_with_a_clipboard() {
     let dir = PathBuf::from("/corrodex/a");
     let mut rt = runtime(fnav(

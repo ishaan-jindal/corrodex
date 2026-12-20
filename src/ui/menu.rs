@@ -7,8 +7,8 @@ use rune::{
 };
 
 use crate::actions::{
-    copy_selected_path, delete_selected, is_pinned, new_folder, open_path, open_settings,
-    open_terminal, paste, rename_selected, toggle_hidden,
+    copy_selected, copy_selected_path, delete_selected, is_pinned, new_folder, open_path,
+    open_settings, open_terminal, paste, rename_selected, toggle_hidden,
 };
 use crate::app::{
     Fnav, Menu, SortDir, SortKey, refresh, sort_by, toggle_folders_first, toggle_pin,
@@ -127,6 +127,20 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
             }
             panel = panel
                 .child(separator())
+                .child(menu_item(
+                    "menu-cut",
+                    "Cut",
+                    &icons::SCISSORS,
+                    shortcut(s, Action::Cut),
+                    |s, _| copy_selected(s, true),
+                ))
+                .child(menu_item(
+                    "menu-copy",
+                    "Copy",
+                    &icons::COPY,
+                    shortcut(s, Action::Copy),
+                    |s, _| copy_selected(s, false),
+                ))
                 .child(menu_item(
                     "menu-rename",
                     "Rename",
