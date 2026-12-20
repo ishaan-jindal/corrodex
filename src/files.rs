@@ -488,10 +488,12 @@ mod tests {
         assert!(listing.entries[0].dir && listing.entries[1].dir && !listing.entries[2].dir);
         assert_eq!(listing.entries[2].size, 5);
         assert!(listing.error.is_none());
-        assert!(scan(dir.clone(), true)
-            .entries
-            .iter()
-            .any(|e| e.name == ".hidden"));
+        assert!(
+            scan(dir.clone(), true)
+                .entries
+                .iter()
+                .any(|e| e.name == ".hidden")
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -538,9 +540,11 @@ mod tests {
             assert_eq!(hits.len(), 1);
             assert!(hits[0].dir, "the link opens like the folder it points at");
             // Anything found through the link would carry its path; nothing does.
-            assert!(find(dir.clone(), "txt", false)
-                .iter()
-                .all(|hit| !hit.path.starts_with(dir.join("loop"))));
+            assert!(
+                find(dir.clone(), "txt", false)
+                    .iter()
+                    .all(|hit| !hit.path.starts_with(dir.join("loop")))
+            );
         }
 
         fs::remove_dir_all(dir).unwrap();
@@ -647,10 +651,11 @@ mod tests {
             from: dir.join("a.txt"),
             to: dir.join("b.txt"),
         });
-        assert!(done
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("already exists")));
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("already exists"))
+        );
         assert_eq!(fs::read(dir.join("a.txt")).unwrap(), b"a");
         assert_eq!(fs::read(dir.join("b.txt")).unwrap(), b"hello");
         fs::remove_dir_all(dir).unwrap();
@@ -910,10 +915,11 @@ mod tests {
             cut: false,
             on_conflict: Conflict::Ask,
         });
-        assert!(done
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("itself")));
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("itself"))
+        );
         assert!(!inside.join("alpha").exists());
         assert!(dir.join("alpha").is_dir());
         fs::remove_dir_all(dir).unwrap();
@@ -928,10 +934,11 @@ mod tests {
             cut: false,
             on_conflict: Conflict::Ask,
         });
-        assert!(done
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("Already in this folder")));
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("Already in this folder"))
+        );
         assert!(dir.join("b.txt").is_file());
         fs::remove_dir_all(dir).unwrap();
     }

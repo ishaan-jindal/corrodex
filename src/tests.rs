@@ -13,10 +13,10 @@ use crate::actions::{
 #[cfg(unix)]
 use crate::actions::{terminal_entry, terminal_in};
 use crate::app::{
-    absolute, apply_listing, apply_op_done, apply_settings, back, ensure_sizes, forward, land_find,
-    land_size, navigate, needs_size, persist_state, places_in, refresh, request_find, resolve_path,
-    resort, sort_by, toggle_folders_first, Clip, Fnav, PromptKind, SettingsTab, SettingsView,
-    SidebarTab, SizeState, Sort, SortDir, SortKey,
+    Clip, Fnav, PromptKind, SettingsTab, SettingsView, SidebarTab, SizeState, Sort, SortDir,
+    SortKey, absolute, apply_listing, apply_op_done, apply_settings, back, ensure_sizes, forward,
+    land_find, land_size, navigate, needs_size, persist_state, places_in, refresh, request_find,
+    resolve_path, resort, sort_by, toggle_folders_first,
 };
 use crate::files::{DirStats, Entry, Listing, OpDone};
 use crate::keymap::Action;
@@ -598,11 +598,12 @@ fn the_empty_space_menu_offers_paste_only_with_a_clipboard() {
     press(&mut rt, Key::Escape);
 
     right_click_at(&mut rt, 400.0, 400.0);
-    assert!(rt
-        .state
-        .menu
-        .as_ref()
-        .is_some_and(|menu| menu.target.is_none()));
+    assert!(
+        rt.state
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.target.is_none())
+    );
     assert!(rt.find("menu-paste").is_none());
     press(&mut rt, Key::Escape);
 
@@ -1748,11 +1749,12 @@ fn a_modifier_alone_is_not_a_shortcut() {
 
     let view = rt.state.settings.as_ref().unwrap();
     assert_eq!(view.capture, Some(Action::Copy));
-    assert!(view
-        .capture_error
-        .as_deref()
-        .unwrap()
-        .contains("modifier alone"));
+    assert!(
+        view.capture_error
+            .as_deref()
+            .unwrap()
+            .contains("modifier alone")
+    );
 }
 
 #[test]
