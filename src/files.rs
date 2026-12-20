@@ -293,11 +293,20 @@ pub fn run_op(op: Op) -> OpDone {
             // Ask checks every destination first: one clash holds the whole paste back, so
             // nothing lands until the user has chosen.
             if on_conflict == Conflict::Ask {
-                let conflicts: Vec<PathBuf> = from
-                    .iter()
-                    .filter_map(|path| paste_target(path, &dir).filter(|to| !to.starts_with(path)))
-                    .filter(|to| exists(to))
-                    .collect();
+                // Destinations already planned count as taken too, so two items of one batch
+                // headed for the same name are asked about instead of failing halfway.
+                let mut planned: Vec<PathBuf> = Vec::new();
+                let mut conflicts: Vec<PathBuf> = Vec::new();
+                for path in &from {
+                    let Some(to) = paste_target(path, &dir).filter(|to| !to.starts_with(path))
+                    else {
+                        continue;
+                    };
+                    if (exists(&to) || planned.contains(&to)) && !conflicts.contains(&to) {
+                        conflicts.push(to.clone());
+                    }
+                    planned.push(to);
+                }
                 if !conflicts.is_empty() {
                     return OpDone {
                         select: Vec::new(),
@@ -699,6 +708,29 @@ mod tests {
         assert!(done.error.is_none());
         assert_eq!(done.conflicts, vec![dest.join("alpha"), dest.join("b.txt")]);
         assert!(done.select.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ask_treats_two_items_with_one_destination_as_a_conflict() {
+        let dir = temp_tree("paste-ask-dup");
+        let other = dir.join("other");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("b.txt"), b"second").unwrap();
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+
+        let done = run_op(Op::Paste {
+            from: vec![dir.join("b.txt"), other.join("b.txt")],
+            dir: dest.clone(),
+            cut: false,
+            on_conflict: Conflict::Ask,
+        });
+
+        assert!(done.error.is_none());
+        assert_eq!(done.conflicts, vec![dest.join("b.txt")]);
+        assert!(done.select.is_empty());
+        assert!(!dest.join("b.txt").exists());
         fs::remove_dir_all(dir).unwrap();
     }
 
