@@ -13,10 +13,10 @@ use crate::actions::{
 #[cfg(unix)]
 use crate::actions::{terminal_entry, terminal_in};
 use crate::app::{
-    Clip, Fnav, PromptKind, SettingsTab, SettingsView, SidebarTab, SizeState, Sort, SortDir,
-    SortKey, absolute, apply_listing, apply_op_done, apply_settings, back, ensure_sizes, forward,
-    land_find, land_size, navigate, needs_size, persist_state, places_in, refresh, request_find,
-    resolve_path, resort, sort_by, toggle_folders_first,
+    absolute, apply_listing, apply_op_done, apply_settings, back, ensure_sizes, forward, land_find,
+    land_size, navigate, needs_size, persist_state, places_in, refresh, request_find, resolve_path,
+    resort, sort_by, toggle_folders_first, Clip, Fnav, PromptKind, SettingsTab, SettingsView,
+    SidebarTab, SizeState, Sort, SortDir, SortKey,
 };
 use crate::files::{DirStats, Entry, Listing, OpDone};
 use crate::keymap::Action;
@@ -598,12 +598,11 @@ fn the_empty_space_menu_offers_paste_only_with_a_clipboard() {
     press(&mut rt, Key::Escape);
 
     right_click_at(&mut rt, 400.0, 400.0);
-    assert!(
-        rt.state
-            .menu
-            .as_ref()
-            .is_some_and(|menu| menu.target.is_none())
-    );
+    assert!(rt
+        .state
+        .menu
+        .as_ref()
+        .is_some_and(|menu| menu.target.is_none()));
     assert!(rt.find("menu-paste").is_none());
     press(&mut rt, Key::Escape);
 
@@ -949,6 +948,7 @@ fn finished_cut_clears_the_clipboard() {
         cut: true,
         error: None,
         select: vec![path.clone()],
+        conflicts: Vec::new(),
     };
     apply_op_done(&mut s, done);
     assert!(s.clip.is_none());
@@ -971,11 +971,38 @@ fn operation_error_keeps_the_clipboard_and_sets_the_error() {
         cut: true,
         error: Some("Can't paste".into()),
         select: Vec::new(),
+        conflicts: Vec::new(),
     };
     apply_op_done(&mut s, done);
     assert!(s.clip.is_some());
     assert_eq!(s.error.as_deref(), Some("Can't paste"));
     assert!(s.select_after.is_empty());
+    assert!(!s.op_pending);
+}
+
+#[test]
+fn paste_conflicts_open_a_prompt_and_keep_the_clipboard() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    s.clip = Some(Clip {
+        paths: vec![dir.join("a.txt")],
+        cut: true,
+    });
+    s.op_pending = true;
+
+    let done = OpDone {
+        cut: true,
+        error: None,
+        select: Vec::new(),
+        conflicts: vec![dir.join("a.txt"), dir.join("b.txt")],
+    };
+    apply_op_done(&mut s, done);
+
+    let prompt = s.prompt.as_ref().expect("a conflict prompt");
+    assert!(matches!(prompt.kind, PromptKind::Conflict));
+    assert_eq!(prompt.targets, vec![dir.join("a.txt"), dir.join("b.txt")]);
+    assert!(s.clip.is_some());
+    assert!(s.error.is_none());
     assert!(!s.op_pending);
 }
 
@@ -991,6 +1018,7 @@ fn select_after_lands_after_the_next_listing() {
         cut: false,
         error: None,
         select: vec![fresh.clone()],
+        conflicts: Vec::new(),
     };
     apply_op_done(&mut s, done);
     let listing = Listing {
@@ -1007,6 +1035,7 @@ fn select_after_lands_after_the_next_listing() {
         cut: false,
         error: None,
         select: vec![dir.join("vanished.txt")],
+        conflicts: Vec::new(),
     };
     apply_op_done(&mut s, done);
     let listing = Listing {
@@ -1719,12 +1748,11 @@ fn a_modifier_alone_is_not_a_shortcut() {
 
     let view = rt.state.settings.as_ref().unwrap();
     assert_eq!(view.capture, Some(Action::Copy));
-    assert!(
-        view.capture_error
-            .as_deref()
-            .unwrap()
-            .contains("modifier alone")
-    );
+    assert!(view
+        .capture_error
+        .as_deref()
+        .unwrap()
+        .contains("modifier alone"));
 }
 
 #[test]
