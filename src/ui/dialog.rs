@@ -171,7 +171,6 @@ pub(crate) fn delete_body(s: &Fnav, prompt: &Prompt) -> String {
     }
 }
 
-/// The conflict copy: how many destinations are taken, and the three ways past it.
 fn conflict_body(prompt: &Prompt) -> String {
     match prompt.targets.len() {
         1 => "1 item already exists here. Overwrite it, skip it, or keep both.".to_owned(),
@@ -220,7 +219,6 @@ fn confirm_button(confirm: &'static str, kind: PromptKind) -> El {
         .on_press(|s| submit_prompt(s))
 }
 
-/// A conflict choice: closes the prompt and reruns the paste with that answer.
 fn choice_button(label: &'static str, conflict: Conflict) -> El {
     el().h(36.0)
         .px(16.0)

@@ -144,7 +144,6 @@ pub(crate) enum PromptKind {
     NewFolder,
     Rename,
     Delete,
-    /// A paste found taken destinations; the clipboard is kept until a choice is made.
     Conflict,
     /// The settings dialog's reset-all confirmation; it changes nothing about the file list.
     ResetSettings,
@@ -169,11 +168,9 @@ pub(crate) struct SettingsView {
     pub(crate) capture_error: Option<String>,
 }
 
-/// One modal: a name to type, or a permanent delete to confirm.
 pub(crate) struct Prompt {
     pub(crate) kind: PromptKind,
     pub(crate) edit: TextEdit,
-    /// What a delete removes: one path, or the whole selection.
     pub(crate) targets: Vec<PathBuf>,
 }
 
@@ -875,9 +872,6 @@ pub(crate) fn apply_listing(s: &mut Fnav, listing: Listing) -> bool {
     true
 }
 
-/// Lands a finished operation: errors report and keep the clipboard, conflicts open a prompt
-/// and keep it too, successes land the selection and clear a used cut. The caller refreshes
-/// either way, since a batch that failed halfway still changed the folder.
 pub(crate) fn apply_op_done(s: &mut Fnav, done: OpDone) {
     s.op_pending = false;
     s.select_after = done.select;

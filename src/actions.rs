@@ -391,7 +391,6 @@ pub(crate) fn paste(s: &mut Fnav) {
     paste_with(s, Conflict::Ask);
 }
 
-/// Re-runs the clipboard paste with a choice for every conflict.
 pub(crate) fn paste_with(s: &mut Fnav, on_conflict: Conflict) {
     let Some(clip) = s.clip.clone() else { return };
     start_op(

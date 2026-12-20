@@ -293,20 +293,7 @@ pub fn run_op(op: Op) -> OpDone {
             // Ask checks every destination first: one clash holds the whole paste back, so
             // nothing lands until the user has chosen.
             if on_conflict == Conflict::Ask {
-                // Destinations already planned count as taken too, so two items of one batch
-                // headed for the same name are asked about instead of failing halfway.
-                let mut planned: Vec<PathBuf> = Vec::new();
-                let mut conflicts: Vec<PathBuf> = Vec::new();
-                for path in &from {
-                    let Some(to) = paste_target(path, &dir).filter(|to| !to.starts_with(path))
-                    else {
-                        continue;
-                    };
-                    if (exists(&to) || planned.contains(&to)) && !conflicts.contains(&to) {
-                        conflicts.push(to.clone());
-                    }
-                    planned.push(to);
-                }
+                let conflicts = taken_destinations(&from, &dir);
                 if !conflicts.is_empty() {
                     return OpDone {
                         select: Vec::new(),
@@ -334,12 +321,25 @@ pub fn run_op(op: Op) -> OpDone {
     }
 }
 
-/// Where `from` would land in `dir`, before any conflict is resolved.
+fn taken_destinations(from: &[PathBuf], dir: &Path) -> Vec<PathBuf> {
+    let mut planned: Vec<PathBuf> = Vec::new();
+    let mut taken: Vec<PathBuf> = Vec::new();
+    for path in from {
+        let Some(to) = paste_target(path, dir).filter(|to| !to.starts_with(path)) else {
+            continue;
+        };
+        if (exists(&to) || planned.contains(&to)) && !taken.contains(&to) {
+            taken.push(to.clone());
+        }
+        planned.push(to);
+    }
+    taken
+}
+
 fn paste_target(from: &Path, dir: &Path) -> Option<PathBuf> {
     Some(dir.join(from.file_name()?))
 }
 
-/// One item of a paste: where it landed, `None` when skipped, or why it didn't.
 fn paste_one(
     from: &Path,
     dir: &Path,
@@ -355,7 +355,6 @@ fn paste_one(
         Err("Can't paste a folder into itself".into())
     } else if exists(&to) {
         match on_conflict {
-            // Ask is decided before the paste starts; a clash here is only a fallback.
             Conflict::Ask => Err(format!("{} already exists", to.display())),
             Conflict::Skip => Ok(None),
             Conflict::Overwrite => {
@@ -372,7 +371,6 @@ fn paste_one(
     }
 }
 
-/// Copies or moves one item into place, naming what failed.
 fn paste(from: &Path, to: &Path, cut: bool) -> Result<PathBuf, String> {
     if cut {
         move_path(from, to)
@@ -385,8 +383,6 @@ fn paste(from: &Path, to: &Path, cut: bool) -> Result<PathBuf, String> {
     }
 }
 
-/// The first free name beside `path`: `name (1).ext`, then `name (2).ext`. A folder keeps its
-/// whole name, so `v1.2` becomes `v1.2 (1)`.
 fn free_name(path: &Path, folder: bool) -> PathBuf {
     let Some(name) = path
         .file_name()
@@ -395,7 +391,6 @@ fn free_name(path: &Path, folder: bool) -> PathBuf {
         return path.to_path_buf();
     };
     let dir = path.parent().unwrap_or(Path::new(""));
-    // A file splits before its extension; a leading dot is a hidden name, not an extension.
     let split = match name.rfind('.') {
         Some(dot) if !folder && dot > 0 => Some(dot),
         _ => None,
@@ -880,6 +875,27 @@ mod tests {
 
         assert_eq!(done.select, vec![dest.join("v1.2 (1)")]);
         assert!(dest.join("v1.2 (1)").is_dir());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keep_both_does_not_split_a_hidden_name() {
+        let dir = temp_tree("paste-both-hidden");
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join(".bashrc"), b"keep").unwrap();
+        fs::write(dir.join(".bashrc"), b"new").unwrap();
+
+        let done = run_op(Op::Paste {
+            from: vec![dir.join(".bashrc")],
+            dir: dest.clone(),
+            cut: false,
+            on_conflict: Conflict::KeepBoth,
+        });
+
+        assert_eq!(done.select, vec![dest.join(".bashrc (1)")]);
+        assert_eq!(fs::read(dest.join(".bashrc")).unwrap(), b"keep");
+        assert_eq!(fs::read(dest.join(".bashrc (1)")).unwrap(), b"new");
         fs::remove_dir_all(dir).unwrap();
     }
 
