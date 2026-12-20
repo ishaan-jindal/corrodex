@@ -1,0 +1,69 @@
+# Manage files
+
+Rename, create a folder, delete, and move things around with copy/paste - each proven
+from both the UI state and the filesystem it changed.
+
+## Sub-features
+
+- `files-rename` renames the selected row with F2, the name preselected.
+- `files-new-folder` creates a folder with `mod+shift+n` and a typed name.
+- `files-delete` deletes the selection after the confirmation dialog (permanent, no
+  trash).
+- `files-copy-paste` copies the selection and pastes it into another folder.
+- `files-conflict` asks before overwriting an existing name on paste.
+
+## How to get to it (user POV)
+
+- Select a row, press F2, edit the name, press Enter (Escape cancels).
+- Press `mod+shift+n`, type a name, press Enter.
+- Select rows, press Delete, confirm the dialog.
+- Press `mod+c` / `mod+x`, navigate, press `mod+v`.
+- The same actions are in the row context menu (`menu-open`, `menu-rename`,
+  `menu-delete`, `menu-cut`, `menu-copy`, `menu-paste`, `menu-new-folder`).
+
+## Driving it with drive.sh
+
+Preconditions:
+
+- `doctor.sh` exits `0`.
+- A fresh fixture: `alpha/inner.txt`, `beta-dir/`, `beta.txt`, `gamma.md`.
+
+- **Rename.** Script `rename.json`:
+  `[{"t":0.1,"key":"entry-beta.txt","type":"tap"},{"t":0.25,"type":"key","name":"F2"},{"t":0.35,"type":"type","text":"renamed.txt"},{"t":0.9,"type":"key","name":"Enter"}]`.
+  Run `drive.sh rename.json file-rename --at 1.2`. The tree rows include
+  `entry-renamed.txt` and no `entry-beta.txt`, and `file-rename.fixture.txt` has
+  `/fixture/renamed.txt` instead of `/fixture/beta.txt`.
+- **New folder.** Script:
+  `[{"t":0.1,"type":"key","name":"n","cmd":true,"shift":true},{"t":0.25,"type":"type","text":"made"},{"t":0.5,"type":"key","name":"Enter"}]`.
+  Run with `--at 0.9`. `file-new-folder.fixture.txt` contains `/fixture/made`.
+- **Delete.** Script:
+  `[{"t":0.1,"key":"entry-gamma.md","type":"tap"},{"t":0.25,"type":"key","name":"Delete"},{"t":0.45,"type":"key","name":"Enter"}]`.
+  Run with `--at 0.9`. `gamma.md` is gone from both the tree rows and the fixture
+  listing. At `--at 0.35` (dialog open, before Enter) the tree contains `prompt` (a
+  dialog labeled `Delete permanently: gamma.md`) with the text
+  `This permanently removes the file. It can't be undone.` - capture that too, so the
+  proof shows the confirmation.
+- **Copy/paste.** Script:
+  `[{"t":0.1,"type":"key","name":"Down"},{"t":0.2,"type":"key","name":"Enter"},{"t":0.4,"key":"entry-inner.txt","type":"tap"},{"t":0.5,"type":"key","name":"c","cmd":true},{"t":0.6,"type":"key","name":"Backspace"},{"t":0.8,"type":"key","name":"v","cmd":true}]`.
+  Run with `--at 1.2`. `file-copy-paste.fixture.txt` contains
+  `/fixture/inner.txt` next to `/fixture/alpha/inner.txt`.
+- **Proof.** Keep the tree + PNG + fixture listing per journey; for delete keep both
+  the dialog capture and the after capture.
+
+## Gotchas
+
+- `type` emits one character every 0.035 s. A following Enter truncates the name: the
+  first attempt renamed to `rename` because Enter fired mid-word. Space events by more
+  than `0.035 × len(text)`.
+- Key names are case-sensitive: `"F2"` works, `"f2"` fails with `unknown key f2`.
+- The fixture is rebuilt by drive.sh at the start of every run, but a single run keeps
+  its mutations: don't reuse a fixture between hand-run commands.
+- Delete is permanent (a confirmation dialog, then unlink). Only ever do it in the
+  throwaway fixture.
+- Pasting into the folder the item came from is a no-op: the destination equals the
+  source, so the conflict prompt never appears. Paste into a different folder holding
+  the same name to exercise `files-conflict`.
+- Operations finish on workers. Capture after the operation, not just after the key:
+  ~0.3 s is enough, or assert on the refreshed rows.
+- Enter on a file row in the list opens the file with the desktop handler. In scripts,
+  Enter is only for prompts and folder rows.
