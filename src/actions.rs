@@ -8,7 +8,7 @@ use crate::app::{
     Clip, Fnav, Prompt, PromptKind, absolute, apply_settings, cycle_sort, flip_sort, home,
     navigate, refresh, request_find, resolve_path, resort, toggle_folders_first, toggle_pin,
 };
-use crate::files::{self, Op};
+use crate::files::{self, Conflict, Op};
 use crate::keymap::{Action, chord_of};
 
 pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
@@ -388,6 +388,11 @@ pub(crate) fn copy_selected(s: &mut Fnav, cut: bool) {
 }
 
 pub(crate) fn paste(s: &mut Fnav) {
+    paste_with(s, Conflict::Ask);
+}
+
+/// Re-runs the clipboard paste with a choice for every conflict.
+pub(crate) fn paste_with(s: &mut Fnav, on_conflict: Conflict) {
     let Some(clip) = s.clip.clone() else { return };
     start_op(
         s,
@@ -395,6 +400,7 @@ pub(crate) fn paste(s: &mut Fnav) {
             from: clip.paths,
             dir: s.dir.clone(),
             cut: clip.cut,
+            on_conflict,
         },
     );
 }
@@ -527,6 +533,7 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
                 },
             );
         }
+        PromptKind::Conflict => paste_with(s, Conflict::Overwrite),
         PromptKind::NewFolder | PromptKind::Rename => {
             let Some(name) = files::clean_name(&prompt.edit.text) else {
                 s.error = Some("Names can't be empty or contain / or \\".into());
@@ -560,7 +567,9 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
                     let to = s.dir.join(&name);
                     start_op(s, Op::Rename { from, to });
                 }
-                PromptKind::Delete | PromptKind::ResetSettings => unreachable!(),
+                PromptKind::Delete | PromptKind::Conflict | PromptKind::ResetSettings => {
+                    unreachable!()
+                }
             }
         }
         PromptKind::ResetSettings => reset_all(s),

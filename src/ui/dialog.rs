@@ -3,8 +3,9 @@
 use rune::tok;
 use rune::{Color, El, Transition, col, el, icon, oklch, row, text, text_input};
 
-use crate::actions::submit_prompt;
+use crate::actions::{paste_with, submit_prompt};
 use crate::app::{Fnav, Prompt, PromptKind};
+use crate::files::Conflict;
 use crate::ui::icons;
 use crate::ui::theme::{
     BUTTON, CANCEL_BORDER, DIALOG_BODY, DIALOG_TITLE, FIELD_BG, FIELD_BORDER, MENU_BG, MENU_BORDER,
@@ -35,6 +36,11 @@ pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
             },
             "Delete permanently?".to_owned(),
             "Delete",
+        ),
+        PromptKind::Conflict => (
+            "Paste conflicts".to_owned(),
+            "Replace existing items?".to_owned(),
+            "Overwrite",
         ),
         PromptKind::ResetSettings => (
             "Reset all settings".to_owned(),
@@ -75,6 +81,15 @@ pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
                     .mt(8.0),
             );
         }
+        PromptKind::Conflict => {
+            sheet = sheet.child(
+                text(conflict_body(prompt))
+                    .wrap()
+                    .font(DIALOG_BODY)
+                    .color(SECONDARY)
+                    .mt(8.0),
+            );
+        }
         PromptKind::NewFolder | PromptKind::Rename => {
             sheet = sheet.child(
                 text_input(&prompt.edit, DIALOG_BODY)
@@ -96,15 +111,18 @@ pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
         }
     }
 
-    sheet = sheet.child(
-        row()
-            .w_full()
-            .justify_end()
-            .gap(8.0)
-            .mt(18.0)
-            .child(cancel_button())
-            .child(confirm_button(confirm, prompt.kind)),
-    );
+    let mut buttons = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .mt(18.0)
+        .child(cancel_button());
+    if prompt.kind == PromptKind::Conflict {
+        buttons = buttons
+            .child(choice_button("Skip", Conflict::Skip))
+            .child(choice_button("Keep both", Conflict::KeepBoth));
+    }
+    sheet = sheet.child(buttons.child(confirm_button(confirm, prompt.kind)));
 
     // Instant presence boundary: the sheet animates inside it, the scrim fades beside it.
     Some(
@@ -153,6 +171,16 @@ pub(crate) fn delete_body(s: &Fnav, prompt: &Prompt) -> String {
     }
 }
 
+/// The conflict copy: how many destinations are taken, and the three ways past it.
+fn conflict_body(prompt: &Prompt) -> String {
+    match prompt.targets.len() {
+        1 => "1 item already exists here. Overwrite it, skip it, or keep both.".to_owned(),
+        count => {
+            format!("{count} items already exist here. Overwrite them, skip them, or keep both.")
+        }
+    }
+}
+
 fn cancel_button() -> El {
     el().h(36.0)
         .px(16.0)
@@ -190,4 +218,23 @@ fn confirm_button(confirm: &'static str, kind: PromptKind) -> El {
     button
         .child(text(confirm).font(BUTTON).color(Color::BLACK))
         .on_press(|s| submit_prompt(s))
+}
+
+/// A conflict choice: closes the prompt and reruns the paste with that answer.
+fn choice_button(label: &'static str, conflict: Conflict) -> El {
+    el().h(36.0)
+        .px(16.0)
+        .radius(8.0)
+        .center()
+        .border(1.0, CANCEL_BORDER)
+        .hover(oklch(1.0, 0.0, 0.0).alpha(0.04))
+        .press(oklch(1.0, 0.0, 0.0).alpha(0.07))
+        .press_scale(0.97)
+        .role("button")
+        .label(label)
+        .child(text(label).font(BUTTON).color(TEXT))
+        .on_press(move |s: &mut Fnav| {
+            s.prompt = None;
+            paste_with(s, conflict);
+        })
 }

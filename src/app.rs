@@ -144,6 +144,8 @@ pub(crate) enum PromptKind {
     NewFolder,
     Rename,
     Delete,
+    /// A paste found taken destinations; the clipboard is kept until a choice is made.
+    Conflict,
     /// The settings dialog's reset-all confirmation; it changes nothing about the file list.
     ResetSettings,
 }
@@ -873,14 +875,22 @@ pub(crate) fn apply_listing(s: &mut Fnav, listing: Listing) -> bool {
     true
 }
 
-/// Lands a finished operation: errors report and keep the clipboard, successes land the
-/// selection and clear a used cut. The caller refreshes either way, since a batch that failed
-/// halfway still changed the folder.
+/// Lands a finished operation: errors report and keep the clipboard, conflicts open a prompt
+/// and keep it too, successes land the selection and clear a used cut. The caller refreshes
+/// either way, since a batch that failed halfway still changed the folder.
 pub(crate) fn apply_op_done(s: &mut Fnav, done: OpDone) {
     s.op_pending = false;
     s.select_after = done.select;
     if let Some(error) = done.error {
         s.error = Some(error);
+    } else if !done.conflicts.is_empty() {
+        let mut edit = TextEdit::new("");
+        edit.focused = false;
+        s.prompt = Some(Prompt {
+            kind: PromptKind::Conflict,
+            edit,
+            targets: done.conflicts,
+        });
     } else if done.cut {
         s.clip = None;
     }
