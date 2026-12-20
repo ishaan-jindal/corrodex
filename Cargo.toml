@@ -6,6 +6,7 @@ license = "GPL-3.0-only"
 description = "A native file manager written in Rust with Rune."
 
 [dependencies]
+notify = "9.0.1"
 rune = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
 
 # `cargo deb` reads this: a Linux package with the binary, the launcher entry and the icon.

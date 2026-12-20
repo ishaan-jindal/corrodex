@@ -4,7 +4,10 @@ use std::cmp::Ordering;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, SystemTime};
+
+use notify::Watcher;
 
 use crate::fuzzy;
 
@@ -209,6 +212,63 @@ pub enum Conflict {
     Skip,
     /// Land under the next free name, `name (1).ext`, `name (2).ext`, and so on.
     KeepBoth,
+}
+
+/// How long a burst of folder events settles before one change is reported.
+const SETTLE: Duration = Duration::from_millis(200);
+
+/// A watched folder: dropping it stops the watch.
+pub struct Watch {
+    /// The folder watched, so navigation restarts the watch only when it has to.
+    pub dir: PathBuf,
+    changed: Receiver<()>,
+    /// Stopping the watcher closes the event channel, which ends the settling thread.
+    _watcher: notify::RecommendedWatcher,
+}
+
+impl Watch {
+    /// Whether the folder changed since the last check, draining every pending signal.
+    pub fn changed(&mut self) -> bool {
+        let mut changed = false;
+        while self.changed.try_recv().is_ok() {
+            changed = true;
+        }
+        changed
+    }
+}
+
+/// Watches `dir`'s direct entries. `wake` runs once per settled burst of changes, to wake the
+/// UI thread for the next poll.
+pub fn watch(dir: PathBuf, wake: impl Fn() + Send + 'static) -> notify::Result<Watch> {
+    let (raw_tx, raw_rx) = mpsc::channel();
+    let mut watcher = notify::RecommendedWatcher::new(
+        move |event: notify::Result<notify::Event>| {
+            // An error event means the folder may be gone; the next scan reports it properly.
+            if event.is_ok() {
+                let _ = raw_tx.send(());
+            }
+        },
+        notify::Config::default().with_event_kinds(notify::EventKindMask::CORE),
+    )?;
+    watcher.watch(&dir, notify::RecursiveMode::NonRecursive)?;
+
+    let (tx, changed) = mpsc::channel();
+    std::thread::spawn(move || {
+        while raw_rx.recv().is_ok() {
+            // Hold the signal until the burst is quiet, so a build or a bulk copy scans once.
+            while raw_rx.recv_timeout(SETTLE).is_ok() {}
+            if tx.send(()).is_err() {
+                break;
+            }
+            wake();
+        }
+    });
+
+    Ok(Watch {
+        dir,
+        changed,
+        _watcher: watcher,
+    })
 }
 
 /// One file operation, run off the UI thread.

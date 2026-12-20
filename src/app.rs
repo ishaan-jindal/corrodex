@@ -357,6 +357,10 @@ pub(crate) struct Fnav {
     /// Paths an operation created: selected once the next listing shows them.
     pub(crate) select_after: Vec<PathBuf>,
     pub(crate) scan: Latest<Listing>,
+    /// The watch on the open folder, restarted only when the folder changes.
+    pub(crate) watch: Option<files::Watch>,
+    /// The UI waker, kept so a folder watch can wake the app after a change.
+    pub(crate) waker: Option<Waker>,
     /// Bumped whenever the rows' keys or text can change: a landed listing, a cleared size
     /// cache or a landed folder count.
     pub(crate) revision: u64,
@@ -629,9 +633,20 @@ pub(crate) fn refresh(s: &mut Fnav) {
 fn reload(s: &mut Fnav) {
     s.loading = true;
     s.error = None;
+    rewatch(s);
     let request = (s.dir.clone(), s.show_hidden);
     s.scan
         .request(request, |(dir, hidden)| files::scan(dir, hidden));
+}
+
+/// Restarts the folder watch when the open folder changed.
+fn rewatch(s: &mut Fnav) {
+    if s.watch.as_ref().is_some_and(|watch| watch.dir == s.dir) {
+        return;
+    }
+    s.watch = None;
+    let Some(waker) = s.waker.clone() else { return };
+    s.watch = files::watch(s.dir.clone(), move || waker()).ok();
 }
 
 // ── Sorting ─────────────────────────────────────────────────────────────────────────────────
@@ -843,6 +858,7 @@ pub(crate) fn setup(s: &mut Fnav, waker: Waker) {
     for slot in &mut s.stats {
         slot.latest.set_waker(waker.clone());
     }
+    s.waker = Some(waker);
     refresh(s);
 }
 
@@ -898,6 +914,13 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
             tx.set_title(format!("corrodex — {}", s.dir.display()));
             changed = true;
         }
+    }
+
+    // Another app changed the open folder: rescan, keeping the size cache and the selection.
+    if s.watch.as_mut().is_some_and(|watch| watch.changed()) {
+        reload(s);
+        request_find(s);
+        changed = true;
     }
 
     if let Some(done) = s.op.take() {
