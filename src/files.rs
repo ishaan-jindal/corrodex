@@ -198,6 +198,19 @@ pub fn clean_name(raw: &str) -> Option<String> {
     (!bad).then(|| name.to_owned())
 }
 
+/// What a paste does when a destination already exists.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Conflict {
+    /// Paste nothing and report every clashing destination, so the user can choose.
+    Ask,
+    /// Replace the existing item, file or folder, without merging.
+    Overwrite,
+    /// Leave the existing item and paste the rest.
+    Skip,
+    /// Land under the next free name, `name (1).ext`, `name (2).ext`, and so on.
+    KeepBoth,
+}
+
 /// One file operation, run off the UI thread.
 pub enum Op {
     NewFolder {
@@ -215,6 +228,7 @@ pub enum Op {
         from: Vec<PathBuf>,
         dir: PathBuf,
         cut: bool,
+        on_conflict: Conflict,
     },
 }
 
@@ -224,11 +238,18 @@ pub struct OpDone {
     pub error: Option<String>,
     /// A cut's move succeeded, so the app's clipboard should be cleared.
     pub cut: bool,
+    /// Destinations an asking paste found already taken; it pasted nothing.
+    pub conflicts: Vec<PathBuf>,
 }
 
 pub fn run_op(op: Op) -> OpDone {
     let cut = matches!(&op, Op::Paste { cut: true, .. });
-    let done = |select, error| OpDone { select, error, cut };
+    let done = |select, error| OpDone {
+        select,
+        error,
+        cut,
+        conflicts: Vec::new(),
+    };
     match op {
         Op::NewFolder { dir, name } => {
             let path = dir.join(&name);
@@ -263,13 +284,32 @@ pub fn run_op(op: Op) -> OpDone {
             }
             done(Vec::new(), error)
         }
-        Op::Paste { from, dir, cut } => {
+        Op::Paste {
+            from,
+            dir,
+            cut,
+            on_conflict,
+        } => {
+            // Ask checks every destination first: one clash holds the whole paste back, so
+            // nothing lands until the user has chosen.
+            if on_conflict == Conflict::Ask {
+                let conflicts = taken_destinations(&from, &dir);
+                if !conflicts.is_empty() {
+                    return OpDone {
+                        select: Vec::new(),
+                        error: None,
+                        cut,
+                        conflicts,
+                    };
+                }
+            }
             // Stops at the first failure; what already landed is still selected and refreshed.
             let mut select = Vec::new();
             let mut error = None;
             for path in from {
-                match paste_one(&path, &dir, cut) {
-                    Ok(to) => select.push(to),
+                match paste_one(&path, &dir, cut, on_conflict) {
+                    Ok(Some(to)) => select.push(to),
+                    Ok(None) => {}
                     Err(e) => {
                         error = Some(e);
                         break;
@@ -281,27 +321,91 @@ pub fn run_op(op: Op) -> OpDone {
     }
 }
 
-/// One item of a paste: where it landed, or why it didn't.
-fn paste_one(from: &Path, dir: &Path, cut: bool) -> Result<PathBuf, String> {
-    let Some(name) = from.file_name().map(ToOwned::to_owned) else {
+fn taken_destinations(from: &[PathBuf], dir: &Path) -> Vec<PathBuf> {
+    let mut planned: Vec<PathBuf> = Vec::new();
+    let mut taken: Vec<PathBuf> = Vec::new();
+    for path in from {
+        let Some(to) = paste_target(path, dir).filter(|to| !to.starts_with(path)) else {
+            continue;
+        };
+        if (exists(&to) || planned.contains(&to)) && !taken.contains(&to) {
+            taken.push(to.clone());
+        }
+        planned.push(to);
+    }
+    taken
+}
+
+fn paste_target(from: &Path, dir: &Path) -> Option<PathBuf> {
+    Some(dir.join(from.file_name()?))
+}
+
+fn paste_one(
+    from: &Path,
+    dir: &Path,
+    cut: bool,
+    on_conflict: Conflict,
+) -> Result<Option<PathBuf>, String> {
+    let Some(to) = paste_target(from, dir) else {
         return Err("This item can't be pasted here".into());
     };
-    let to = dir.join(name);
     if to == from {
         Err("Already in this folder".into())
     } else if to.starts_with(from) {
         Err("Can't paste a folder into itself".into())
     } else if exists(&to) {
-        Err(format!("{} already exists", to.display()))
-    } else if cut {
-        move_path(from, &to)
-            .map(|_| to.clone())
+        match on_conflict {
+            Conflict::Ask => Err(format!("{} already exists", to.display())),
+            Conflict::Skip => Ok(None),
+            Conflict::Overwrite => {
+                remove(&to).map_err(|e| format!("Can't replace {}: {e}", to.display()))?;
+                paste(from, &to, cut).map(Some)
+            }
+            Conflict::KeepBoth => {
+                let to = free_name(&to, from.is_dir());
+                paste(from, &to, cut).map(Some)
+            }
+        }
+    } else {
+        paste(from, &to, cut).map(Some)
+    }
+}
+
+fn paste(from: &Path, to: &Path, cut: bool) -> Result<PathBuf, String> {
+    if cut {
+        move_path(from, to)
+            .map(|_| to.to_path_buf())
             .map_err(|e| format!("Can't move {}: {e}", from.display()))
     } else {
-        copy_path(from, &to)
-            .map(|_| to.clone())
+        copy_path(from, to)
+            .map(|_| to.to_path_buf())
             .map_err(|e| format!("Can't copy {}: {e}", from.display()))
     }
+}
+
+fn free_name(path: &Path, folder: bool) -> PathBuf {
+    let Some(name) = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+    else {
+        return path.to_path_buf();
+    };
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let split = match name.rfind('.') {
+        Some(dot) if !folder && dot > 0 => Some(dot),
+        _ => None,
+    };
+    let (stem, ext) = match split {
+        Some(dot) => (&name[..dot], &name[dot..]),
+        None => (name.as_str(), ""),
+    };
+    let mut candidate = path.to_path_buf();
+    let mut n = 0;
+    while exists(&candidate) {
+        n += 1;
+        candidate = dir.join(format!("{stem} ({n}){ext}"));
+    }
+    candidate
 }
 
 fn exists(path: &Path) -> bool {
@@ -501,6 +605,7 @@ mod tests {
             from: vec![dir.join("b.txt")],
             dir: renamed.clone(),
             cut: false,
+            on_conflict: Conflict::Ask,
         });
         assert!(done.error.is_none());
         assert!(renamed.join("b.txt").is_file());
@@ -510,6 +615,7 @@ mod tests {
             from: vec![dir.join("cut.txt")],
             dir: renamed.clone(),
             cut: true,
+            on_conflict: Conflict::Ask,
         });
         assert!(done.error.is_none() && done.cut);
         assert_eq!(done.select, vec![renamed.join("cut.txt")]);
@@ -519,6 +625,7 @@ mod tests {
             from: vec![dir.join("alpha")],
             dir: renamed.clone(),
             cut: false,
+            on_conflict: Conflict::Ask,
         });
         assert!(done.error.is_none());
         assert!(renamed.join("alpha").is_dir());
@@ -562,23 +669,254 @@ mod tests {
     }
 
     #[test]
-    fn paste_refuses_an_existing_target() {
-        let dir = temp_tree("paste-exists");
+    fn paste_asks_before_overwriting_and_touches_nothing() {
+        let dir = temp_tree("paste-ask");
         let dest = dir.join("dest");
         fs::create_dir(&dest).unwrap();
         fs::write(dest.join("b.txt"), b"keep").unwrap();
+
         let done = run_op(Op::Paste {
             from: vec![dir.join("b.txt")],
             dir: dest.clone(),
             cut: false,
+            on_conflict: Conflict::Ask,
         });
-        assert!(
-            done.error
-                .as_deref()
-                .is_some_and(|error| error.contains("already exists"))
-        );
+
+        assert!(done.error.is_none());
+        assert_eq!(done.conflicts, vec![dest.join("b.txt")]);
+        assert!(done.select.is_empty());
         assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"keep");
         assert_eq!(fs::read(dir.join("b.txt")).unwrap(), b"hello");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ask_lists_every_conflict_in_clipboard_order() {
+        let dir = temp_tree("paste-ask-many");
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("b.txt"), b"keep").unwrap();
+        fs::create_dir(dest.join("alpha")).unwrap();
+
+        let done = run_op(Op::Paste {
+            from: vec![dir.join("alpha"), dir.join("b.txt")],
+            dir: dest.clone(),
+            cut: false,
+            on_conflict: Conflict::Ask,
+        });
+
+        assert!(done.error.is_none());
+        assert_eq!(done.conflicts, vec![dest.join("alpha"), dest.join("b.txt")]);
+        assert!(done.select.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ask_treats_two_items_with_one_destination_as_a_conflict() {
+        let dir = temp_tree("paste-ask-dup");
+        let other = dir.join("other");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("b.txt"), b"second").unwrap();
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+
+        let done = run_op(Op::Paste {
+            from: vec![dir.join("b.txt"), other.join("b.txt")],
+            dir: dest.clone(),
+            cut: false,
+            on_conflict: Conflict::Ask,
+        });
+
+        assert!(done.error.is_none());
+        assert_eq!(done.conflicts, vec![dest.join("b.txt")]);
+        assert!(done.select.is_empty());
+        assert!(!dest.join("b.txt").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn paste_with_no_conflict_needs_no_choice() {
+        let dir = temp_tree("paste-free");
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+
+        let done = run_op(Op::Paste {
+            from: vec![dir.join("b.txt")],
+            dir: dest.clone(),
+            cut: false,
+            on_conflict: Conflict::Ask,
+        });
+
+        assert!(done.error.is_none());
+        assert!(done.conflicts.is_empty());
+        assert_eq!(done.select, vec![dest.join("b.txt")]);
+        assert!(dest.join("b.txt").is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn overwrite_replaces_the_file_that_was_there() {
+        let dir = temp_tree("paste-overwrite");
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("b.txt"), b"keep").unwrap();
+
+        let done = run_op(Op::Paste {
+            from: vec![dir.join("b.txt")],
+            dir: dest.clone(),
+            cut: false,
+            on_conflict: Conflict::Overwrite,
+        });
+
+        assert!(done.error.is_none());
+        assert!(done.conflicts.is_empty());
+        assert_eq!(done.select, vec![dest.join("b.txt")]);
+        assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"hello");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn overwrite_replaces_a_folder_instead_of_merging_into_it() {
+        let dir = temp_tree("paste-overwrite-folder");
+        let dest = dir.join("dest");
+        fs::create_dir_all(dest.join("alpha")).unwrap();
+        fs::write(dest.join("alpha").join("old.txt"), b"old").unwrap();
+        fs::write(dir.join("alpha").join("new.txt"), b"new").unwrap();
+
+        let done = run_op(Op::Paste {
+            from: vec![dir.join("alpha")],
+            dir: dest.clone(),
+            cut: false,
+            on_conflict: Conflict::Overwrite,
+        });
+
+        assert!(done.error.is_none());
+        assert!(dest.join("alpha").join("new.txt").is_file());
+        assert!(!dest.join("alpha").join("old.txt").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn skip_keeps_the_file_that_was_there_and_pastes_the_rest() {
+        let dir = temp_tree("paste-skip");
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("b.txt"), b"keep").unwrap();
+
+        let done = run_op(Op::Paste {
+            from: vec![dir.join("b.txt"), dir.join("alpha")],
+            dir: dest.clone(),
+            cut: false,
+            on_conflict: Conflict::Skip,
+        });
+
+        assert!(done.error.is_none());
+        assert!(done.conflicts.is_empty());
+        assert_eq!(done.select, vec![dest.join("alpha")]);
+        assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"keep");
+        assert!(dest.join("alpha").is_dir());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keep_both_lands_the_copy_under_the_next_free_name() {
+        let dir = temp_tree("paste-both");
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("b.txt"), b"keep").unwrap();
+
+        let done = run_op(Op::Paste {
+            from: vec![dir.join("b.txt")],
+            dir: dest.clone(),
+            cut: false,
+            on_conflict: Conflict::KeepBoth,
+        });
+
+        assert!(done.error.is_none());
+        assert_eq!(done.select, vec![dest.join("b (1).txt")]);
+        assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"keep");
+        assert_eq!(fs::read(dest.join("b (1).txt")).unwrap(), b"hello");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keep_both_counts_past_taken_suffixes() {
+        let dir = temp_tree("paste-both-count");
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("b.txt"), b"keep").unwrap();
+        fs::write(dest.join("b (1).txt"), b"taken").unwrap();
+
+        let done = run_op(Op::Paste {
+            from: vec![dir.join("b.txt")],
+            dir: dest.clone(),
+            cut: false,
+            on_conflict: Conflict::KeepBoth,
+        });
+
+        assert_eq!(done.select, vec![dest.join("b (2).txt")]);
+        assert_eq!(fs::read(dest.join("b (2).txt")).unwrap(), b"hello");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keep_both_treats_a_folder_name_as_one_piece() {
+        let dir = temp_tree("paste-both-folder");
+        let dest = dir.join("dest");
+        fs::create_dir_all(dest.join("v1.2")).unwrap();
+        fs::create_dir(dir.join("v1.2")).unwrap();
+
+        let done = run_op(Op::Paste {
+            from: vec![dir.join("v1.2")],
+            dir: dest.clone(),
+            cut: false,
+            on_conflict: Conflict::KeepBoth,
+        });
+
+        assert_eq!(done.select, vec![dest.join("v1.2 (1)")]);
+        assert!(dest.join("v1.2 (1)").is_dir());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keep_both_does_not_split_a_hidden_name() {
+        let dir = temp_tree("paste-both-hidden");
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join(".bashrc"), b"keep").unwrap();
+        fs::write(dir.join(".bashrc"), b"new").unwrap();
+
+        let done = run_op(Op::Paste {
+            from: vec![dir.join(".bashrc")],
+            dir: dest.clone(),
+            cut: false,
+            on_conflict: Conflict::KeepBoth,
+        });
+
+        assert_eq!(done.select, vec![dest.join(".bashrc (1)")]);
+        assert_eq!(fs::read(dest.join(".bashrc")).unwrap(), b"keep");
+        assert_eq!(fs::read(dest.join(".bashrc (1)")).unwrap(), b"new");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cut_overwrite_moves_over_the_target() {
+        let dir = temp_tree("paste-cut-over");
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("cut.txt"), b"keep").unwrap();
+        fs::write(dir.join("cut.txt"), b"new").unwrap();
+
+        let done = run_op(Op::Paste {
+            from: vec![dir.join("cut.txt")],
+            dir: dest.clone(),
+            cut: true,
+            on_conflict: Conflict::Overwrite,
+        });
+
+        assert!(done.error.is_none() && done.cut);
+        assert!(!dir.join("cut.txt").exists());
+        assert_eq!(fs::read(dest.join("cut.txt")).unwrap(), b"new");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -591,6 +929,7 @@ mod tests {
             from: vec![dir.join("alpha")],
             dir: inside.clone(),
             cut: false,
+            on_conflict: Conflict::Ask,
         });
         assert!(
             done.error
@@ -609,6 +948,7 @@ mod tests {
             from: vec![dir.join("b.txt")],
             dir: dir.clone(),
             cut: false,
+            on_conflict: Conflict::Ask,
         });
         assert!(
             done.error
@@ -631,6 +971,7 @@ mod tests {
             from: vec![dir.join("alpha")],
             dir: dest.clone(),
             cut: false,
+            on_conflict: Conflict::Ask,
         });
         assert!(done.error.is_none());
         assert_eq!(
@@ -650,6 +991,7 @@ mod tests {
             from: vec![dir.join("b.txt"), dir.join("alpha")],
             dir: dest.clone(),
             cut: false,
+            on_conflict: Conflict::Ask,
         });
         assert!(done.error.is_none());
         assert_eq!(done.select, vec![dest.join("b.txt"), dest.join("alpha")]);
@@ -666,6 +1008,7 @@ mod tests {
             from: vec![dir.join("b.txt"), dir.join("missing.txt")],
             dir: dest.clone(),
             cut: false,
+            on_conflict: Conflict::Ask,
         });
         assert!(done.error.is_some());
         assert_eq!(done.select, vec![dest.join("b.txt")]);
@@ -682,6 +1025,7 @@ mod tests {
             from: vec![dir.join("alpha")],
             dir: dest.clone(),
             cut: true,
+            on_conflict: Conflict::Ask,
         });
         assert!(done.error.is_none() && done.cut);
         assert_eq!(done.select, vec![dest.join("alpha")]);

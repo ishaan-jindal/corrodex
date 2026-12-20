@@ -949,6 +949,7 @@ fn finished_cut_clears_the_clipboard() {
         cut: true,
         error: None,
         select: vec![path.clone()],
+        conflicts: Vec::new(),
     };
     apply_op_done(&mut s, done);
     assert!(s.clip.is_none());
@@ -971,11 +972,38 @@ fn operation_error_keeps_the_clipboard_and_sets_the_error() {
         cut: true,
         error: Some("Can't paste".into()),
         select: Vec::new(),
+        conflicts: Vec::new(),
     };
     apply_op_done(&mut s, done);
     assert!(s.clip.is_some());
     assert_eq!(s.error.as_deref(), Some("Can't paste"));
     assert!(s.select_after.is_empty());
+    assert!(!s.op_pending);
+}
+
+#[test]
+fn paste_conflicts_open_a_prompt_and_keep_the_clipboard() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    s.clip = Some(Clip {
+        paths: vec![dir.join("a.txt")],
+        cut: true,
+    });
+    s.op_pending = true;
+
+    let done = OpDone {
+        cut: true,
+        error: None,
+        select: Vec::new(),
+        conflicts: vec![dir.join("a.txt"), dir.join("b.txt")],
+    };
+    apply_op_done(&mut s, done);
+
+    let prompt = s.prompt.as_ref().expect("a conflict prompt");
+    assert!(matches!(prompt.kind, PromptKind::Conflict));
+    assert_eq!(prompt.targets, vec![dir.join("a.txt"), dir.join("b.txt")]);
+    assert!(s.clip.is_some());
+    assert!(s.error.is_none());
     assert!(!s.op_pending);
 }
 
@@ -991,6 +1019,7 @@ fn select_after_lands_after_the_next_listing() {
         cut: false,
         error: None,
         select: vec![fresh.clone()],
+        conflicts: Vec::new(),
     };
     apply_op_done(&mut s, done);
     let listing = Listing {
@@ -1007,6 +1036,7 @@ fn select_after_lands_after_the_next_listing() {
         cut: false,
         error: None,
         select: vec![dir.join("vanished.txt")],
+        conflicts: Vec::new(),
     };
     apply_op_done(&mut s, done);
     let listing = Listing {
