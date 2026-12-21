@@ -17,6 +17,34 @@ pub(crate) const SIDEBAR_BREAKPOINT: f32 = 800.0;
 /// Pitch of a sidebar row.
 pub(crate) const SIDEBAR_ROW: f32 = 32.0;
 
+/// How much layout width the window gives the chrome, banded so a surface adapts to a band
+/// instead of raw points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Width {
+    /// Below [`COMPACT_BREAKPOINT`]: the tightest chrome.
+    Compact,
+    /// The desktop layout.
+    Regular,
+}
+
+/// The width below which the chrome compacts: the toolbar drops its action group, the list
+/// its Modified and Size columns, and the status bar its sort and actions.
+pub(crate) const COMPACT_BREAKPOINT: f32 = 640.0;
+
+impl Width {
+    pub(crate) fn of(points: f32) -> Self {
+        if points < COMPACT_BREAKPOINT {
+            Self::Compact
+        } else {
+            Self::Regular
+        }
+    }
+
+    pub(crate) fn compact(self) -> bool {
+        self == Self::Compact
+    }
+}
+
 // The greys, as authored in the design: every surface is neutral, no hue.
 const fn grey(v: f32) -> Color {
     Color {
@@ -84,4 +112,17 @@ pub(crate) fn theme() -> tok::Theme {
     t.press = oklcha(1.0, 0.0, 0.0, 0.07);
     t.shadow = oklcha(0.0, 0.0, 0.0, 0.55);
     t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_width_bands_at_its_breakpoint() {
+        assert_eq!(Width::of(520.0), Width::Compact);
+        assert_eq!(Width::of(COMPACT_BREAKPOINT - 1.0), Width::Compact);
+        assert_eq!(Width::of(COMPACT_BREAKPOINT), Width::Regular);
+        assert_eq!(Width::of(1120.0), Width::Regular);
+    }
 }

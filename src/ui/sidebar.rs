@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rune::{Color, El, Icon, PointerPress, Tx, col, icon, row, text};
+use rune::{Color, El, Icon, PointerPress, ScrollSpec, Tx, col, icon, row, text};
 
 use crate::app::{Fnav, SidebarTab, navigate};
 use crate::ui::icons;
@@ -71,6 +71,10 @@ pub(crate) fn sidebar(s: &Fnav, mode: SidebarMode) -> El {
         })
         .h_full()
         .fill(SIDEBAR_BG)
+        // The panel scrolls: at the minimum window height the rows run past the window.
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         .pt(16.0)
         .px(if rail { 8.0 } else { 11.0 });
     if !rail {

@@ -50,7 +50,8 @@ pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
     };
     let mut sheet = col()
         .key("prompt")
-        .w(454.0)
+        .w_frac(1.0)
+        .max_w(454.0)
         .padding(24.0)
         .radius(12.0)
         .fill(MENU_BG)
@@ -129,6 +130,7 @@ pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
         el().key("prompt-layer")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .center()
+            .px(16.0)
             .transition(Transition::none())
             .child(sheet),
     )

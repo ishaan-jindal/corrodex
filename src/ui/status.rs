@@ -6,61 +6,12 @@ use crate::actions::{copy_selected, delete_selected, is_pinned, pin_selected, re
 use crate::app::{Fnav, SortDir};
 use crate::ui::icons;
 use crate::ui::list::human_size;
-use crate::ui::theme::{META, MUTED, SECONDARY, STATUS_HEIGHT, TEXT};
+use crate::ui::theme::{META, MUTED, SECONDARY, STATUS_HEIGHT, TEXT, Width};
 use crate::ui::widgets::icon_button;
 
-pub(crate) fn status_bar(s: &Fnav) -> El {
-    let mut actions = row().gap(8.0).center_y();
-    if !s.op_pending {
-        if let Some(entry) = s.selected_entry() {
-            actions = actions
-                .child(icon_button(
-                    "Rename",
-                    &icons::PENCIL,
-                    16.0,
-                    SECONDARY,
-                    |s, _| rename_selected(s),
-                ))
-                .child(icon_button(
-                    "Copy",
-                    &icons::COPY,
-                    16.0,
-                    SECONDARY,
-                    |s, _| copy_selected(s, false),
-                ))
-                .child(icon_button(
-                    "Cut",
-                    &icons::SCISSORS,
-                    16.0,
-                    SECONDARY,
-                    |s, _| copy_selected(s, true),
-                ));
-            if entry.dir {
-                let pinned = is_pinned(s, &entry.path);
-                actions = actions.child(icon_button(
-                    if pinned {
-                        "Unpin from sidebar"
-                    } else {
-                        "Pin to sidebar"
-                    },
-                    &icons::PIN,
-                    16.0,
-                    if pinned { TEXT } else { SECONDARY },
-                    |s, _| pin_selected(s),
-                ));
-            }
-            actions = actions.child(icon_button(
-                "Delete",
-                &icons::TRASH,
-                16.0,
-                SECONDARY,
-                |s, _| delete_selected(s),
-            ));
-        }
-    }
-
+pub(crate) fn status_bar(s: &Fnav, width: Width) -> El {
     let (line, spans) = status_text(s);
-    row()
+    let mut bar = row()
         .w_full()
         .h(STATUS_HEIGHT)
         .pl(25.5)
@@ -73,14 +24,73 @@ pub(crate) fn status_bar(s: &Fnav) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
-        )
-        .child(sort_indicator(s).mr(12.0))
-        .child(actions)
+        );
+    // The count always stays; on a narrow window the sort and the actions go, both still
+    // reachable from the context menu and the shortcuts.
+    if !width.compact() {
+        bar = bar.child(sort_indicator(s).mr(12.0)).child(actions(s));
+    }
+    bar
+}
+
+/// The selected item's quick actions, if any.
+fn actions(s: &Fnav) -> El {
+    let mut actions = row().key("status-actions").gap(8.0).center_y();
+    if s.op_pending {
+        return actions;
+    }
+    let Some(entry) = s.selected_entry() else {
+        return actions;
+    };
+    actions = actions
+        .child(icon_button(
+            "Rename",
+            &icons::PENCIL,
+            16.0,
+            SECONDARY,
+            |s, _| rename_selected(s),
+        ))
+        .child(icon_button(
+            "Copy",
+            &icons::COPY,
+            16.0,
+            SECONDARY,
+            |s, _| copy_selected(s, false),
+        ))
+        .child(icon_button(
+            "Cut",
+            &icons::SCISSORS,
+            16.0,
+            SECONDARY,
+            |s, _| copy_selected(s, true),
+        ));
+    if entry.dir {
+        let pinned = is_pinned(s, &entry.path);
+        actions = actions.child(icon_button(
+            if pinned {
+                "Unpin from sidebar"
+            } else {
+                "Pin to sidebar"
+            },
+            &icons::PIN,
+            16.0,
+            if pinned { TEXT } else { SECONDARY },
+            |s, _| pin_selected(s),
+        ));
+    }
+    actions.child(icon_button(
+        "Delete",
+        &icons::TRASH,
+        16.0,
+        SECONDARY,
+        |s, _| delete_selected(s),
+    ))
 }
 
 /// The active order, small: its key and a chevron for the direction.
 fn sort_indicator(s: &Fnav) -> El {
     row()
+        .key("status-sort")
         .gap(5.0)
         .center_y()
         .child(

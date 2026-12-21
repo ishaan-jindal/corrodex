@@ -60,6 +60,44 @@ fn runtime_at(state: Fnav, size: (f32, f32)) -> Runtime<Fnav> {
     rt
 }
 
+/// A state with every surface populated: the five places, a selection, a sized and dated entry.
+fn populated(dir: &Path) -> Fnav {
+    let mut state = fnav(
+        dir.to_path_buf(),
+        vec![
+            Entry {
+                size: 2048,
+                modified: Some(SystemTime::now() - Duration::from_secs(7_200)),
+                ..entry(dir, "a.txt")
+            },
+            Entry {
+                dir: true,
+                ..entry(dir, "sub")
+            },
+        ],
+    );
+    state.places = ["Home", "Downloads", "Documents", "Desktop", "Root"]
+        .iter()
+        .map(|name| ((*name).to_owned(), dir.join(name)))
+        .collect();
+    state.selected.select(dir.join("a.txt"));
+    state
+}
+
+/// Every element's drawn rect inside the window.
+fn assert_inside(rt: &Runtime<Fnav>, width: f32, height: f32) {
+    for e in rt.elements() {
+        let [x, y, w, h] = e.rect;
+        assert!(
+            x >= -0.5 && y >= -0.5 && x + w <= width + 0.5 && y + h <= height + 0.5,
+            "{} {:?} at {:?}",
+            e.path,
+            e.key,
+            e.rect
+        );
+    }
+}
+
 fn press(rt: &mut Runtime<Fnav>, key: Key) {
     // A Command key arrives with the platform's primary modifier held, as the OS sends it:
     // Cmd on macOS, Ctrl (reported as cmd too) elsewhere.
@@ -1955,6 +1993,113 @@ fn alt_b_folds_the_sidebar_to_the_rail_and_never_hides_it() {
 
     assert!(rt.state.sidebar_expanded);
     assert_eq!(width(&rt), 216.0);
+}
+
+#[test]
+fn the_minimum_window_keeps_every_surface_inside() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime_at(populated(&dir), (520.0, 400.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    // The list keeps only Name; the other columns go together, header and rows.
+    assert!(rt.find("header-name").is_some());
+    assert!(rt.find("header-modified").is_none());
+    assert!(rt.find("header-size").is_none());
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(!texts.iter().any(|text| text == "2h"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "2.0 KB"), "{texts:?}");
+
+    // The toolbar keeps the address and the search, and drops its action group.
+    assert!(rt.find("search").is_some());
+    assert!(
+        rt.presented("address-field")
+            .is_some_and(|(rect, _)| rect[2] > 100.0),
+        "the address field keeps real width"
+    );
+    assert!(rt.find("toolbar-actions").is_none());
+
+    // The status line stays; the sort indicator and the item actions go.
+    assert!(rt.find("status-sort").is_none());
+    assert!(rt.find("status-actions").is_none());
+
+    assert_inside(&rt, 520.0, 400.0);
+}
+
+#[test]
+fn a_wide_window_shows_every_column_and_action() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime_at(populated(&dir), (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    assert!(rt.find("header-name").is_some());
+    assert!(rt.find("header-modified").is_some());
+    assert!(rt.find("header-size").is_some());
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|text| text == "2h"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "2.0 KB"), "{texts:?}");
+
+    assert!(rt.find("toolbar-actions").is_some());
+    assert!(rt.find("status-sort").is_some());
+    assert!(rt.find("status-actions").is_some());
+
+    assert_inside(&rt, 1120.0, 760.0);
+}
+
+#[test]
+fn a_crowded_sidebar_scrolls_at_the_minimum_height() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    state.places = (0..5)
+        .map(|i| (format!("Place{i}"), dir.join(format!("place{i}"))))
+        .collect();
+    state.pinned = (0..5).map(|i| dir.join(format!("pin{i}"))).collect();
+    state.recent = (0..5).map(|i| dir.join(format!("recent{i}"))).collect();
+    let mut rt = runtime_at(state, (520.0, 400.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    let last = format!("recent-{}", dir.join("recent4").display());
+    let top = |rt: &Runtime<Fnav>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(last.as_str()))
+            .expect("the last recent row")
+            .rect[1]
+    };
+    assert!(top(&rt) >= 400.0, "the last row starts below the window");
+    assert_eq!(rt.scroll_at_bottom("sidebar"), Some(false));
+
+    rt.wheel(20.0, 300.0, -10_000.0);
+    for _ in 0..8 {
+        rt.frame(1.0 / 60.0);
+    }
+
+    assert_eq!(rt.scroll_at_bottom("sidebar"), Some(true));
+    assert!(top(&rt) < 400.0, "the last row scrolled into reach");
+}
+
+#[test]
+fn the_prompt_fits_a_narrow_window() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir, Vec::new());
+    state.ui_percent = 200;
+    state.prompt = Some(crate::app::Prompt {
+        kind: PromptKind::NewFolder,
+        edit: rune::TextEdit::new(""),
+        targets: Vec::new(),
+    });
+    let mut rt = runtime_at(state, (520.0, 400.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    // At 200% zoom the 520 point window lays out as 260 points; the sheet leaves 16 a side.
+    let (rect, _) = rt.presented("prompt").expect("the prompt");
+    assert!(rect[2] <= 228.5, "{rect:?}");
+    assert!(rect[0] >= 15.5, "{rect:?}");
+    assert!(rect[0] + rect[2] <= 244.5, "{rect:?}");
+    assert!(rect[1] >= -0.5 && rect[1] + rect[3] <= 200.5, "{rect:?}");
 }
 
 #[test]
