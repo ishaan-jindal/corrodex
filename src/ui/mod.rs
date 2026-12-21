@@ -23,7 +23,25 @@ pub(crate) fn view(s: &Fnav, cx: &mut Cx<Fnav>) -> El {
     } else {
         s.ui_percent as f32 / 100.0
     });
+    // One width read per frame: the sidebar's shape follows the real window, and the
+    // breakpoints all live in `sidebar_mode`. Until the first layout lands, assume full.
+    let width = cx
+        .layout_with("root", |rect| rect[2])
+        .unwrap_or(theme::SIDEBAR_BREAKPOINT);
+    let mode = sidebar::sidebar_mode(s.sidebar_expanded, width);
+    let main = row()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(sidebar::sidebar(s, mode))
+        .child(
+            el().key("sidebar-separator")
+                .w(1.0)
+                .h_full()
+                .fill(theme::SIDEBAR_SEPARATOR),
+        );
     col()
+        .key("root")
         .w_full()
         .h_full()
         .fill(Color::BLACK)
@@ -32,15 +50,7 @@ pub(crate) fn view(s: &Fnav, cx: &mut Cx<Fnav>) -> El {
         .on_secondary_press(menu::open_background)
         .child(toolbar::toolbar(s))
         .child(el().h(1.0).w_full().fill(theme::SEPARATOR))
-        .child(
-            row()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(sidebar::sidebar(s))
-                .child(el().w(1.0).h_full().fill(theme::SIDEBAR_SEPARATOR))
-                .child(list::body(s)),
-        )
+        .child(main.child(list::body(s)))
         .child(el().h(1.0).w_full().fill(theme::SEPARATOR))
         .child(status::status_bar(s))
         .children(menu::menu_anchor(s))

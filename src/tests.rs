@@ -41,12 +41,17 @@ fn fnav(dir: PathBuf, entries: Vec<Entry>) -> Fnav {
     Fnav {
         dir,
         entries,
+        sidebar_expanded: true,
         ..Default::default()
     }
 }
 
 fn runtime(state: Fnav) -> Runtime<Fnav> {
-    let mut rt = Runtime::new(state, view, (760.0, 520.0), Env::new(true, 1.0));
+    runtime_at(state, (760.0, 520.0))
+}
+
+fn runtime_at(state: Fnav, size: (f32, f32)) -> Runtime<Fnav> {
+    let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
     rt.on_key = Some(on_key);
     // As the app opts in: modifier presses arrive as key events.
     rt.set_modifier_keys(true);
@@ -67,6 +72,17 @@ fn press(rt: &mut Runtime<Fnav>, key: Key) {
         _ => Mods::default(),
     };
     rt.key(KeyEvent { key, mods });
+    rt.frame(0.0);
+}
+
+fn press_alt(rt: &mut Runtime<Fnav>, c: char) {
+    rt.key(KeyEvent {
+        key: Key::Text(c.to_string()),
+        mods: Mods {
+            alt: true,
+            ..Mods::default()
+        },
+    });
     rt.frame(0.0);
 }
 
@@ -1668,6 +1684,7 @@ fn the_settings_file_round_trips_the_session_state() {
     state.recent = vec![dir.clone()];
     state.visits = vec![(dir.clone(), 7), (dir.join("sub"), 2)];
     state.sidebar_tab = SidebarTab::Frequent;
+    state.sidebar_expanded = false;
     state.single_click = true;
     state.ui_percent = 130;
     state.restore_session = false;
@@ -1695,6 +1712,7 @@ fn the_settings_file_round_trips_the_session_state() {
     assert_eq!(fresh.recent, vec![dir.clone()]);
     assert_eq!(fresh.visits, vec![(dir.clone(), 7), (dir.join("sub"), 2)]);
     assert_eq!(fresh.sidebar_tab, SidebarTab::Frequent);
+    assert!(!fresh.sidebar_expanded);
     assert!(fresh.single_click);
     assert_eq!(fresh.ui_percent, 130);
     assert!(!fresh.restore_session);
@@ -1821,6 +1839,7 @@ fn a_reset_restores_the_defaults_but_keeps_pins_and_recents() {
     state.single_click = true;
     state.ui_percent = 150;
     state.restore_session = false;
+    state.sidebar_expanded = false;
     state
         .keymap
         .set(Action::Copy, vec![Chord::parse("mod+k").unwrap()]);
@@ -1832,6 +1851,7 @@ fn a_reset_restores_the_defaults_but_keeps_pins_and_recents() {
     assert!(!state.single_click);
     assert_eq!(state.ui_percent, 100);
     assert!(state.restore_session);
+    assert!(state.sidebar_expanded);
     assert!(!state.keymap.is_modified(Action::Copy));
     assert_eq!(state.pinned, vec![dir.clone()]);
     assert_eq!(state.recent, vec![dir]);
@@ -1854,6 +1874,87 @@ fn the_ui_scale_steps_and_clamps() {
 
     reset_scale(&mut state);
     assert_eq!(state.ui_percent, 100);
+}
+
+#[test]
+fn a_wide_window_shows_the_full_sidebar() {
+    let dir = PathBuf::from("/corrodex/a");
+    let rt = runtime_at(fnav(dir, Vec::new()), (1120.0, 760.0));
+
+    let panel = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("sidebar"))
+        .expect("the sidebar");
+    assert_eq!(panel.rect[2], 216.0);
+    assert!(rt.find("sidebar-separator").is_some());
+
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|text| text == "PLACES"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Recent"), "{texts:?}");
+}
+
+#[test]
+fn a_narrow_window_folds_the_sidebar_into_an_icon_rail() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), Vec::new());
+    state.places = vec![("Home".to_owned(), dir.clone())];
+    state.pinned = vec![dir.clone()];
+    let rt = runtime_at(state, (520.0, 400.0));
+
+    let panel = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("sidebar"))
+        .expect("the rail");
+    assert_eq!(panel.rect[2], 48.0);
+
+    // Rows keep their keys and accessible labels; only their text is hidden.
+    let home = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("place-Home"))
+        .expect("the home row");
+    assert_eq!(home.label.as_deref(), Some("Home"));
+    let pin = format!("pin-{}", dir.display());
+    assert!(rt.find(&pin).is_some());
+
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    for hidden in ["Home", "PLACES", "PINNED", "Recent", "Frequent"] {
+        assert!(
+            !texts.iter().any(|text| text == hidden),
+            "{hidden}: {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn alt_b_folds_the_sidebar_to_the_rail_and_never_hides_it() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime_at(fnav(dir, Vec::new()), (1120.0, 760.0));
+    let width = |rt: &Runtime<Fnav>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("sidebar"))
+            .expect("the sidebar")
+            .rect[2]
+    };
+    assert_eq!(width(&rt), 216.0);
+
+    press_alt(&mut rt, 'b');
+    rt.settle_all();
+    rt.frame(0.0);
+
+    assert!(!rt.state.sidebar_expanded);
+    assert_eq!(width(&rt), 48.0);
+    assert!(rt.find("sidebar-separator").is_some());
+
+    press_alt(&mut rt, 'b');
+    rt.settle_all();
+    rt.frame(0.0);
+
+    assert!(rt.state.sidebar_expanded);
+    assert_eq!(width(&rt), 216.0);
 }
 
 #[test]

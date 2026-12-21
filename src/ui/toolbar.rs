@@ -4,7 +4,7 @@ use rune::{El, Key, KeyEvent, Tx, el, icon, row, text, text_input};
 
 use crate::actions::{
     clear_search, copy_current_path, new_folder, open_settings, open_terminal, submit_address,
-    toggle_hidden, up,
+    toggle_hidden, toggle_sidebar, up,
 };
 use crate::app::{Fnav, back, forward, refresh, request_find};
 use crate::keymap::Action;
@@ -23,6 +23,19 @@ pub(crate) fn toolbar(s: &Fnav) -> El {
             row()
                 .gap(12.0)
                 .center_y()
+                .child(
+                    icon_button(
+                        "Toggle sidebar",
+                        &icons::PANEL_LEFT,
+                        18.0,
+                        SECONDARY,
+                        |s, _| toggle_sidebar(s),
+                    )
+                    .help(format!(
+                        "Toggle sidebar  {}",
+                        s.keymap.label(Action::ToggleSidebar)
+                    )),
+                )
                 .child(icon_button(
                     "Back",
                     &icons::CHEVRON_LEFT,

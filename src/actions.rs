@@ -427,6 +427,10 @@ pub(crate) fn toggle_hidden(s: &mut Fnav) {
     refresh(s);
 }
 
+pub(crate) fn toggle_sidebar(s: &mut Fnav) {
+    s.sidebar_expanded = !s.sidebar_expanded;
+}
+
 /// Pins the selected folder to the sidebar, or unpins it.
 pub(crate) fn pin_selected(s: &mut Fnav) {
     if let Some(path) = s.selected_dir().map(Path::to_path_buf) {
@@ -681,6 +685,7 @@ pub(crate) fn reset_all(s: &mut Fnav) {
     s.single_click = false;
     s.ui_percent = 100;
     s.restore_session = true;
+    s.sidebar_expanded = true;
     s.keymap.reset_all();
     resort(s);
     refresh(s);
@@ -763,6 +768,7 @@ impl Action {
             },
             Action::Pin => pin_selected(s),
             Action::ToggleHidden => toggle_hidden(s),
+            Action::ToggleSidebar => toggle_sidebar(s),
             Action::Refresh => refresh(s),
             Action::Search => focus_search(s),
             Action::CycleSort => cycle_sort(s),

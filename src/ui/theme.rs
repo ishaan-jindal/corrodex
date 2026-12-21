@@ -10,6 +10,10 @@ pub(crate) const HEADER_HEIGHT: f32 = 32.0;
 pub(crate) const TOOLBAR_HEIGHT: f32 = 56.0;
 pub(crate) const STATUS_HEIGHT: f32 = 44.0;
 pub(crate) const SIDEBAR_WIDTH: f32 = 216.0;
+/// The icon-only rail the sidebar folds into below [`SIDEBAR_BREAKPOINT`].
+pub(crate) const SIDEBAR_RAIL_WIDTH: f32 = 48.0;
+/// The window width below which the sidebar shows as the rail instead of the full panel.
+pub(crate) const SIDEBAR_BREAKPOINT: f32 = 800.0;
 /// Pitch of a sidebar row.
 pub(crate) const SIDEBAR_ROW: f32 = 32.0;
 

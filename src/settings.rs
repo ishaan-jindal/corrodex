@@ -24,6 +24,7 @@ pub(crate) struct Settings {
     pub(crate) sort_descending: bool,
     pub(crate) folders_first: bool,
     pub(crate) sidebar_tab: String,
+    pub(crate) sidebar_expanded: bool,
     pub(crate) pinned: Vec<PathBuf>,
     pub(crate) recent: Vec<PathBuf>,
     /// How often each folder was opened, for the sidebar's Frequent list.
@@ -45,6 +46,7 @@ impl Default for Settings {
             sort_descending: false,
             folders_first: true,
             sidebar_tab: "recent".into(),
+            sidebar_expanded: true,
             pinned: Vec::new(),
             recent: Vec::new(),
             visits: Vec::new(),
@@ -182,6 +184,9 @@ impl Settings {
                 )),
             }
         }
+        settings.sidebar_expanded = values
+            .boolean("sidebar.expanded", &mut warnings)
+            .unwrap_or(true);
         settings.pinned = values
             .paths("sidebar.pinned", &mut warnings)
             .unwrap_or_default();
@@ -262,6 +267,7 @@ impl Settings {
 
         out.push_str("\n[sidebar]\n");
         set(&mut out, "tab", quote(&self.sidebar_tab));
+        set(&mut out, "expanded", self.sidebar_expanded.to_string());
         set(&mut out, "pinned", list(&self.pinned));
         set(&mut out, "recent", list(&self.recent));
         let frequent: Vec<PathBuf> = self.visits.iter().map(|(path, _)| path.clone()).collect();
@@ -593,6 +599,7 @@ mod tests {
             sort_descending: true,
             folders_first: false,
             sidebar_tab: "frequent".into(),
+            sidebar_expanded: false,
             pinned: vec![PathBuf::from("/home/a"), PathBuf::from("/home/b c")],
             recent: vec![PathBuf::from("/home/a")],
             visits: vec![(PathBuf::from("/home/a"), 3), (PathBuf::from("/home/c"), 1)],
@@ -608,6 +615,21 @@ mod tests {
         let (read, warnings) = Settings::parse(&settings.render());
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(read, settings);
+    }
+
+    #[test]
+    fn the_sidebar_expanded_state_round_trips() {
+        let settings = Settings {
+            sidebar_expanded: false,
+            ..Settings::default()
+        };
+        let (read, warnings) = Settings::parse(&settings.render());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!read.sidebar_expanded);
+        assert!(
+            Settings::default().sidebar_expanded,
+            "the sidebar starts expanded"
+        );
     }
 
     #[test]
