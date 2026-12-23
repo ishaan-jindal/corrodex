@@ -43,22 +43,18 @@ coverage table below map it back to the Rust code.
 
 ## Current result
 
-`NoLoss` is **violated at the sync commit** - a real finding, not a modeling
-error:
+`NoLoss` and `AskConflictIsReadOnly` both hold.
 
-- `src/files.rs`, `paste_one`'s `Conflict::Overwrite` arm (lines 360-362):
-  `remove(&to)?` deletes the existing destination, and only then does
-  `paste(from, &to, cut)` run. If that paste fails - the source vanished, a
-  permission error, a disk-full copy - the old destination is already gone and
-  nothing replaced it.
-- TLC's shortest trace: a destination exists; mode is overwrite; the paste is
-  cut or copy; `OverwriteRemove` removes it; `PasteFails` ends the paste.
-- A fix would land the replacement before destroying the old item (copy to a
-  temporary sibling, then rename it over the destination), not remove first.
-  Do not silence this by weakening `NoLoss`; if the behavior is accepted, say
-  so here with the reason.
-
-`AskConflictIsReadOnly` holds.
+- `src/files.rs`, `paste_one`'s `Conflict::Overwrite` arm: the existing target
+  is renamed to a free sibling (`free_name`) instead of removed, then the paste
+  runs, and only then is the aside dropped (best effort). A failed paste
+  renames the aside back; if that restore fails, the error names the path where
+  the old item now lives. The destination is never destroyed before its
+  replacement lands.
+- TLC explores `OverwriteArchive`, then `PasteOkDropAside` /
+  `PasteOkKeepAside` or `PasteFailsRestore` / `PasteFailsRestoreFails` (and the
+  `PasteCutRemoveFails*` variants). The held item stays in `content` at `aside`
+  until it is dropped into `replaced` or restored.
 
 ## Covered code
 
@@ -67,14 +63,14 @@ Confirmed to describe the code at commit
 
 | Rust (src/files.rs) | Model |
 | --- | --- |
-| `run_op`'s `Op::Paste` arm (287-321) | `PrecheckDone`, the paste loop, `PasteLoopDone`, `Done` |
-| `taken_destinations` (324-337) | `PrecheckItem` |
-| `paste_target` (339-341) | `To` |
-| `paste_one` (343-372) | `PasteSame`, `PasteIntoSelf`, `PasteAskTaken`, `PasteSkip`, `OverwriteRemove`, `OverwriteRemoveFails`, `Target` |
-| `free_name` (386-409) | `FreeAt` over the scenario's `Keep` |
-| `exists` (411-413) | `content[p] # None` |
-| `remove` (415-422) | `OverwriteRemove` / `OverwriteRemoveFails` |
-| `paste` (374-384), `move_path` (425-434), `copy_path` (438-460) | `PasteOk`, `PasteCutRemoveFails`, `PasteFails` |
+| `run_op`'s `Op::Paste` arm | `PrecheckDone`, the paste loop, `PasteLoopDone`, `Done` |
+| `taken_destinations` | `PrecheckItem` |
+| `paste_target` | `To` |
+| `paste_one` | `PasteSame`, `PasteIntoSelf`, `PasteAskTaken`, `PasteSkip`, `OverwriteArchive`, `OverwriteArchiveFails`, `PasteOk`, `PasteOkDropAside`, `PasteOkKeepAside`, `PasteFails`, `PasteFailsRestore`, `PasteFailsRestoreFails`, `PasteCutRemoveFails`, `PasteCutRemoveFailsRestore`, `PasteCutRemoveFailsKeepAside`, `Target` |
+| `free_name` | `FreeAt` over the scenario's `Keep` |
+| `exists` | `content[p] # None` |
+| `remove` | `PasteOkDropAside` / `PasteOkKeepAside` |
+| `paste`, `move_path`, `copy_path` | `PasteOk`, `PasteCutRemoveFails`, `PasteFails` |
 
 Not covered: the `NewFolder`, `Rename` and `Delete` arms, scanning, searching,
 folder sizes, and the UI layer.

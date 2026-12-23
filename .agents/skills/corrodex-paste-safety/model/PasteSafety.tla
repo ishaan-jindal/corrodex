@@ -54,11 +54,14 @@ VARIABLES
     idx,      \* the clipboard item being handled
     planned,  \* taken_destinations' planned list, as a set
     taken,    \* taken_destinations' taken list
-    victim,   \* the token an overwrite removed, until its paste lands
+    aside,    \* where an overwrite holds the old target, until it is dropped or restored
     replaced, \* tokens destroyed by a paste that did land
     select    \* OpDone.select
 
-vars == <<initial, content, mode, cut, pc, idx, planned, taken, victim, replaced, select>>
+\* aside's "nothing held" value. It is not one of Paths.
+NoPath == "none"
+
+vars == <<initial, content, mode, cut, pc, idx, planned, taken, aside, replaced, select>>
 
 Init ==
     /\ initial \in InitialChoices
@@ -69,7 +72,7 @@ Init ==
     /\ idx = 1
     /\ planned = {}
     /\ taken = {}
-    /\ victim = None
+    /\ aside = NoPath
     /\ replaced = {}
     /\ select = {}
 
@@ -87,7 +90,7 @@ PrecheckItem ==
           ELSE /\ planned' = planned \cup {to}
                /\ taken' = taken \cup (IF content[to] # None \/ to \in planned THEN {to} ELSE {})
        /\ idx' = idx + 1
-       /\ UNCHANGED <<initial, content, mode, cut, pc, victim, replaced, select>>
+       /\ UNCHANGED <<initial, content, mode, cut, pc, aside, replaced, select>>
 
 \* The loop ends: conflicts hold the whole paste back, otherwise paste_one runs.
 PrecheckDone ==
@@ -96,7 +99,7 @@ PrecheckDone ==
     /\ IF taken = {}
        THEN pc' = "paste" /\ idx' = 1
        ELSE pc' = "done" /\ idx' = idx
-    /\ UNCHANGED <<initial, content, mode, cut, planned, taken, victim, replaced, select>>
+    /\ UNCHANGED <<initial, content, mode, cut, planned, taken, aside, replaced, select>>
 
 \* Only Conflict::Ask runs the checks above.
 SkipPrecheck ==
@@ -104,7 +107,7 @@ SkipPrecheck ==
     /\ mode # "ask"
     /\ pc' = "paste"
     /\ idx' = 1
-    /\ UNCHANGED <<initial, content, mode, cut, planned, taken, victim, replaced, select>>
+    /\ UNCHANGED <<initial, content, mode, cut, planned, taken, aside, replaced, select>>
 
 \* -- paste_one -------------------------------------------------------------
 \* `if to == from` and `else if to.starts_with(from)` stop the loop untouched.
@@ -115,7 +118,7 @@ PasteSame ==
     /\ idx <= Len(Src)
     /\ Src[idx] = To[idx]
     /\ pc' = "done"
-    /\ UNCHANGED <<initial, content, mode, cut, idx, planned, taken, victim, replaced, select>>
+    /\ UNCHANGED <<initial, content, mode, cut, idx, planned, taken, aside, replaced, select>>
 
 PasteIntoSelf ==
     /\ pc = "paste"
@@ -123,7 +126,7 @@ PasteIntoSelf ==
     /\ Src[idx] # To[idx]
     /\ IsPrefix(Src[idx], To[idx])
     /\ pc' = "done"
-    /\ UNCHANGED <<initial, content, mode, cut, idx, planned, taken, victim, replaced, select>>
+    /\ UNCHANGED <<initial, content, mode, cut, idx, planned, taken, aside, replaced, select>>
 
 \* -- the destination is taken ----------------------------------------------
 \* Conflict::Ask reports it (only reachable when the precheck let it through).
@@ -134,7 +137,7 @@ PasteAskTaken ==
     /\ mode = "ask"
     /\ content[To[idx]] # None
     /\ pc' = "done"
-    /\ UNCHANGED <<initial, content, mode, cut, idx, planned, taken, victim, replaced, select>>
+    /\ UNCHANGED <<initial, content, mode, cut, idx, planned, taken, aside, replaced, select>>
 
 \* Conflict::Skip leaves it and pastes the rest.
 PasteSkip ==
@@ -144,58 +147,100 @@ PasteSkip ==
     /\ mode = "skip"
     /\ content[To[idx]] # None
     /\ idx' = idx + 1
-    /\ UNCHANGED <<initial, content, mode, cut, pc, planned, taken, victim, replaced, select>>
-
-\* Conflict::Overwrite: `remove(&to)?` succeeds, and the old token is held.
-OverwriteRemove ==
-    /\ pc = "paste"
-    /\ idx <= Len(Src)
-    /\ Reachable(idx)
-    /\ mode = "overwrite"
-    /\ victim = None
-    /\ content[To[idx]] # None
-    /\ content' = [content EXCEPT ![To[idx]] = None]
-    /\ victim' = content[To[idx]]
-    /\ UNCHANGED <<initial, mode, cut, pc, idx, planned, taken, replaced, select>>
-
-\* ... or the remove fails, and the paste ends with an error.
-OverwriteRemoveFails ==
-    /\ pc = "paste"
-    /\ idx <= Len(Src)
-    /\ Reachable(idx)
-    /\ mode = "overwrite"
-    /\ victim = None
-    /\ content[To[idx]] # None
-    /\ pc' = "done"
-    /\ UNCHANGED <<initial, content, mode, cut, idx, planned, taken, victim, replaced, select>>
+    /\ UNCHANGED <<initial, content, mode, cut, pc, planned, taken, aside, replaced, select>>
 
 \* free_name: the first candidate that does not exist. The last one is reserved.
 RECURSIVE FreeAt(_, _)
 FreeAt(i, n) ==
     IF content[Keep[i][n]] = None THEN Keep[i][n] ELSE FreeAt(i, n + 1)
 
+\* Conflict::Overwrite: the old target is renamed to a free sibling, not removed:
+\* `fs::rename(&to, &free_name(&to, from.is_dir()))`. The token is held at aside.
+OverwriteArchive ==
+    LET i == idx
+        a == FreeAt(i, 1)
+    IN /\ pc = "paste"
+       /\ idx <= Len(Src)
+       /\ Reachable(idx)
+       /\ mode = "overwrite"
+       /\ aside = NoPath
+       /\ content[To[idx]] # None
+       /\ content' = [content EXCEPT ![a] = content[To[idx]], ![To[idx]] = None]
+       /\ aside' = a
+       /\ UNCHANGED <<initial, mode, cut, pc, idx, planned, taken, replaced, select>>
+
+\* ... or the rename fails, and the paste ends with the target untouched.
+OverwriteArchiveFails ==
+    /\ pc = "paste"
+    /\ idx <= Len(Src)
+    /\ Reachable(idx)
+    /\ mode = "overwrite"
+    /\ aside = NoPath
+    /\ content[To[idx]] # None
+    /\ pc' = "done"
+    /\ UNCHANGED <<initial, content, mode, cut, idx, planned, taken, aside, replaced, select>>
+
 \* The path this paste writes: `to`, or free_name's pick under KeepBoth.
 Target(i) ==
     IF mode = "keep" /\ content[To[i]] # None THEN FreeAt(i, 1) ELSE To[i]
 
 \* -- paste / move_path / copy_path ------------------------------------------
-\* The paste lands: copy writes Copy, a cut moves the source token.
+\* The paste lands with nothing held aside: copy writes Copy, a cut moves the
+\* source token.
 PasteOk ==
     LET t == Target(idx)
         src == Src[idx]
     IN /\ pc = "paste"
        /\ idx <= Len(Src)
        /\ Reachable(idx)
+       /\ aside = NoPath
        /\ content[src] # None
        /\ content[t] = None
        /\ IF cut
           THEN content' = [content EXCEPT ![t] = content[src], ![src] = None]
           ELSE content' = [content EXCEPT ![t] = Copy]
        /\ select' = select \cup {t}
-       /\ replaced' = IF victim = None THEN replaced ELSE replaced \cup {victim}
-       /\ victim' = None
+       /\ idx' = idx + 1
+       /\ UNCHANGED <<initial, mode, cut, pc, planned, taken, aside, replaced>>
+
+\* The paste lands with an old item held aside, and `remove(&aside)` drops it.
+PasteOkDropAside ==
+    LET t == Target(idx)
+        src == Src[idx]
+        landed == IF cut
+                  THEN [content EXCEPT ![t] = content[src], ![src] = None]
+                  ELSE [content EXCEPT ![t] = Copy]
+    IN /\ pc = "paste"
+       /\ idx <= Len(Src)
+       /\ Reachable(idx)
+       /\ aside # NoPath
+       /\ content[aside] # None
+       /\ content[src] # None
+       /\ content[t] = None
+       /\ content' = [landed EXCEPT ![aside] = None]
+       /\ replaced' = replaced \cup {content[aside]}
+       /\ select' = select \cup {t}
+       /\ aside' = NoPath
        /\ idx' = idx + 1
        /\ UNCHANGED <<initial, mode, cut, pc, planned, taken>>
+
+\* ... or the best-effort remove fails, and the old item is left at aside.
+PasteOkKeepAside ==
+    LET t == Target(idx)
+        src == Src[idx]
+    IN /\ pc = "paste"
+       /\ idx <= Len(Src)
+       /\ Reachable(idx)
+       /\ aside # NoPath
+       /\ content[src] # None
+       /\ content[t] = None
+       /\ IF cut
+          THEN content' = [content EXCEPT ![t] = content[src], ![src] = None]
+          ELSE content' = [content EXCEPT ![t] = Copy]
+       /\ select' = select \cup {t}
+       /\ aside' = NoPath
+       /\ idx' = idx + 1
+       /\ UNCHANGED <<initial, mode, cut, pc, planned, taken, replaced>>
 
 \* A cross-device move's copy landed but removing the source failed: both stay.
 PasteCutRemoveFails ==
@@ -203,28 +248,89 @@ PasteCutRemoveFails ==
     IN /\ pc = "paste"
        /\ idx <= Len(Src)
        /\ Reachable(idx)
+       /\ aside = NoPath
        /\ cut
        /\ content[Src[idx]] # None
        /\ content[t] = None
        /\ content' = [content EXCEPT ![t] = Copy]
        /\ pc' = "done"
-       /\ UNCHANGED <<initial, mode, cut, idx, planned, taken, victim, replaced, select>>
+       /\ UNCHANGED <<initial, mode, cut, idx, planned, taken, aside, replaced, select>>
 
-\* The paste fails: rename, copy or the source's metadata. Nothing lands.
+\* Same, with an old item held aside: the rename back over the copy succeeds.
+PasteCutRemoveFailsRestore ==
+    LET t == Target(idx)
+    IN /\ pc = "paste"
+       /\ idx <= Len(Src)
+       /\ Reachable(idx)
+       /\ aside # NoPath
+       /\ content[aside] # None
+       /\ cut
+       /\ content[Src[idx]] # None
+       /\ content[t] = None
+       /\ content' = [content EXCEPT ![t] = content[aside], ![aside] = None]
+       /\ aside' = NoPath
+       /\ pc' = "done"
+       /\ UNCHANGED <<initial, mode, cut, idx, planned, taken, replaced, select>>
+
+\* ... or the rename back fails (the landed copy is in the way), so both stay.
+PasteCutRemoveFailsKeepAside ==
+    LET t == Target(idx)
+    IN /\ pc = "paste"
+       /\ idx <= Len(Src)
+       /\ Reachable(idx)
+       /\ aside # NoPath
+       /\ cut
+       /\ content[Src[idx]] # None
+       /\ content[t] = None
+       /\ content' = [content EXCEPT ![t] = Copy]
+       /\ aside' = NoPath
+       /\ pc' = "done"
+       /\ UNCHANGED <<initial, mode, cut, idx, planned, taken, replaced, select>>
+
+\* The paste fails with nothing held aside: rename, copy or the source's
+\* metadata. Nothing lands.
 PasteFails ==
     /\ pc = "paste"
     /\ idx <= Len(Src)
     /\ Reachable(idx)
+    /\ aside = NoPath
     /\ content[Target(idx)] = None
     /\ pc' = "done"
-    /\ UNCHANGED <<initial, content, mode, cut, idx, planned, taken, victim, replaced, select>>
+    /\ UNCHANGED <<initial, content, mode, cut, idx, planned, taken, aside, replaced, select>>
+
+\* The paste fails with an old item held aside, and the rename back succeeds.
+PasteFailsRestore ==
+    LET t == Target(idx)
+    IN /\ pc = "paste"
+       /\ idx <= Len(Src)
+       /\ Reachable(idx)
+       /\ aside # NoPath
+       /\ content[aside] # None
+       /\ content[t] = None
+       /\ content' = [content EXCEPT ![t] = content[aside], ![aside] = None]
+       /\ aside' = NoPath
+       /\ pc' = "done"
+       /\ UNCHANGED <<initial, mode, cut, idx, planned, taken, replaced, select>>
+
+\* ... or the rename back fails, and the old item stays at aside (the error names it).
+PasteFailsRestoreFails ==
+    LET t == Target(idx)
+    IN /\ pc = "paste"
+       /\ idx <= Len(Src)
+       /\ Reachable(idx)
+       /\ aside # NoPath
+       /\ content[aside] # None
+       /\ content[t] = None
+       /\ aside' = NoPath
+       /\ pc' = "done"
+       /\ UNCHANGED <<initial, content, mode, cut, idx, planned, taken, replaced, select>>
 
 \* `for path in from` ends: the paste is over.
 PasteLoopDone ==
     /\ pc = "paste"
     /\ idx > Len(Src)
     /\ pc' = "done"
-    /\ UNCHANGED <<initial, content, mode, cut, idx, planned, taken, victim, replaced, select>>
+    /\ UNCHANGED <<initial, content, mode, cut, idx, planned, taken, aside, replaced, select>>
 
 Done ==
     /\ pc = "done"
@@ -233,8 +339,10 @@ Done ==
 Next ==
     PrecheckItem \/ PrecheckDone \/ SkipPrecheck
     \/ PasteSame \/ PasteIntoSelf \/ PasteAskTaken \/ PasteSkip
-    \/ OverwriteRemove \/ OverwriteRemoveFails
-    \/ PasteOk \/ PasteCutRemoveFails \/ PasteFails
+    \/ OverwriteArchive \/ OverwriteArchiveFails
+    \/ PasteOk \/ PasteOkDropAside \/ PasteOkKeepAside
+    \/ PasteCutRemoveFails \/ PasteCutRemoveFailsRestore \/ PasteCutRemoveFailsKeepAside
+    \/ PasteFails \/ PasteFailsRestore \/ PasteFailsRestoreFails
     \/ PasteLoopDone
     \/ Done
 
@@ -242,8 +350,9 @@ Spec == Init /\ [][Next]_vars
 
 \* -- What must hold --------------------------------------------------------
 \* No content that existed before the paste is gone without a landed replacement.
-\* Checked once the paste is over: while it runs, an Overwrite holds the removed
-\* token aside, and a paste that lands puts its replacement in place.
+\* Checked once the paste is over: while it runs, an Overwrite holds the old
+\* target at aside; a landed paste drops it into replaced, a failed one renames
+\* it back, and either step may fail and leave the token at aside.
 NoLoss ==
     pc = "done" =>
         \A p \in initial :
