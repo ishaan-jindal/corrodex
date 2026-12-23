@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
+### Added
+
+- Live refresh of the listing when the open folder changes on disk.
+- Conflict handling when pasting over existing names: overwrite, skip or
+  keep both, asked once for the whole batch.
+- Cut and copy in the row context menu.
+- A collapsible sidebar that folds to an icon rail, and layout bands that
+  fit the toolbar, list and status bar to the window width.
+
+### Fixed
+
+- Overwriting an item no longer loses it when the paste fails midway.
+- A batch that targets the same name twice asks instead of silently
+  clobbering one copy.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
