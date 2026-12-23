@@ -41,18 +41,59 @@ fn fnav(dir: PathBuf, entries: Vec<Entry>) -> Fnav {
     Fnav {
         dir,
         entries,
+        sidebar_prefers_full: true,
         ..Default::default()
     }
 }
 
 fn runtime(state: Fnav) -> Runtime<Fnav> {
-    let mut rt = Runtime::new(state, view, (760.0, 520.0), Env::new(true, 1.0));
+    runtime_at(state, (760.0, 520.0))
+}
+
+fn runtime_at(state: Fnav, size: (f32, f32)) -> Runtime<Fnav> {
+    let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
     rt.on_key = Some(on_key);
     // As the app opts in: modifier presses arrive as key events.
     rt.set_modifier_keys(true);
     rt.poll = Some(crate::app::poll);
     rt.frame(0.0);
     rt
+}
+
+fn populated(dir: &Path) -> Fnav {
+    let mut state = fnav(
+        dir.to_path_buf(),
+        vec![
+            Entry {
+                size: 2048,
+                modified: Some(SystemTime::now() - Duration::from_secs(7_200)),
+                ..entry(dir, "a.txt")
+            },
+            Entry {
+                dir: true,
+                ..entry(dir, "sub")
+            },
+        ],
+    );
+    state.places = ["Home", "Downloads", "Documents", "Desktop", "Root"]
+        .iter()
+        .map(|name| ((*name).to_owned(), dir.join(name)))
+        .collect();
+    state.selected.select(dir.join("a.txt"));
+    state
+}
+
+fn assert_inside(rt: &Runtime<Fnav>, width: f32, height: f32) {
+    for e in rt.elements() {
+        let [x, y, w, h] = e.rect;
+        assert!(
+            x >= -0.5 && y >= -0.5 && x + w <= width + 0.5 && y + h <= height + 0.5,
+            "{} {:?} at {:?}",
+            e.path,
+            e.key,
+            e.rect
+        );
+    }
 }
 
 fn press(rt: &mut Runtime<Fnav>, key: Key) {
@@ -67,6 +108,17 @@ fn press(rt: &mut Runtime<Fnav>, key: Key) {
         _ => Mods::default(),
     };
     rt.key(KeyEvent { key, mods });
+    rt.frame(0.0);
+}
+
+fn press_alt(rt: &mut Runtime<Fnav>, c: char) {
+    rt.key(KeyEvent {
+        key: Key::Text(c.to_string()),
+        mods: Mods {
+            alt: true,
+            ..Mods::default()
+        },
+    });
     rt.frame(0.0);
 }
 
@@ -1668,6 +1720,7 @@ fn the_settings_file_round_trips_the_session_state() {
     state.recent = vec![dir.clone()];
     state.visits = vec![(dir.clone(), 7), (dir.join("sub"), 2)];
     state.sidebar_tab = SidebarTab::Frequent;
+    state.sidebar_prefers_full = false;
     state.single_click = true;
     state.ui_percent = 130;
     state.restore_session = false;
@@ -1695,6 +1748,7 @@ fn the_settings_file_round_trips_the_session_state() {
     assert_eq!(fresh.recent, vec![dir.clone()]);
     assert_eq!(fresh.visits, vec![(dir.clone(), 7), (dir.join("sub"), 2)]);
     assert_eq!(fresh.sidebar_tab, SidebarTab::Frequent);
+    assert!(!fresh.sidebar_prefers_full);
     assert!(fresh.single_click);
     assert_eq!(fresh.ui_percent, 130);
     assert!(!fresh.restore_session);
@@ -1821,6 +1875,7 @@ fn a_reset_restores_the_defaults_but_keeps_pins_and_recents() {
     state.single_click = true;
     state.ui_percent = 150;
     state.restore_session = false;
+    state.sidebar_prefers_full = false;
     state
         .keymap
         .set(Action::Copy, vec![Chord::parse("mod+k").unwrap()]);
@@ -1832,6 +1887,7 @@ fn a_reset_restores_the_defaults_but_keeps_pins_and_recents() {
     assert!(!state.single_click);
     assert_eq!(state.ui_percent, 100);
     assert!(state.restore_session);
+    assert!(state.sidebar_prefers_full);
     assert!(!state.keymap.is_modified(Action::Copy));
     assert_eq!(state.pinned, vec![dir.clone()]);
     assert_eq!(state.recent, vec![dir]);
@@ -1854,6 +1910,310 @@ fn the_ui_scale_steps_and_clamps() {
 
     reset_scale(&mut state);
     assert_eq!(state.ui_percent, 100);
+}
+
+#[test]
+fn a_wide_window_shows_the_full_sidebar() {
+    let dir = PathBuf::from("/corrodex/a");
+    let rt = runtime_at(fnav(dir, Vec::new()), (1120.0, 760.0));
+
+    let panel = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("sidebar"))
+        .expect("the sidebar");
+    assert_eq!(panel.rect[2], 216.0);
+    assert!(rt.find("sidebar-separator").is_some());
+
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|text| text == "PLACES"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Recent"), "{texts:?}");
+}
+
+#[test]
+fn a_narrow_window_folds_the_sidebar_into_an_icon_rail() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), Vec::new());
+    state.places = vec![("Home".to_owned(), dir.clone())];
+    state.pinned = vec![dir.clone()];
+    let rt = runtime_at(state, (520.0, 400.0));
+
+    let panel = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("sidebar"))
+        .expect("the rail");
+    assert_eq!(panel.rect[2], 48.0);
+
+    let home = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("place-Home"))
+        .expect("the home row");
+    assert_eq!(home.label.as_deref(), Some("Home"));
+    let pin = format!("pin-{}", dir.display());
+    assert!(rt.find(&pin).is_some());
+
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    for hidden in ["Home", "PLACES", "PINNED", "Recent", "Frequent"] {
+        assert!(
+            !texts.iter().any(|text| text == hidden),
+            "{hidden}: {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn alt_b_folds_the_sidebar_to_the_rail_and_never_hides_it() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime_at(fnav(dir, Vec::new()), (1120.0, 760.0));
+    let width = |rt: &Runtime<Fnav>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("sidebar"))
+            .expect("the sidebar")
+            .rect[2]
+    };
+    assert_eq!(width(&rt), 216.0);
+
+    press_alt(&mut rt, 'b');
+    rt.settle_all();
+    rt.frame(0.0);
+
+    assert!(!rt.state.sidebar_prefers_full);
+    assert_eq!(width(&rt), 48.0);
+    assert!(rt.find("sidebar-separator").is_some());
+
+    press_alt(&mut rt, 'b');
+    rt.settle_all();
+    rt.frame(0.0);
+
+    assert!(rt.state.sidebar_prefers_full);
+    assert_eq!(width(&rt), 216.0);
+}
+
+#[test]
+fn the_minimum_window_keeps_every_surface_inside() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime_at(populated(&dir), (520.0, 400.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    assert!(rt.find("header-name").is_some());
+    assert!(rt.find("header-modified").is_none());
+    assert!(rt.find("header-size").is_none());
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(!texts.iter().any(|text| text == "2h"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "2.0 KB"), "{texts:?}");
+
+    assert!(rt.find("search").is_some());
+    assert!(
+        rt.presented("address-field")
+            .is_some_and(|(rect, _)| rect[2] > 100.0),
+        "the address field keeps real width"
+    );
+    assert!(rt.find("toolbar-actions").is_none());
+
+    assert!(rt.find("status-sort").is_none());
+    assert!(rt.find("status-actions").is_none());
+
+    assert_inside(&rt, 520.0, 400.0);
+}
+
+#[test]
+fn a_wide_window_shows_every_column_and_action() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime_at(populated(&dir), (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    assert!(rt.find("header-name").is_some());
+    assert!(rt.find("header-modified").is_some());
+    assert!(rt.find("header-size").is_some());
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|text| text == "2h"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "2.0 KB"), "{texts:?}");
+
+    assert!(rt.find("toolbar-actions").is_some());
+    assert!(rt.find("status-sort").is_some());
+    assert!(rt.find("status-actions").is_some());
+
+    assert_inside(&rt, 1120.0, 760.0);
+}
+
+#[test]
+fn a_crowded_sidebar_scrolls_at_the_minimum_height() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    state.places = (0..5)
+        .map(|i| (format!("Place{i}"), dir.join(format!("place{i}"))))
+        .collect();
+    state.pinned = (0..5).map(|i| dir.join(format!("pin{i}"))).collect();
+    state.recent = (0..5).map(|i| dir.join(format!("recent{i}"))).collect();
+    let mut rt = runtime_at(state, (520.0, 400.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    let last = format!("recent-{}", dir.join("recent4").display());
+    let top = |rt: &Runtime<Fnav>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(last.as_str()))
+            .expect("the last recent row")
+            .rect[1]
+    };
+    assert!(top(&rt) >= 400.0, "the last row starts below the window");
+    assert_eq!(rt.scroll_at_bottom("sidebar"), Some(false));
+
+    rt.wheel(20.0, 300.0, -10_000.0);
+    for _ in 0..8 {
+        rt.frame(1.0 / 60.0);
+    }
+
+    assert_eq!(rt.scroll_at_bottom("sidebar"), Some(true));
+    assert!(top(&rt) < 400.0, "the last row scrolled into reach");
+}
+
+#[test]
+fn the_prompt_fits_a_narrow_window() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir, Vec::new());
+    state.ui_percent = 200;
+    state.prompt = Some(crate::app::Prompt {
+        kind: PromptKind::NewFolder,
+        edit: rune::TextEdit::new(""),
+        targets: Vec::new(),
+    });
+    let mut rt = runtime_at(state, (520.0, 400.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    let (rect, _) = rt.presented("prompt").expect("the prompt");
+    assert!(rect[2] <= 228.5, "{rect:?}");
+    assert!(rect[0] >= 15.5, "{rect:?}");
+    assert!(rect[0] + rect[2] <= 244.5, "{rect:?}");
+    assert!(rect[1] >= -0.5 && rect[1] + rect[3] <= 200.5, "{rect:?}");
+}
+
+#[test]
+fn the_address_field_keeps_room_for_text_at_every_width() {
+    let dir = PathBuf::from("/corrodex/a");
+    for width in [640.0, 700.0, 760.0, 799.0, 800.0] {
+        let mut rt = runtime_at(fnav(dir.clone(), Vec::new()), (width, 400.0));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let (input, _) = rt.presented("address").expect("the address input");
+        assert!(input[2] > 100.0, "width {width}: {input:?}");
+        assert_inside(&rt, width, 400.0);
+    }
+}
+
+#[test]
+fn the_zoomed_minimum_window_keeps_every_surface_inside() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = populated(&dir);
+    state.ui_percent = 200;
+    let mut rt = runtime_at(state, (520.0, 400.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    assert!(rt.find("search").is_none());
+    let (input, _) = rt.presented("address").expect("the address input");
+    assert!(input[2] > 0.0, "{input:?}");
+    for e in rt.elements() {
+        let [x, y, w, h] = e.rect;
+        assert!(x >= -0.5 && x + w <= 260.5, "{} {:?}", e.path, e.rect);
+        if !e.path.contains("sidebar") {
+            assert!(y >= -0.5 && y + h <= 200.5, "{} {:?}", e.path, e.rect);
+        }
+    }
+}
+
+#[test]
+fn the_conflict_prompt_stays_reachable_at_the_zoomed_minimum_window() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), Vec::new());
+    state.ui_percent = 200;
+    state.prompt = Some(crate::app::Prompt {
+        kind: PromptKind::Conflict,
+        edit: rune::TextEdit::new(""),
+        targets: vec![dir.join("a.txt")],
+    });
+    let mut rt = runtime_at(state, (520.0, 400.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    let button = |rt: &Runtime<Fnav>, label: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.label.as_deref() == Some(label) && e.role == "button")
+            .unwrap_or_else(|| panic!("{label}"))
+            .rect
+    };
+    for label in ["Cancel", "Skip", "Keep both", "Overwrite"] {
+        let rect = button(&rt, label);
+        assert!(
+            rect[0] >= -0.5 && rect[0] + rect[2] <= 260.5,
+            "{label}: {rect:?}"
+        );
+    }
+    assert!(button(&rt, "Overwrite")[1] > 200.0, "below the fold");
+
+    rt.wheel(130.0, 100.0, -10_000.0);
+    for _ in 0..8 {
+        rt.frame(1.0 / 60.0);
+    }
+
+    let rect = button(&rt, "Overwrite");
+    assert!(rect[1] >= -0.5 && rect[1] + rect[3] <= 200.5, "{rect:?}");
+}
+
+#[test]
+fn alt_b_hides_the_rail_on_a_narrow_window_and_brings_it_back() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime_at(fnav(dir, Vec::new()), (520.0, 400.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("sidebar").is_some());
+
+    press_alt(&mut rt, 'b');
+    rt.settle_all();
+    rt.frame(0.0);
+
+    assert!(!rt.state.sidebar_prefers_full);
+    assert!(rt.find("sidebar").is_none());
+    assert!(rt.find("sidebar-separator").is_none());
+
+    press_alt(&mut rt, 'b');
+    rt.settle_all();
+    rt.frame(0.0);
+
+    assert!(rt.state.sidebar_prefers_full);
+    assert!(rt.find("sidebar").is_some());
+}
+
+#[test]
+fn the_rail_switches_between_recent_and_frequent() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), Vec::new());
+    state.places = vec![("Home".to_owned(), dir.clone())];
+    state.recent = vec![dir.join("recent-one")];
+    state.visits = vec![(dir.join("frequent-one"), 5)];
+    let mut rt = runtime_at(state, (520.0, 400.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    let recent = format!("recent-{}", dir.join("recent-one").display());
+    let frequent = format!("frequent-{}", dir.join("frequent-one").display());
+    assert!(rt.find(&recent).is_some());
+    assert!(rt.find(&frequent).is_none());
+
+    click(&mut rt, "sidebar-tab");
+
+    assert_eq!(rt.state.sidebar_tab, SidebarTab::Frequent);
+    assert!(rt.find(&frequent).is_some());
+    assert!(rt.find(&recent).is_none());
 }
 
 #[test]

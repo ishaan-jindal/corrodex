@@ -373,6 +373,7 @@ pub(crate) struct Fnav {
     /// How often each folder was opened.
     pub(crate) visits: Vec<(PathBuf, u32)>,
     pub(crate) sidebar_tab: SidebarTab,
+    pub(crate) sidebar_prefers_full: bool,
     /// Folder counts by path, kept across navigation and cleared on an explicit refresh.
     pub(crate) sizes: HashMap<PathBuf, SizeState>,
     /// Folders waiting for a free counting slot.
@@ -557,6 +558,7 @@ pub(crate) fn apply_settings(s: &mut Fnav, loaded: &Settings) -> Vec<String> {
         folders_first: loaded.folders_first,
     };
     s.sidebar_tab = SidebarTab::from_name(&loaded.sidebar_tab).unwrap_or_default();
+    s.sidebar_prefers_full = loaded.sidebar_expanded;
     s.pinned = loaded.pinned.clone();
     s.recent = loaded.recent.clone();
     s.visits = loaded.visits.clone();
@@ -581,6 +583,7 @@ pub(crate) fn persist_state(s: &Fnav) -> Settings {
         sort_descending: s.sort.dir == SortDir::Desc,
         folders_first: s.sort.folders_first,
         sidebar_tab: s.sidebar_tab.name().to_owned(),
+        sidebar_expanded: s.sidebar_prefers_full,
         pinned: s.pinned.clone(),
         recent: s.recent.clone(),
         // Only the most frequent survive a restart; the list shows five.

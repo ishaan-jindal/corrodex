@@ -4,16 +4,18 @@ use rune::{El, Key, KeyEvent, Tx, el, icon, row, text, text_input};
 
 use crate::actions::{
     clear_search, copy_current_path, new_folder, open_settings, open_terminal, submit_address,
-    toggle_hidden, up,
+    toggle_hidden, toggle_sidebar, up,
 };
 use crate::app::{Fnav, back, forward, refresh, request_find};
 use crate::keymap::Action;
 use crate::ui::icons;
-use crate::ui::theme::{FIELD_BG, FIELD_BORDER, KEYCAP, META, MUTED, SECONDARY, TOOLBAR_HEIGHT};
+use crate::ui::theme::{
+    FIELD_BG, FIELD_BORDER, KEYCAP, META, MUTED, SECONDARY, TOOLBAR_HEIGHT, Width,
+};
 use crate::ui::widgets::icon_button;
 
-pub(crate) fn toolbar(s: &Fnav) -> El {
-    row()
+pub(crate) fn toolbar(s: &Fnav, width: Width) -> El {
+    let mut bar = row()
         .w_full()
         .h(TOOLBAR_HEIGHT)
         .pl(18.0)
@@ -23,6 +25,19 @@ pub(crate) fn toolbar(s: &Fnav) -> El {
             row()
                 .gap(12.0)
                 .center_y()
+                .child(
+                    icon_button(
+                        "Toggle sidebar",
+                        &icons::PANEL_LEFT,
+                        18.0,
+                        SECONDARY,
+                        |s, _| toggle_sidebar(s),
+                    )
+                    .help(format!(
+                        "Toggle sidebar  {}",
+                        s.keymap.label(Action::ToggleSidebar)
+                    )),
+                )
                 .child(icon_button(
                     "Back",
                     &icons::CHEVRON_LEFT,
@@ -39,67 +54,74 @@ pub(crate) fn toolbar(s: &Fnav) -> El {
                 ))
                 .child(icon_button("Up", &icons::UP, 18.0, SECONDARY, |s, _| up(s))),
         )
-        .child(address_field(s).ml(15.0).mr(6.0))
-        .child(search_field(s))
-        .child(
-            el().w(1.0)
-                .h(24.0)
-                .fill(crate::ui::theme::SEPARATOR)
-                .ml(12.0)
-                .mr(16.0),
-        )
-        .child(
-            row()
-                .gap(12.0)
-                .center_y()
-                .child(icon_button(
-                    "New folder",
-                    &icons::FOLDER_PLUS,
-                    16.0,
-                    SECONDARY,
-                    |s, _| new_folder(s),
-                ))
-                .child(icon_button(
-                    if s.show_hidden {
-                        "Hide hidden"
-                    } else {
-                        "Show hidden"
-                    },
-                    if s.show_hidden {
-                        &icons::EYE_OFF
-                    } else {
-                        &icons::EYE
-                    },
-                    16.0,
-                    SECONDARY,
-                    |s, _| toggle_hidden(s),
-                ))
-                .child(icon_button(
-                    "Refresh",
-                    &icons::ROTATE_CW,
-                    16.0,
-                    SECONDARY,
-                    |s, _| refresh(s),
-                ))
-                .child(icon_button(
-                    "Open terminal here",
-                    &icons::TERMINAL,
-                    16.0,
-                    SECONDARY,
-                    |s, _| open_terminal(s),
-                ))
-                .child(
-                    icon_button("Settings", &icons::SETTINGS, 16.0, SECONDARY, |s, _| {
-                        open_settings(s)
-                    })
-                    .help(format!("Settings  {}", s.keymap.label(Action::Settings))),
-                ),
-        )
+        .child(address_field(s, width).ml(15.0).mr(6.0));
+    if width != Width::Tiny {
+        bar = bar.child(search_field(s, width));
+    }
+    if width == Width::Large {
+        bar = bar
+            .child(
+                el().w(1.0)
+                    .h(24.0)
+                    .fill(crate::ui::theme::SEPARATOR)
+                    .ml(12.0)
+                    .mr(16.0),
+            )
+            .child(
+                row()
+                    .key("toolbar-actions")
+                    .gap(12.0)
+                    .center_y()
+                    .child(icon_button(
+                        "New folder",
+                        &icons::FOLDER_PLUS,
+                        16.0,
+                        SECONDARY,
+                        |s, _| new_folder(s),
+                    ))
+                    .child(icon_button(
+                        if s.show_hidden {
+                            "Hide hidden"
+                        } else {
+                            "Show hidden"
+                        },
+                        if s.show_hidden {
+                            &icons::EYE_OFF
+                        } else {
+                            &icons::EYE
+                        },
+                        16.0,
+                        SECONDARY,
+                        |s, _| toggle_hidden(s),
+                    ))
+                    .child(icon_button(
+                        "Refresh",
+                        &icons::ROTATE_CW,
+                        16.0,
+                        SECONDARY,
+                        |s, _| refresh(s),
+                    ))
+                    .child(icon_button(
+                        "Open terminal here",
+                        &icons::TERMINAL,
+                        16.0,
+                        SECONDARY,
+                        |s, _| open_terminal(s),
+                    ))
+                    .child(
+                        icon_button("Settings", &icons::SETTINGS, 16.0, SECONDARY, |s, _| {
+                            open_settings(s)
+                        })
+                        .help(format!("Settings  {}", s.keymap.label(Action::Settings))),
+                    ),
+            );
+    }
+    bar
 }
 
 /// The editable path: the field chrome, the copy glyph at its right edge.
-fn address_field(s: &Fnav) -> El {
-    row()
+fn address_field(s: &Fnav, width: Width) -> El {
+    let mut field = row()
         .key("address-field")
         .grow(1.0)
         .min_w(0.0)
@@ -127,20 +149,23 @@ fn address_field(s: &Fnav) -> El {
                     }
                     false
                 }),
-        )
-        .child(icon_button(
+        );
+    if width != Width::Tiny {
+        field = field.child(icon_button(
             "Copy path",
             &icons::COPY,
             16.0,
             SECONDARY,
             |s, tx| copy_current_path(s, tx),
-        ))
+        ));
+    }
+    field
 }
 
 /// The search: the search glyph, the field, and the slash keycap that focuses it.
-fn search_field(s: &Fnav) -> El {
+fn search_field(s: &Fnav, width: Width) -> El {
     row()
-        .w(210.0)
+        .w(if width == Width::Large { 210.0 } else { 160.0 })
         .h(34.0)
         .pl(15.0)
         .pr(12.0)

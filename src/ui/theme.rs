@@ -10,8 +10,34 @@ pub(crate) const HEADER_HEIGHT: f32 = 32.0;
 pub(crate) const TOOLBAR_HEIGHT: f32 = 56.0;
 pub(crate) const STATUS_HEIGHT: f32 = 44.0;
 pub(crate) const SIDEBAR_WIDTH: f32 = 216.0;
-/// Pitch of a sidebar row.
+pub(crate) const SIDEBAR_RAIL_WIDTH: f32 = 48.0;
+pub(crate) const SIDEBAR_BREAKPOINT: f32 = 800.0;
 pub(crate) const SIDEBAR_ROW: f32 = 32.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Width {
+    Tiny,
+    Small,
+    Medium,
+    Large,
+}
+
+pub(crate) const TINY_BREAKPOINT: f32 = 480.0;
+pub(crate) const COMPACT_BREAKPOINT: f32 = 640.0;
+
+impl Width {
+    pub(crate) fn of(points: f32) -> Self {
+        if points < TINY_BREAKPOINT {
+            Self::Tiny
+        } else if points < COMPACT_BREAKPOINT {
+            Self::Small
+        } else if points < SIDEBAR_BREAKPOINT {
+            Self::Medium
+        } else {
+            Self::Large
+        }
+    }
+}
 
 // The greys, as authored in the design: every surface is neutral, no hue.
 const fn grey(v: f32) -> Color {
@@ -80,4 +106,22 @@ pub(crate) fn theme() -> tok::Theme {
     t.press = oklcha(1.0, 0.0, 0.0, 0.07);
     t.shadow = oklcha(0.0, 0.0, 0.0, 0.55);
     t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_width_bands_at_its_breakpoint() {
+        assert_eq!(Width::of(260.0), Width::Tiny);
+        assert_eq!(Width::of(TINY_BREAKPOINT - 1.0), Width::Tiny);
+        assert_eq!(Width::of(TINY_BREAKPOINT), Width::Small);
+        assert_eq!(Width::of(520.0), Width::Small);
+        assert_eq!(Width::of(COMPACT_BREAKPOINT - 1.0), Width::Small);
+        assert_eq!(Width::of(COMPACT_BREAKPOINT), Width::Medium);
+        assert_eq!(Width::of(SIDEBAR_BREAKPOINT - 1.0), Width::Medium);
+        assert_eq!(Width::of(SIDEBAR_BREAKPOINT), Width::Large);
+        assert_eq!(Width::of(1120.0), Width::Large);
+    }
 }

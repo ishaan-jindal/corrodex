@@ -13,25 +13,25 @@ use crate::ui::icons;
 use crate::ui::theme::theme;
 use crate::ui::theme::{
     HEADER, HEADER_HEIGHT, LIST_NAME, META, MUTED, ROW_HEIGHT, ROW_SELECTED, SECONDARY, SEPARATOR,
-    TEXT,
+    TEXT, Width,
 };
 
-pub(crate) fn body(s: &Fnav) -> El {
+pub(crate) fn body(s: &Fnav, width: Width) -> El {
     col()
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
-        .child(header(s))
+        .child(header(s, width))
         .child(el().h(1.0).w_full().fill(SEPARATOR))
         .child(if s.rows().is_empty() {
             empty(s)
         } else {
-            rows(s)
+            rows(s, width)
         })
 }
 
-fn header(s: &Fnav) -> El {
-    row()
+fn header(s: &Fnav, width: Width) -> El {
+    let mut header = row()
         .w_full()
         .h(HEADER_HEIGHT)
         .pl(25.0)
@@ -42,14 +42,18 @@ fn header(s: &Fnav) -> El {
             sort_cell(s, "header-name", "Name", SortKey::Name)
                 .grow(1.0)
                 .min_w(0.0),
-        )
-        .child(sort_cell(s, "header-modified", "Modified", SortKey::Modified).w(120.5))
-        .child(row().w(108.0).justify_end().child(sort_cell(
-            s,
-            "header-size",
-            "Size",
-            SortKey::Size,
-        )))
+        );
+    if width >= Width::Medium {
+        header = header
+            .child(sort_cell(s, "header-modified", "Modified", SortKey::Modified).w(120.5))
+            .child(row().w(108.0).justify_end().child(sort_cell(
+                s,
+                "header-size",
+                "Size",
+                SortKey::Size,
+            )));
+    }
+    header
 }
 
 /// A column label that sorts by its column; pressing the active one flips the direction.
@@ -110,7 +114,7 @@ pub(crate) fn empty_message(s: &Fnav) -> String {
     }
 }
 
-fn rows(s: &Fnav) -> El {
+fn rows(s: &Fnav, width: Width) -> El {
     col()
         .key("scroll")
         .grow(1.0)
@@ -130,7 +134,7 @@ fn rows(s: &Fnav) -> El {
                     s.rows().len(),
                     ROW_HEIGHT,
                     |s: &Fnav, i| Cow::Owned(s.key_of(&s.rows()[i])),
-                    |s: &Fnav, i| entry_row(s, &s.rows()[i]),
+                    move |s: &Fnav, i| entry_row(s, &s.rows()[i], width),
                 )
                 // Folder counts are walked only for rows on screen; the hook runs at layout,
                 // after poll, so it also starts the work itself.
@@ -142,7 +146,7 @@ fn rows(s: &Fnav) -> El {
         )
 }
 
-fn entry_row(s: &Fnav, entry: &Entry) -> El {
+fn entry_row(s: &Fnav, entry: &Entry, width: Width) -> El {
     let t = theme();
     let selected = s.selected.contains(&entry.path);
     let name = entry.name.clone();
@@ -177,6 +181,49 @@ fn entry_row(s: &Fnav, entry: &Entry) -> El {
     } else {
         icons::file(&entry.name)
     };
+    let mut columns = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .pl(23.0)
+        .pr(25.5)
+        .pt(2.0)
+        .center_y()
+        .child(icon(glyph, 16.0).color(SECONDARY))
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .pl(12.0)
+                .child(
+                    text(name)
+                        .truncate()
+                        .help_when_truncated(tip)
+                        .font(LIST_NAME)
+                        .color(TEXT),
+                )
+                .children(
+                    parent.map(|parent| text(parent).pl(10.0).truncate().font(META).color(MUTED)),
+                ),
+        );
+    if width >= Width::Medium {
+        columns = columns
+            .child(
+                row()
+                    .w(120.5)
+                    .child(text(modified).font(META).color(SECONDARY)),
+            )
+            .child(
+                row()
+                    .w(108.0)
+                    .justify_end()
+                    .child(text(detail).font(META).color(if selected && entry.dir {
+                        TEXT
+                    } else {
+                        SECONDARY
+                    })),
+            );
+    }
     row()
         .w_full()
         .h(ROW_HEIGHT)
@@ -202,48 +249,7 @@ fn entry_row(s: &Fnav, entry: &Entry) -> El {
                 })
                 .motion(Spring::NONE),
         )
-        .child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .pl(23.0)
-                .pr(25.5)
-                .pt(2.0)
-                .center_y()
-                .child(icon(glyph, 16.0).color(SECONDARY))
-                .child(
-                    row()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .pl(12.0)
-                        .child(
-                            text(name)
-                                .truncate()
-                                .help_when_truncated(tip)
-                                .font(LIST_NAME)
-                                .color(TEXT),
-                        )
-                        .children(parent.map(|parent| {
-                            text(parent).pl(10.0).truncate().font(META).color(MUTED)
-                        })),
-                )
-                .child(
-                    row()
-                        .w(120.5)
-                        .child(text(modified).font(META).color(SECONDARY)),
-                )
-                .child(
-                    row()
-                        .w(108.0)
-                        .justify_end()
-                        .child(text(detail).font(META).color(if selected && entry.dir {
-                            TEXT
-                        } else {
-                            SECONDARY
-                        })),
-                ),
-        )
+        .child(columns)
         .on_press(move |s: &mut Fnav| select_path(s, &press_path))
         .on_double_press(move |s: &mut Fnav| open_path(s, &open))
         .on_secondary_press(move |s: &mut Fnav, p: PointerPress, tx: &mut Tx| {

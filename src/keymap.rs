@@ -29,6 +29,7 @@ pub(crate) enum Action {
     CopyPath,
     Pin,
     ToggleHidden,
+    ToggleSidebar,
     Refresh,
     Search,
     CycleSort,
@@ -58,6 +59,7 @@ impl Action {
         Action::CopyPath,
         Action::Pin,
         Action::ToggleHidden,
+        Action::ToggleSidebar,
         Action::Refresh,
         Action::Search,
         Action::CycleSort,
@@ -88,6 +90,7 @@ impl Action {
             Action::CopyPath => "copy_path",
             Action::Pin => "pin",
             Action::ToggleHidden => "toggle_hidden",
+            Action::ToggleSidebar => "toggle_sidebar",
             Action::Refresh => "refresh",
             Action::Search => "search",
             Action::CycleSort => "cycle_sort",
@@ -123,6 +126,7 @@ impl Action {
             Action::CopyPath => "Copy path",
             Action::Pin => "Pin folder",
             Action::ToggleHidden => "Show hidden files",
+            Action::ToggleSidebar => "Toggle sidebar",
             Action::Refresh => "Refresh",
             Action::Search => "Filter folder",
             Action::CycleSort => "Next sort",
@@ -154,6 +158,7 @@ impl Action {
             Action::CopyPath => &["mod+shift+c"],
             Action::Pin => &[],
             Action::ToggleHidden => &["mod+h"],
+            Action::ToggleSidebar => &["alt+b"],
             Action::Refresh => &["mod+r"],
             Action::Search => &["mod+f", "/"],
             Action::CycleSort => &["mod+s"],
@@ -393,6 +398,12 @@ mod tests {
         assert_eq!(map.chords(Action::Search), [chord("mod+f"), chord("/")]);
         assert!(map.chords(Action::Pin).is_empty());
         assert!(!map.is_modified(Action::Copy));
+    }
+
+    #[test]
+    fn the_sidebar_toggle_is_bound_to_alt_b() {
+        let map = Keymap::default();
+        assert_eq!(map.chords(Action::ToggleSidebar), [chord("alt+b")]);
     }
 
     #[test]

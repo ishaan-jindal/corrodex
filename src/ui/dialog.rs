@@ -1,7 +1,7 @@
 //! The modal: a name prompt or a permanent delete to confirm.
 
 use rune::tok;
-use rune::{Color, El, Transition, col, el, icon, oklch, row, text, text_input};
+use rune::{Color, El, ScrollSpec, Transition, col, el, icon, oklch, row, text, text_input};
 
 use crate::actions::{paste_with, submit_prompt};
 use crate::app::{Fnav, Prompt, PromptKind};
@@ -9,7 +9,7 @@ use crate::files::Conflict;
 use crate::ui::icons;
 use crate::ui::theme::{
     BUTTON, CANCEL_BORDER, DIALOG_BODY, DIALOG_TITLE, FIELD_BG, FIELD_BORDER, MENU_BG, MENU_BORDER,
-    SECONDARY, TEXT,
+    SECONDARY, TEXT, Width,
 };
 
 /// The dimming layer, a sibling of the sheet so the two fades don't multiply.
@@ -24,7 +24,7 @@ pub(crate) fn prompt_scrim(s: &Fnav) -> Option<El> {
     )
 }
 
-pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
+pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
     let prompt = s.prompt.as_ref()?;
     let (label, title, confirm) = match prompt.kind {
         PromptKind::NewFolder => ("New folder".to_owned(), "New folder".to_owned(), "Create"),
@@ -50,7 +50,8 @@ pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
     };
     let mut sheet = col()
         .key("prompt")
-        .w(454.0)
+        .w_frac(1.0)
+        .max_w(454.0)
         .padding(24.0)
         .radius(12.0)
         .fill(MENU_BG)
@@ -116,6 +117,7 @@ pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
         .justify_end()
         .gap(8.0)
         .mt(18.0)
+        .flex_wrap()
         .child(cancel_button());
     if prompt.kind == PromptKind::Conflict {
         buttons = buttons
@@ -123,15 +125,24 @@ pub(crate) fn prompt_sheet(s: &Fnav) -> Option<El> {
             .child(choice_button("Keep both", Conflict::KeepBoth));
     }
     sheet = sheet.child(buttons.child(confirm_button(confirm, prompt.kind)));
+    if width == Width::Tiny {
+        sheet = sheet.h_full().scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    }
 
     // Instant presence boundary: the sheet animates inside it, the scrim fades beside it.
-    Some(
-        el().key("prompt-layer")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .center()
-            .transition(Transition::none())
-            .child(sheet),
-    )
+    let mut layer = el()
+        .key("prompt-layer")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .px(16.0)
+        .transition(Transition::none());
+    layer = if width == Width::Tiny {
+        layer.py(8.0)
+    } else {
+        layer.center()
+    };
+    Some(layer.child(sheet))
 }
 
 /// The delete target's file name, for the prompt's label.
