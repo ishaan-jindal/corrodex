@@ -59,7 +59,7 @@ coverage table below map it back to the Rust code.
 ## Covered code
 
 Confirmed to describe the code at commit
-`771d200495feb95824772807e25100f84a3256c8`.
+`dde5d0f429986049c0d5b1d8aed62c9535a2320d`.
 
 | Rust (src/files.rs) | Model |
 | --- | --- |
