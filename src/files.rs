@@ -418,8 +418,23 @@ fn paste_one(
             Conflict::Ask => Err(format!("{} already exists", to.display())),
             Conflict::Skip => Ok(None),
             Conflict::Overwrite => {
-                remove(&to).map_err(|e| format!("Can't replace {}: {e}", to.display()))?;
-                paste(from, &to, cut).map(Some)
+                // Hold the old item aside until its replacement lands: a failed paste must not
+                // lose it. The aside name is a free sibling, so the rename can't clobber anything.
+                let aside = free_name(&to, from.is_dir());
+                fs::rename(&to, &aside)
+                    .map_err(|e| format!("Can't replace {}: {e}", to.display()))?;
+                match paste(from, &to, cut) {
+                    Ok(pasted) => {
+                        let _ = remove(&aside);
+                        Ok(Some(pasted))
+                    }
+                    Err(e) => {
+                        if fs::rename(&aside, &to).is_err() {
+                            return Err(format!("{e}; the old item is at {}", aside.display()));
+                        }
+                        Err(e)
+                    }
+                }
             }
             Conflict::KeepBoth => {
                 let to = free_name(&to, from.is_dir());
@@ -853,6 +868,26 @@ mod tests {
         assert!(done.error.is_none());
         assert!(dest.join("alpha").join("new.txt").is_file());
         assert!(!dest.join("alpha").join("old.txt").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_overwrite_keeps_the_file_that_was_there() {
+        let dir = temp_tree("paste-overwrite-fails");
+        let dest = dir.join("dest");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("b.txt"), b"keep").unwrap();
+        fs::remove_file(dir.join("b.txt")).unwrap();
+
+        let done = run_op(Op::Paste {
+            from: vec![dir.join("b.txt")],
+            dir: dest.clone(),
+            cut: false,
+            on_conflict: Conflict::Overwrite,
+        });
+
+        assert!(done.error.is_some());
+        assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"keep");
         fs::remove_dir_all(dir).unwrap();
     }
 
