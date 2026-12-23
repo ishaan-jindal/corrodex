@@ -54,11 +54,11 @@ pub(crate) fn toolbar(s: &Fnav, width: Width) -> El {
                 ))
                 .child(icon_button("Up", &icons::UP, 18.0, SECONDARY, |s, _| up(s))),
         )
-        .child(address_field(s).ml(15.0).mr(6.0))
-        .child(search_field(s, width));
-    // The action group repeats what the context menu and the shortcuts already offer, so it
-    // is the first to go when the window is narrow; the address and the search stay.
-    if !width.compact() {
+        .child(address_field(s, width).ml(15.0).mr(6.0));
+    if width != Width::Tiny {
+        bar = bar.child(search_field(s, width));
+    }
+    if width == Width::Large {
         bar = bar
             .child(
                 el().w(1.0)
@@ -120,8 +120,8 @@ pub(crate) fn toolbar(s: &Fnav, width: Width) -> El {
 }
 
 /// The editable path: the field chrome, the copy glyph at its right edge.
-fn address_field(s: &Fnav) -> El {
-    row()
+fn address_field(s: &Fnav, width: Width) -> El {
+    let mut field = row()
         .key("address-field")
         .grow(1.0)
         .min_w(0.0)
@@ -149,20 +149,23 @@ fn address_field(s: &Fnav) -> El {
                     }
                     false
                 }),
-        )
-        .child(icon_button(
+        );
+    if width != Width::Tiny {
+        field = field.child(icon_button(
             "Copy path",
             &icons::COPY,
             16.0,
             SECONDARY,
             |s, tx| copy_current_path(s, tx),
-        ))
+        ));
+    }
+    field
 }
 
 /// The search: the search glyph, the field, and the slash keycap that focuses it.
 fn search_field(s: &Fnav, width: Width) -> El {
     row()
-        .w(if width.compact() { 160.0 } else { 210.0 })
+        .w(if width == Width::Large { 210.0 } else { 160.0 })
         .h(34.0)
         .pl(15.0)
         .pr(12.0)

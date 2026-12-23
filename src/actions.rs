@@ -428,7 +428,7 @@ pub(crate) fn toggle_hidden(s: &mut Fnav) {
 }
 
 pub(crate) fn toggle_sidebar(s: &mut Fnav) {
-    s.sidebar_expanded = !s.sidebar_expanded;
+    s.sidebar_prefers_full = !s.sidebar_prefers_full;
 }
 
 /// Pins the selected folder to the sidebar, or unpins it.
@@ -685,7 +685,7 @@ pub(crate) fn reset_all(s: &mut Fnav) {
     s.single_click = false;
     s.ui_percent = 100;
     s.restore_session = true;
-    s.sidebar_expanded = true;
+    s.sidebar_prefers_full = true;
     s.keymap.reset_all();
     resort(s);
     refresh(s);

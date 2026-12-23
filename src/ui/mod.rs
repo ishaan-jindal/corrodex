@@ -29,18 +29,16 @@ pub(crate) fn view(s: &Fnav, cx: &mut Cx<Fnav>) -> El {
         .layout_with("root", |rect| rect[2])
         .unwrap_or(theme::SIDEBAR_BREAKPOINT);
     let width = theme::Width::of(points);
-    let mode = sidebar::sidebar_mode(s.sidebar_expanded, points);
-    let main = row()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(sidebar::sidebar(s, mode))
-        .child(
+    let mode = sidebar::sidebar_mode(s.sidebar_prefers_full, points);
+    let mut main = row().w_full().grow(1.0).min_h(0.0);
+    if mode != sidebar::SidebarMode::Hidden {
+        main = main.child(sidebar::sidebar(s, mode)).child(
             el().key("sidebar-separator")
                 .w(1.0)
                 .h_full()
                 .fill(theme::SIDEBAR_SEPARATOR),
         );
+    }
     col()
         .key("root")
         .w_full()
@@ -60,5 +58,5 @@ pub(crate) fn view(s: &Fnav, cx: &mut Cx<Fnav>) -> El {
         .children(settings::settings_scrim(s))
         .children(settings::settings_sheet(s))
         .children(dialog::prompt_scrim(s))
-        .children(dialog::prompt_sheet(s))
+        .children(dialog::prompt_sheet(s, width))
 }

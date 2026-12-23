@@ -25,15 +25,12 @@ pub(crate) fn status_bar(s: &Fnav, width: Width) -> El {
                 .min_w(0.0)
                 .truncate(),
         );
-    // The count always stays; on a narrow window the sort and the actions go, both still
-    // reachable from the context menu and the shortcuts.
-    if !width.compact() {
+    if width >= Width::Medium {
         bar = bar.child(sort_indicator(s).mr(12.0)).child(actions(s));
     }
     bar
 }
 
-/// The selected item's quick actions, if any.
 fn actions(s: &Fnav) -> El {
     let mut actions = row().key("status-actions").gap(8.0).center_y();
     if s.op_pending {

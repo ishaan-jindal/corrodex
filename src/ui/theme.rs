@@ -10,38 +10,32 @@ pub(crate) const HEADER_HEIGHT: f32 = 32.0;
 pub(crate) const TOOLBAR_HEIGHT: f32 = 56.0;
 pub(crate) const STATUS_HEIGHT: f32 = 44.0;
 pub(crate) const SIDEBAR_WIDTH: f32 = 216.0;
-/// The icon-only rail the sidebar folds into below [`SIDEBAR_BREAKPOINT`].
 pub(crate) const SIDEBAR_RAIL_WIDTH: f32 = 48.0;
-/// The window width below which the sidebar shows as the rail instead of the full panel.
 pub(crate) const SIDEBAR_BREAKPOINT: f32 = 800.0;
-/// Pitch of a sidebar row.
 pub(crate) const SIDEBAR_ROW: f32 = 32.0;
 
-/// How much layout width the window gives the chrome, banded so a surface adapts to a band
-/// instead of raw points.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Width {
-    /// Below [`COMPACT_BREAKPOINT`]: the tightest chrome.
-    Compact,
-    /// The desktop layout.
-    Regular,
+    Tiny,
+    Small,
+    Medium,
+    Large,
 }
 
-/// The width below which the chrome compacts: the toolbar drops its action group, the list
-/// its Modified and Size columns, and the status bar its sort and actions.
+pub(crate) const TINY_BREAKPOINT: f32 = 480.0;
 pub(crate) const COMPACT_BREAKPOINT: f32 = 640.0;
 
 impl Width {
     pub(crate) fn of(points: f32) -> Self {
-        if points < COMPACT_BREAKPOINT {
-            Self::Compact
+        if points < TINY_BREAKPOINT {
+            Self::Tiny
+        } else if points < COMPACT_BREAKPOINT {
+            Self::Small
+        } else if points < SIDEBAR_BREAKPOINT {
+            Self::Medium
         } else {
-            Self::Regular
+            Self::Large
         }
-    }
-
-    pub(crate) fn compact(self) -> bool {
-        self == Self::Compact
     }
 }
 
@@ -120,9 +114,14 @@ mod tests {
 
     #[test]
     fn the_width_bands_at_its_breakpoint() {
-        assert_eq!(Width::of(520.0), Width::Compact);
-        assert_eq!(Width::of(COMPACT_BREAKPOINT - 1.0), Width::Compact);
-        assert_eq!(Width::of(COMPACT_BREAKPOINT), Width::Regular);
-        assert_eq!(Width::of(1120.0), Width::Regular);
+        assert_eq!(Width::of(260.0), Width::Tiny);
+        assert_eq!(Width::of(TINY_BREAKPOINT - 1.0), Width::Tiny);
+        assert_eq!(Width::of(TINY_BREAKPOINT), Width::Small);
+        assert_eq!(Width::of(520.0), Width::Small);
+        assert_eq!(Width::of(COMPACT_BREAKPOINT - 1.0), Width::Small);
+        assert_eq!(Width::of(COMPACT_BREAKPOINT), Width::Medium);
+        assert_eq!(Width::of(SIDEBAR_BREAKPOINT - 1.0), Width::Medium);
+        assert_eq!(Width::of(SIDEBAR_BREAKPOINT), Width::Large);
+        assert_eq!(Width::of(1120.0), Width::Large);
     }
 }

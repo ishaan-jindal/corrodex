@@ -43,8 +43,7 @@ fn header(s: &Fnav, width: Width) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         );
-    // Name is the list: the other columns only exist while the window has room for them.
-    if !width.compact() {
+    if width >= Width::Medium {
         header = header
             .child(sort_cell(s, "header-modified", "Modified", SortKey::Modified).w(120.5))
             .child(row().w(108.0).justify_end().child(sort_cell(
@@ -207,8 +206,7 @@ fn entry_row(s: &Fnav, entry: &Entry, width: Width) -> El {
                     parent.map(|parent| text(parent).pl(10.0).truncate().font(META).color(MUTED)),
                 ),
         );
-    // The row drops the same columns as the header, so Name always survives.
-    if !width.compact() {
+    if width >= Width::Medium {
         columns = columns
             .child(
                 row()

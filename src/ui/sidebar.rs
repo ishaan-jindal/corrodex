@@ -11,26 +11,26 @@ use crate::ui::theme::{
     MUTED, SECONDARY, SECTION, SIDEBAR, SIDEBAR_BG, SIDEBAR_BREAKPOINT, SIDEBAR_RAIL_WIDTH,
     SIDEBAR_ROW, SIDEBAR_SELECTED, SIDEBAR_WIDTH, TAB, TAB_ACTIVE, TEXT, theme,
 };
+use crate::ui::widgets::outline_button;
 
-/// How the sidebar shows: the whole panel, or the icon rail. It is never hidden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SidebarMode {
     Full,
     Rail,
+    Hidden,
 }
 
-/// The sidebar's shape at a window width: the full panel when it is expanded and the window
-/// is wide enough, the icon rail otherwise.
-pub(crate) fn sidebar_mode(expanded: bool, width: f32) -> SidebarMode {
-    if expanded && width >= SIDEBAR_BREAKPOINT {
-        SidebarMode::Full
-    } else {
-        SidebarMode::Rail
+pub(crate) fn sidebar_mode(prefers_full: bool, width: f32) -> SidebarMode {
+    match (prefers_full, width >= SIDEBAR_BREAKPOINT) {
+        (true, true) => SidebarMode::Full,
+        (true, false) => SidebarMode::Rail,
+        (false, true) => SidebarMode::Rail,
+        (false, false) => SidebarMode::Hidden,
     }
 }
 
 pub(crate) fn sidebar(s: &Fnav, mode: SidebarMode) -> El {
-    let rail = mode == SidebarMode::Rail;
+    let rail = mode != SidebarMode::Full;
     let group = if rail { 10.0 } else { 6.0 };
 
     let places = s.places.iter().fold(col().w_full(), |list, (name, path)| {
@@ -71,7 +71,6 @@ pub(crate) fn sidebar(s: &Fnav, mode: SidebarMode) -> El {
         })
         .h_full()
         .fill(SIDEBAR_BG)
-        // The panel scrolls: at the minimum window height the rows run past the window.
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
@@ -85,7 +84,9 @@ pub(crate) fn sidebar(s: &Fnav, mode: SidebarMode) -> El {
         panel = panel.child(section_label("PINNED").mt(22.0));
     }
     panel = panel.child(pinned.mt(group));
-    if !rail {
+    if rail {
+        panel = panel.child(rail_tab(s).mt(18.0));
+    } else {
         panel = panel.child(tabs(s).mt(22.0));
     }
     panel.child(entries(s, rail).mt(group))
@@ -138,7 +139,7 @@ fn sidebar_row(
         .label(label.clone())
         .child(icon(glyph, 16.0).color(if active { TEXT } else { SECONDARY }));
     item = if rail {
-        item.justify_center()
+        item.justify_center().help(label)
     } else {
         item.px(10.0).child(
             text(label)
@@ -151,6 +152,25 @@ fn sidebar_row(
         )
     };
     item.on_press(move |s: &mut Fnav| navigate(s, target.clone()))
+}
+
+fn rail_tab(s: &Fnav) -> El {
+    let (label, glyph) = match s.sidebar_tab {
+        SidebarTab::Recent => ("Show frequent", &icons::CLOCK),
+        SidebarTab::Frequent => ("Show recent", &icons::CLOCK),
+    };
+    row().w_full().justify_center().child(
+        outline_button(label, glyph, switch_tab)
+            .key("sidebar-tab")
+            .help(label),
+    )
+}
+
+fn switch_tab(s: &mut Fnav) {
+    s.sidebar_tab = match s.sidebar_tab {
+        SidebarTab::Recent => SidebarTab::Frequent,
+        SidebarTab::Frequent => SidebarTab::Recent,
+    };
 }
 
 fn tabs(s: &Fnav) -> El {
@@ -224,13 +244,15 @@ mod tests {
             (true, 799.0, SidebarMode::Rail),
             (true, 520.0, SidebarMode::Rail),
             (false, 1120.0, SidebarMode::Rail),
-            (false, 520.0, SidebarMode::Rail),
+            (false, 800.0, SidebarMode::Rail),
+            (false, 799.0, SidebarMode::Hidden),
+            (false, 520.0, SidebarMode::Hidden),
         ];
-        for (expanded, width, want) in cases {
+        for (prefers_full, width, want) in cases {
             assert_eq!(
-                sidebar_mode(expanded, width),
+                sidebar_mode(prefers_full, width),
                 want,
-                "expanded={expanded} width={width}"
+                "prefers_full={prefers_full} width={width}"
             );
         }
     }
