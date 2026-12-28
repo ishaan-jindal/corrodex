@@ -1,20 +1,22 @@
 //! Application state and the frame lifecycle: the open folder, its listing, and the workers
 //! that scan it and count folder sizes.
 
-use std::cmp::Ordering;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use rune::{Chord, Latest, Mods, TextEdit, Tx, Waker};
 
-use crate::files::{self, DirStats, Entry, Listing, OpDone};
+use crate::actions::OpenFailure;
+use crate::files::{self, DirStats, Entry, Listing, OpDone, SortSize};
 use crate::keymap::{Action, Keymap};
 use crate::settings::{self, Settings};
 
 /// How many folders are counted at once: one slow walk can't starve the others.
 const STATS_SLOTS: usize = 2;
+const SAVED_VISITS: usize = 25;
 
 /// The app's own copy/cut clipboard; the OS clipboard holds text, not files.
 #[derive(Clone)]
@@ -199,117 +201,7 @@ impl SidebarTab {
     }
 }
 
-/// What the list is ordered by.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) enum SortKey {
-    #[default]
-    Name,
-    Modified,
-    Size,
-    Created,
-}
-
-impl SortKey {
-    /// The next key in the cycle the keybinding walks.
-    fn next(self) -> SortKey {
-        match self {
-            SortKey::Name => SortKey::Modified,
-            SortKey::Modified => SortKey::Size,
-            SortKey::Size => SortKey::Created,
-            SortKey::Created => SortKey::Name,
-        }
-    }
-
-    /// Ascending for names; the useful end first for time and size: newest and biggest.
-    fn default_dir(self) -> SortDir {
-        match self {
-            SortKey::Name => SortDir::Asc,
-            _ => SortDir::Desc,
-        }
-    }
-
-    /// The key as the status bar names it.
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            SortKey::Name => "name",
-            SortKey::Modified => "modified",
-            SortKey::Size => "size",
-            SortKey::Created => "created",
-        }
-    }
-
-    pub(crate) fn from_name(name: &str) -> Option<SortKey> {
-        Some(match name {
-            "name" => SortKey::Name,
-            "modified" => SortKey::Modified,
-            "size" => SortKey::Size,
-            "created" => SortKey::Created,
-            _ => return None,
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) enum SortDir {
-    #[default]
-    Asc,
-    Desc,
-}
-
-impl SortDir {
-    fn flip(self) -> SortDir {
-        match self {
-            SortDir::Asc => SortDir::Desc,
-            SortDir::Desc => SortDir::Asc,
-        }
-    }
-}
-
-/// The list order: the key, its direction, and whether folders stay grouped on top.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Sort {
-    pub(crate) key: SortKey,
-    pub(crate) dir: SortDir,
-    pub(crate) folders_first: bool,
-}
-
-impl Default for Sort {
-    fn default() -> Self {
-        Sort {
-            key: SortKey::Name,
-            dir: SortDir::Asc,
-            folders_first: true,
-        }
-    }
-}
-
-impl Sort {
-    /// Orders entries in place; the name breaks every tie so equal keys never shuffle.
-    pub(crate) fn apply(&self, entries: &mut [Entry]) {
-        entries.sort_by(|a, b| self.cmp(a, b));
-    }
-
-    fn cmp(&self, a: &Entry, b: &Entry) -> Ordering {
-        let group = if self.folders_first {
-            b.dir.cmp(&a.dir)
-        } else {
-            Ordering::Equal
-        };
-        let key = match self.key {
-            SortKey::Name => files::name_cmp(&a.name, &b.name),
-            SortKey::Modified => a.modified.cmp(&b.modified),
-            SortKey::Size => a.size.cmp(&b.size),
-            SortKey::Created => a.created.cmp(&b.created),
-        };
-        let key = match self.dir {
-            SortDir::Asc => key,
-            SortDir::Desc => key.reverse(),
-        };
-        group
-            .then(key)
-            .then_with(|| files::name_cmp(&a.name, &b.name))
-    }
-}
+pub(crate) use crate::files::{Sort, SortDir, SortKey};
 
 /// A folder's cached count: its answer, when it landed, and whether the folder was unreadable.
 #[derive(Clone, Copy)]
@@ -332,6 +224,8 @@ pub(crate) struct Fnav {
     pub(crate) dir: PathBuf,
     pub(crate) entries: Vec<Entry>,
     pub(crate) selected: Selection,
+    pub(crate) selection_revision: Option<u64>,
+    pub(crate) rows_revision: u64,
     /// The modifiers held, from the key events: a press reads them for Shift and Cmd clicks.
     pub(crate) held: Mods,
     /// The sidebar's shortcuts, resolved once at startup.
@@ -347,6 +241,7 @@ pub(crate) struct Fnav {
     pub(crate) hits: Vec<Entry>,
     /// The finder worker: a walk per query, newest answer only.
     pub(crate) find: Latest<Vec<Entry>>,
+    pub(crate) open: Latest<OpenFailure>,
     /// The editable address bar, focused and prefilled by `focus_address`.
     pub(crate) address: TextEdit,
     pub(crate) clip: Option<Clip>,
@@ -519,9 +414,15 @@ pub(crate) fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
+static STARTUP_SETTINGS: OnceLock<(Settings, Vec<String>)> = OnceLock::new();
+
+pub(crate) fn startup_settings() -> &'static (Settings, Vec<String>) {
+    STARTUP_SETTINGS.get_or_init(settings::load)
+}
+
 pub(crate) fn init() -> Fnav {
-    let (loaded, warnings) = settings::load();
-    let dir = start_dir(&loaded);
+    let (loaded, warnings) = startup_settings();
+    let dir = start_dir(loaded);
     let mut state = Fnav {
         address: TextEdit::new(dir.display().to_string()),
         dir,
@@ -536,8 +437,8 @@ pub(crate) fn init() -> Fnav {
             .collect(),
         ..Fnav::default()
     };
-    let mut warnings = warnings;
-    warnings.extend(apply_settings(&mut state, &loaded));
+    let mut warnings = warnings.clone();
+    warnings.extend(apply_settings(&mut state, loaded));
     if !warnings.is_empty() {
         state.config_warning = Some(warnings.join(" "));
     }
@@ -562,6 +463,7 @@ pub(crate) fn apply_settings(s: &mut Fnav, loaded: &Settings) -> Vec<String> {
     s.pinned = loaded.pinned.clone();
     s.recent = loaded.recent.clone();
     s.visits = loaded.visits.clone();
+    sort_visits(&mut s.visits);
     s.restore_session = loaded.restore_session;
     s.single_click = loaded.single_click;
     s.ui_percent = loaded.ui_percent.clamp(80, 200);
@@ -572,43 +474,107 @@ pub(crate) fn apply_settings(s: &mut Fnav, loaded: &Settings) -> Vec<String> {
     warnings
 }
 
+fn sort_visits(visits: &mut [(PathBuf, u32)]) {
+    visits.sort_by(|a, b| b.1.cmp(&a.1));
+}
+
+struct SettingsSnapshot<'a> {
+    show_hidden: bool,
+    single_click: bool,
+    ui_percent: u32,
+    restore_session: bool,
+    sort_by: &'static str,
+    sort_descending: bool,
+    folders_first: bool,
+    sidebar_tab: &'static str,
+    sidebar_expanded: bool,
+    pinned: &'a [PathBuf],
+    recent: &'a [PathBuf],
+    visits: &'a [(PathBuf, u32)],
+    last_dir: Option<&'a Path>,
+    window: Option<settings::Window>,
+    keymap: &'a Keymap,
+}
+
+impl<'a> SettingsSnapshot<'a> {
+    fn of(s: &'a Fnav) -> Self {
+        let kept = s.visits.len().min(SAVED_VISITS);
+        Self {
+            show_hidden: s.show_hidden,
+            single_click: s.single_click,
+            ui_percent: s.ui_percent,
+            restore_session: s.restore_session,
+            sort_by: s.sort.key.label(),
+            sort_descending: s.sort.dir == SortDir::Desc,
+            folders_first: s.sort.folders_first,
+            sidebar_tab: s.sidebar_tab.name(),
+            sidebar_expanded: s.sidebar_prefers_full,
+            pinned: &s.pinned,
+            recent: &s.recent,
+            visits: &s.visits[..kept],
+            last_dir: Some(s.dir.as_path()),
+            window: s.window,
+            keymap: &s.keymap,
+        }
+    }
+
+    fn into_settings(self) -> Settings {
+        Settings {
+            show_hidden: self.show_hidden,
+            single_click: self.single_click,
+            ui_percent: self.ui_percent,
+            restore_session: self.restore_session,
+            sort_by: self.sort_by.to_owned(),
+            sort_descending: self.sort_descending,
+            folders_first: self.folders_first,
+            sidebar_tab: self.sidebar_tab.to_owned(),
+            sidebar_expanded: self.sidebar_expanded,
+            pinned: self.pinned.to_vec(),
+            recent: self.recent.to_vec(),
+            visits: self.visits.to_vec(),
+            last_dir: self.last_dir.map(Path::to_path_buf),
+            window: self.window,
+            keys: self.keymap.to_map(),
+        }
+    }
+}
+
+impl PartialEq<Settings> for SettingsSnapshot<'_> {
+    fn eq(&self, saved: &Settings) -> bool {
+        self.show_hidden == saved.show_hidden
+            && self.single_click == saved.single_click
+            && self.ui_percent == saved.ui_percent
+            && self.restore_session == saved.restore_session
+            && self.sort_by == saved.sort_by.as_str()
+            && self.sort_descending == saved.sort_descending
+            && self.folders_first == saved.folders_first
+            && self.sidebar_tab == saved.sidebar_tab.as_str()
+            && self.sidebar_expanded == saved.sidebar_expanded
+            && self.pinned == saved.pinned.as_slice()
+            && self.recent == saved.recent.as_slice()
+            && self.visits == saved.visits.as_slice()
+            && self.last_dir == saved.last_dir.as_deref()
+            && self.window == saved.window
+            && self.keymap.matches_settings_keys(&saved.keys)
+    }
+}
+
 /// The current state as the file holds it.
 pub(crate) fn persist_state(s: &Fnav) -> Settings {
-    Settings {
-        show_hidden: s.show_hidden,
-        single_click: s.single_click,
-        ui_percent: s.ui_percent,
-        restore_session: s.restore_session,
-        sort_by: s.sort.key.label().to_owned(),
-        sort_descending: s.sort.dir == SortDir::Desc,
-        folders_first: s.sort.folders_first,
-        sidebar_tab: s.sidebar_tab.name().to_owned(),
-        sidebar_expanded: s.sidebar_prefers_full,
-        pinned: s.pinned.clone(),
-        recent: s.recent.clone(),
-        // Only the most frequent survive a restart; the list shows five.
-        visits: {
-            let mut visits = s.visits.clone();
-            visits.sort_by(|a, b| b.1.cmp(&a.1));
-            visits.truncate(25);
-            visits
-        },
-        last_dir: Some(s.dir.clone()),
-        window: s.window,
-        keys: s.keymap.to_map(),
-    }
+    SettingsSnapshot::of(s).into_settings()
+}
+
+pub(crate) fn settings_dirty(s: &Fnav) -> bool {
+    SettingsSnapshot::of(s) != s.saved
 }
 
 /// Writes the state when it differs from the file's last read or written version. A file that
 /// failed to read is left alone so it can be fixed, not overwritten.
 pub(crate) fn persist_now(s: &mut Fnav) {
-    if !settings::persistent() || s.config_warning.is_some() {
+    if !settings::persistent() || s.config_warning.is_some() || !settings_dirty(s) {
         return;
     }
     let current = persist_state(s);
-    if current == s.saved {
-        return;
-    }
     match settings::save(&current) {
         Ok(()) => {
             s.saved = current;
@@ -637,9 +603,10 @@ fn reload(s: &mut Fnav) {
     s.loading = true;
     s.error = None;
     rewatch(s);
-    let request = (s.dir.clone(), s.show_hidden);
-    s.scan
-        .request(request, |(dir, hidden)| files::scan(dir, hidden));
+    let request = (s.dir.clone(), s.show_hidden, s.sort);
+    s.scan.request(request, |(dir, hidden, sort)| {
+        files::scan_sorted(dir, hidden, &sort)
+    });
 }
 
 /// Restarts the folder watch when the open folder changed.
@@ -654,10 +621,62 @@ fn rewatch(s: &mut Fnav) {
 
 // ── Sorting ─────────────────────────────────────────────────────────────────────────────────
 
+fn row_sort_size(entry: &Entry, sizes: &HashMap<PathBuf, SizeState>) -> SortSize {
+    if entry.dir {
+        match sizes.get(&entry.path) {
+            Some(state) => SortSize::Known(state.bytes),
+            None => SortSize::Pending(entry.size),
+        }
+    } else {
+        SortSize::Known(entry.size)
+    }
+}
+
+fn all_dirs(rows: &[Entry]) -> Vec<PathBuf> {
+    rows.iter()
+        .filter(|entry| entry.dir)
+        .map(|entry| entry.path.clone())
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SortTarget {
+    Entries,
+    Hits,
+    Both,
+}
+
+fn reorder(s: &mut Fnav, target: SortTarget) {
+    let sort = s.sort;
+    let sizes = &s.sizes;
+    if matches!(target, SortTarget::Entries | SortTarget::Both) {
+        sort.apply_with(&mut s.entries, |entry| row_sort_size(entry, sizes));
+    }
+    if matches!(target, SortTarget::Hits | SortTarget::Both) {
+        sort.apply_with(&mut s.hits, |entry| row_sort_size(entry, sizes));
+    }
+}
+
+fn apply_sort(s: &mut Fnav, target: SortTarget) {
+    reorder(s, target);
+    if s.sort.key == SortKey::Size {
+        let dirs = match target {
+            SortTarget::Entries => all_dirs(&s.entries),
+            SortTarget::Hits => all_dirs(&s.hits),
+            SortTarget::Both => {
+                let mut dirs = all_dirs(&s.entries);
+                dirs.extend(all_dirs(&s.hits));
+                dirs
+            }
+        };
+        ensure_sizes(s, dirs);
+    }
+    s.revision = s.revision.wrapping_add(1);
+}
+
 /// Re-orders the listing and the search hits after a sort change.
 pub(crate) fn resort(s: &mut Fnav) {
-    s.sort.apply(&mut s.entries);
-    s.sort.apply(&mut s.hits);
+    reorder(s, SortTarget::Both);
     s.revision = s.revision.wrapping_add(1);
 }
 
@@ -669,7 +688,7 @@ pub(crate) fn sort_by(s: &mut Fnav, key: SortKey) {
         key.default_dir()
     };
     s.sort = Sort { key, dir, ..s.sort };
-    resort(s);
+    apply_sort(s, SortTarget::Both);
 }
 
 /// Walks the sort keys, including Created, which has no column of its own.
@@ -693,6 +712,8 @@ pub(crate) fn toggle_folders_first(s: &mut Fnav) {
 /// Asks the finder for the current query below the open folder, or stops it and drops the hits
 /// when the field is empty. Answers land in `poll`; `Latest` drops those of older queries.
 pub(crate) fn request_find(s: &mut Fnav) {
+    s.revision = s.revision.wrapping_add(1);
+    s.rows_revision = s.rows_revision.wrapping_add(1);
     if s.search.text.is_empty() {
         s.find.cancel();
         s.hits.clear();
@@ -709,13 +730,15 @@ fn end_search(s: &mut Fnav) {
     s.search.clear();
     s.find.cancel();
     s.hits.clear();
+    s.revision = s.revision.wrapping_add(1);
+    s.rows_revision = s.rows_revision.wrapping_add(1);
 }
 
 /// Lands a finished finder walk; the list shows the hits from here on.
 pub(crate) fn land_find(s: &mut Fnav, hits: Vec<Entry>) -> bool {
     s.hits = hits;
-    s.sort.apply(&mut s.hits);
-    s.revision = s.revision.wrapping_add(1);
+    s.rows_revision = s.rows_revision.wrapping_add(1);
+    apply_sort(s, SortTarget::Hits);
     true
 }
 
@@ -736,6 +759,7 @@ fn set_dir(s: &mut Fnav, dir: PathBuf) {
     s.address.text = s.dir.display().to_string();
     s.entries.clear();
     s.selected.clear();
+    s.rows_revision = s.rows_revision.wrapping_add(1);
     s.menu = None;
     s.size_queue.clear();
     end_search(s);
@@ -751,6 +775,7 @@ pub(crate) fn record_visit(s: &mut Fnav, dir: &Path) {
         Some((_, count)) => *count = count.saturating_add(1),
         None => s.visits.push((dir.to_path_buf(), 1)),
     }
+    sort_visits(&mut s.visits);
 }
 
 /// Opens a folder, so Back can return to where the app was.
@@ -815,8 +840,14 @@ pub(crate) fn is_counting(s: &Fnav, path: &Path) -> bool {
 /// was queued, so the rows can show their pending state.
 pub(crate) fn ensure_sizes(s: &mut Fnav, dirs: Vec<PathBuf>) -> bool {
     let mut queued = false;
+    let mut pending: HashSet<PathBuf> = s.size_queue.iter().cloned().collect();
+    for slot in &s.stats {
+        if let Some(path) = &slot.path {
+            pending.insert(path.clone());
+        }
+    }
     for path in dirs {
-        if !needs_size(s, &path) || is_counting(s, &path) {
+        if !needs_size(s, &path) || !pending.insert(path.clone()) {
             continue;
         }
         s.size_queue.push_back(path);
@@ -850,7 +881,11 @@ pub(crate) fn land_size(s: &mut Fnav, stats: DirStats) {
             failed: stats.error.is_some(),
         },
     );
-    s.revision = s.revision.wrapping_add(1);
+    if s.sort.key == SortKey::Size {
+        resort(s);
+    } else {
+        s.revision = s.revision.wrapping_add(1);
+    }
 }
 
 // ── Lifecycle ────────────────────────────────────────────────────────────────────────────────
@@ -858,6 +893,7 @@ pub(crate) fn land_size(s: &mut Fnav, stats: DirStats) {
 pub(crate) fn setup(s: &mut Fnav, waker: Waker) {
     s.scan.set_waker(waker.clone());
     s.find.set_waker(waker.clone());
+    s.open.set_waker(waker.clone());
     for slot in &mut s.stats {
         slot.latest.set_waker(waker.clone());
     }
@@ -871,8 +907,11 @@ pub(crate) fn apply_listing(s: &mut Fnav, listing: Listing) -> bool {
         return false;
     }
     s.revision = s.revision.wrapping_add(1);
+    s.rows_revision = s.rows_revision.wrapping_add(1);
     s.entries = listing.entries;
-    s.sort.apply(&mut s.entries);
+    if !listing.order.is_current_for(s.sort) {
+        apply_sort(s, SortTarget::Entries);
+    }
     s.error = listing.error;
     s.loading = false;
     if !s.select_after.is_empty() {
@@ -937,16 +976,24 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
+    if let Some(error) = s.open.take() {
+        s.error = Some(error.to_string());
+        changed = true;
+    }
+
     // Selected paths the list no longer shows are dropped, so actions never hit invisible rows.
-    if !s.selected.is_empty() {
-        let before = s.selected.len();
-        let rows = if s.search.text.is_empty() {
-            &s.entries
-        } else {
-            &s.hits
-        };
-        s.selected.retain(rows);
-        changed |= s.selected.len() != before;
+    if s.selection_revision != Some(s.rows_revision) {
+        s.selection_revision = Some(s.rows_revision);
+        if !s.selected.is_empty() {
+            let before = s.selected.len();
+            let rows = if s.search.text.is_empty() {
+                &s.entries
+            } else {
+                &s.hits
+            };
+            s.selected.retain(rows);
+            changed |= s.selected.len() != before;
+        }
     }
 
     // Folder counts land per slot, then the rows in view are kept counted.
@@ -972,7 +1019,7 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
 pub(crate) fn scene_files(s: &mut Fnav) {
     s.dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     s.address.text = s.dir.display().to_string();
-    apply_listing(s, files::scan(s.dir.clone(), s.show_hidden));
+    apply_listing(s, files::scan_sorted(s.dir.clone(), s.show_hidden, &s.sort));
     if let Some(first) = s.entries.first() {
         s.selected.select(first.path.clone());
     }

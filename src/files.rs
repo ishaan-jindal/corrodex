@@ -36,6 +36,9 @@ fn entry(path: PathBuf, name: String, meta: Option<fs::Metadata>) -> Entry {
 /// Natural, case-insensitive name order: `file2` before `file10`, `alpha` before `Beta`.
 /// Digit runs compare as numbers, everything else lowercased.
 pub fn name_cmp(a: &str, b: &str) -> Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        return ascii_name_cmp(a.as_bytes(), b.as_bytes());
+    }
     let a: Vec<char> = a.chars().flat_map(char::to_lowercase).collect();
     let b: Vec<char> = b.chars().flat_map(char::to_lowercase).collect();
     let (mut i, mut j) = (0, 0);
@@ -67,15 +70,208 @@ pub fn name_cmp(a: &str, b: &str) -> Ordering {
     (a.len() - i).cmp(&(b.len() - j))
 }
 
+fn ascii_name_cmp(a: &[u8], b: &[u8]) -> Ordering {
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i].is_ascii_digit() && b[j].is_ascii_digit() {
+            let (start_i, start_j) = (i, j);
+            while i < a.len() && a[i].is_ascii_digit() {
+                i += 1;
+            }
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            let x = &a[start_i..i];
+            let y = &b[start_j..j];
+            let x = &x[x.iter().position(|c| *c != b'0').unwrap_or(x.len())..];
+            let y = &y[y.iter().position(|c| *c != b'0').unwrap_or(y.len())..];
+            let ord = x.len().cmp(&y.len()).then_with(|| x.cmp(y));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        } else {
+            let x = a[i].to_ascii_lowercase();
+            let y = b[j].to_ascii_lowercase();
+            if x != y {
+                return x.cmp(&y);
+            }
+            i += 1;
+            j += 1;
+        }
+    }
+    (a.len() - i).cmp(&(b.len() - j))
+}
+
+/// What the list is ordered by.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum SortKey {
+    #[default]
+    Name,
+    Modified,
+    Size,
+    Created,
+}
+
+impl SortKey {
+    /// The next key in the cycle the keybinding walks.
+    pub(crate) fn next(self) -> SortKey {
+        match self {
+            SortKey::Name => SortKey::Modified,
+            SortKey::Modified => SortKey::Size,
+            SortKey::Size => SortKey::Created,
+            SortKey::Created => SortKey::Name,
+        }
+    }
+
+    /// Ascending for names; the useful end first for time and size: newest and biggest.
+    pub(crate) fn default_dir(self) -> SortDir {
+        match self {
+            SortKey::Name => SortDir::Asc,
+            _ => SortDir::Desc,
+        }
+    }
+
+    /// The key as the status bar names it.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            SortKey::Name => "name",
+            SortKey::Modified => "modified",
+            SortKey::Size => "size",
+            SortKey::Created => "created",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<SortKey> {
+        Some(match name {
+            "name" => SortKey::Name,
+            "modified" => SortKey::Modified,
+            "size" => SortKey::Size,
+            "created" => SortKey::Created,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum SortDir {
+    #[default]
+    Asc,
+    Desc,
+}
+
+impl SortDir {
+    pub(crate) fn flip(self) -> SortDir {
+        match self {
+            SortDir::Asc => SortDir::Desc,
+            SortDir::Desc => SortDir::Asc,
+        }
+    }
+}
+
+/// The list order: the key, its direction, and whether folders stay grouped on top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sort {
+    pub(crate) key: SortKey,
+    pub(crate) dir: SortDir,
+    pub(crate) folders_first: bool,
+}
+
+impl Default for Sort {
+    fn default() -> Self {
+        Sort {
+            key: SortKey::Name,
+            dir: SortDir::Asc,
+            folders_first: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SortSize {
+    Known(u64),
+    Pending(u64),
+}
+
+impl SortSize {
+    fn bytes(self) -> u64 {
+        match self {
+            SortSize::Known(bytes) | SortSize::Pending(bytes) => bytes,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SizeResolution {
+    Metadata,
+    Counted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SortOrder {
+    pub(crate) sort: Sort,
+    pub(crate) sizes: SizeResolution,
+}
+
+impl SortOrder {
+    pub(crate) fn from_worker(sort: Sort) -> Self {
+        Self::new(sort, false)
+    }
+
+    fn new(sort: Sort, counted: bool) -> Self {
+        Self {
+            sort,
+            sizes: if counted {
+                SizeResolution::Counted
+            } else {
+                SizeResolution::Metadata
+            },
+        }
+    }
+
+    pub(crate) fn is_current_for(self, sort: Sort) -> bool {
+        self.sort == sort && (sort.key != SortKey::Size || self.sizes == SizeResolution::Counted)
+    }
+}
+
+impl Sort {
+    /// Orders entries in place; the name breaks every tie so equal keys never shuffle.
+    pub(crate) fn apply(&self, entries: &mut [Entry]) {
+        self.apply_with(entries, |entry| SortSize::Known(entry.size));
+    }
+
+    pub(crate) fn apply_with(&self, entries: &mut [Entry], size: impl Fn(&Entry) -> SortSize) {
+        entries.sort_by(|a, b| self.cmp(a, b, &size));
+    }
+
+    fn cmp(&self, a: &Entry, b: &Entry, size: &impl Fn(&Entry) -> SortSize) -> Ordering {
+        let group = if self.folders_first {
+            b.dir.cmp(&a.dir)
+        } else {
+            Ordering::Equal
+        };
+        let key = match self.key {
+            SortKey::Name => name_cmp(&a.name, &b.name),
+            SortKey::Modified => a.modified.cmp(&b.modified),
+            SortKey::Size => size(a).bytes().cmp(&size(b).bytes()),
+            SortKey::Created => a.created.cmp(&b.created),
+        };
+        let key = match self.dir {
+            SortDir::Asc => key,
+            SortDir::Desc => key.reverse(),
+        };
+        group.then(key).then_with(|| name_cmp(&a.name, &b.name))
+    }
+}
+
 /// What a scan of one folder answers.
 pub struct Listing {
     pub dir: PathBuf,
     pub entries: Vec<Entry>,
     pub error: Option<String>,
+    pub order: SortOrder,
 }
 
-/// Reads a folder on a worker thread: folders first, then natural name order.
-pub fn scan(dir: PathBuf, show_hidden: bool) -> Listing {
+pub fn scan_sorted(dir: PathBuf, show_hidden: bool, sort: &Sort) -> Listing {
     let mut entries = Vec::new();
     let mut error = None;
     match fs::read_dir(&dir) {
@@ -86,17 +282,22 @@ pub fn scan(dir: PathBuf, show_hidden: bool) -> Listing {
                     continue;
                 }
                 let path = item.path();
-                let meta = fs::metadata(&path).ok();
+                let meta = match item.file_type() {
+                    Ok(kind) if kind.is_symlink() => fs::metadata(&path).ok(),
+                    Ok(_) => item.metadata().ok(),
+                    Err(_) => fs::metadata(&path).ok(),
+                };
                 entries.push(entry(path, name, meta));
             }
         }
         Err(e) => error = Some(format!("Can't read {}: {e}", dir.display())),
     }
-    entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| name_cmp(&a.name, &b.name)));
+    sort.apply(&mut entries);
     Listing {
         dir,
         entries,
         error,
+        order: SortOrder::from_worker(*sort),
     }
 }
 
@@ -166,20 +367,25 @@ pub fn find(root: PathBuf, query: &str, show_hidden: bool) -> Vec<Entry> {
             continue;
         };
         for item in read.flatten() {
-            let name = item.file_name().to_string_lossy().into_owned();
+            let raw_name = item.file_name();
+            let name = raw_name.to_string_lossy();
             if !show_hidden && name.starts_with('.') {
                 continue;
             }
             let Ok(kind) = item.file_type() else { continue };
+            let score = fuzzy::score(query, &name);
+            let Some(score) = score else {
+                if kind.is_dir() {
+                    stack.push(item.path());
+                }
+                continue;
+            };
             let path = item.path();
             if kind.is_dir() {
                 stack.push(path.clone());
             }
-            let Some(score) = fuzzy::score(query, &name) else {
-                continue;
-            };
             let meta = fs::metadata(&path).ok();
-            hits.push((score, entry(path, name, meta)));
+            hits.push((score, entry(path, name.into_owned(), meta)));
             if hits.len() == FIND_LIMIT {
                 break 'walk;
             }
@@ -538,6 +744,10 @@ fn copy_path(from: &Path, to: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    fn scan(dir: PathBuf, show_hidden: bool) -> Listing {
+        scan_sorted(dir, show_hidden, &Sort::default())
+    }
+
     /// alpha/ (folder), Beta/ (folder), b.txt (5 bytes), .hidden.
     fn temp_tree(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("corrodex-{tag}-{}", std::process::id()));
@@ -567,6 +777,61 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn scan_keeps_a_symlinked_folder_flagged_as_a_folder() {
+        let dir = temp_tree("scan-link");
+        std::os::unix::fs::symlink(dir.join("alpha"), dir.join("link")).unwrap();
+
+        let listing = scan(dir.clone(), false);
+        let link = listing
+            .entries
+            .iter()
+            .find(|entry| entry.name == "link")
+            .expect("the link is listed");
+        assert!(link.dir);
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scan_sorted_orders_once_for_the_requested_sort() {
+        let dir = std::env::temp_dir().join(format!("corrodex-scan-sorted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("small.txt"), b"1").unwrap();
+        fs::write(dir.join("big.txt"), b"12345").unwrap();
+        let sort = Sort {
+            key: SortKey::Size,
+            dir: SortDir::Desc,
+            folders_first: true,
+        };
+
+        let listing = scan_sorted(dir.clone(), false, &sort);
+        let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["big.txt", "small.txt"]);
+        assert_eq!(listing.order, SortOrder::from_worker(sort));
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn worker_size_order_needs_folder_counts_while_counted_order_is_current() {
+        let sort = Sort {
+            key: SortKey::Size,
+            dir: SortDir::Desc,
+            folders_first: true,
+        };
+        let worker = SortOrder::from_worker(sort);
+        assert!(!worker.is_current_for(sort));
+        let name_sort = Sort {
+            key: SortKey::Name,
+            ..sort
+        };
+        assert!(SortOrder::from_worker(name_sort).is_current_for(name_sort));
+        assert!(SortOrder::new(sort, true).is_current_for(sort));
+    }
+
     #[test]
     fn names_collate_case_insensitively_and_naturally() {
         assert_eq!(name_cmp("file2", "file10"), Ordering::Less);
@@ -574,6 +839,15 @@ mod tests {
         assert_eq!(name_cmp("alpha", "Beta"), Ordering::Less);
         assert_eq!(name_cmp("file02", "file2"), Ordering::Equal);
         assert_eq!(name_cmp("a", "a.txt"), Ordering::Less);
+    }
+
+    #[test]
+    fn natural_order_handles_unicode_zeros_and_suffixes() {
+        assert_eq!(name_cmp("Ärger2", "ärger10"), Ordering::Less);
+        assert_eq!(name_cmp("file0002", "file02"), Ordering::Equal);
+        assert_eq!(name_cmp("file2a", "file2b"), Ordering::Less);
+        assert_eq!(name_cmp("file2", "file2.txt"), Ordering::Less);
+        assert_eq!(name_cmp("file2a", "file2"), Ordering::Greater);
     }
 
     #[test]

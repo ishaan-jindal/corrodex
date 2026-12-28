@@ -136,8 +136,6 @@ fn rows(s: &Fnav, width: Width) -> El {
                     |s: &Fnav, i| Cow::Owned(s.key_of(&s.rows()[i])),
                     move |s: &Fnav, i| entry_row(s, &s.rows()[i], width),
                 )
-                // Folder counts are walked only for rows on screen; the hook runs at layout,
-                // after poll, so it also starts the work itself.
                 .on_visible_rows(|s: &mut Fnav, range| {
                     s.visible = range;
                     let dirs = s.visible_dirs();

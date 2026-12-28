@@ -35,7 +35,7 @@ fn main() {
     rune::tooling::set_app_id("corrodex");
     // The saved frame applies before the window exists; the app reads the rest itself.
     let mut options = WindowOptions::default();
-    if let Some(window) = settings::load().0.window {
+    if let Some(window) = app::startup_settings().0.window {
         options.position = Some((window.x, window.y));
         options.physical_size = Some((window.width, window.height));
     }

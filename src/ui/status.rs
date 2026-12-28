@@ -4,10 +4,11 @@ use rune::{El, Span, icon, rich, row, text};
 
 use crate::actions::{copy_selected, delete_selected, is_pinned, pin_selected, rename_selected};
 use crate::app::{Fnav, SortDir};
+use crate::keymap::Action;
 use crate::ui::icons;
 use crate::ui::list::human_size;
 use crate::ui::theme::{META, MUTED, SECONDARY, STATUS_HEIGHT, TEXT, Width};
-use crate::ui::widgets::icon_button;
+use crate::ui::widgets::{icon_button, shortcut_help};
 
 pub(crate) fn status_bar(s: &Fnav, width: Width) -> El {
     let (line, spans) = status_text(s);
@@ -40,48 +41,48 @@ fn actions(s: &Fnav) -> El {
         return actions;
     };
     actions = actions
-        .child(icon_button(
-            "Rename",
-            &icons::PENCIL,
-            16.0,
-            SECONDARY,
-            |s, _| rename_selected(s),
-        ))
-        .child(icon_button(
-            "Copy",
-            &icons::COPY,
-            16.0,
-            SECONDARY,
-            |s, _| copy_selected(s, false),
-        ))
-        .child(icon_button(
-            "Cut",
-            &icons::SCISSORS,
-            16.0,
-            SECONDARY,
-            |s, _| copy_selected(s, true),
-        ));
+        .child(
+            icon_button("Rename", &icons::PENCIL, 16.0, SECONDARY, |s, _| {
+                rename_selected(s)
+            })
+            .help(shortcut_help(s, "Rename", Action::Rename)),
+        )
+        .child(
+            icon_button("Copy", &icons::COPY, 16.0, SECONDARY, |s, _| {
+                copy_selected(s, false)
+            })
+            .help(shortcut_help(s, "Copy", Action::Copy)),
+        )
+        .child(
+            icon_button("Cut", &icons::SCISSORS, 16.0, SECONDARY, |s, _| {
+                copy_selected(s, true)
+            })
+            .help(shortcut_help(s, "Cut", Action::Cut)),
+        );
     if entry.dir {
         let pinned = is_pinned(s, &entry.path);
-        actions = actions.child(icon_button(
-            if pinned {
-                "Unpin from sidebar"
-            } else {
-                "Pin to sidebar"
-            },
-            &icons::PIN,
-            16.0,
-            if pinned { TEXT } else { SECONDARY },
-            |s, _| pin_selected(s),
-        ));
+        let label = if pinned {
+            "Unpin from sidebar"
+        } else {
+            "Pin to sidebar"
+        };
+        actions = actions.child(
+            icon_button(
+                label,
+                &icons::PIN,
+                16.0,
+                if pinned { TEXT } else { SECONDARY },
+                |s, _| pin_selected(s),
+            )
+            .help(shortcut_help(s, label, Action::Pin)),
+        );
     }
-    actions.child(icon_button(
-        "Delete",
-        &icons::TRASH,
-        16.0,
-        SECONDARY,
-        |s, _| delete_selected(s),
-    ))
+    actions.child(
+        icon_button("Delete", &icons::TRASH, 16.0, SECONDARY, |s, _| {
+            delete_selected(s)
+        })
+        .help(shortcut_help(s, "Delete", Action::Delete)),
+    )
 }
 
 /// The active order, small: its key and a chevron for the direction.

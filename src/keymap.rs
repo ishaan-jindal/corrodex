@@ -3,9 +3,9 @@
 //! chord syntax (`mod+shift+t`, `mod` being Cmd on macOS and Ctrl elsewhere), so the settings
 //! file stores exactly what the keycap labels read back.
 
-use std::collections::BTreeMap;
-
 use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, Tx};
+
+use crate::settings::KeyOverrides;
 
 /// One command. The order is the settings list's, and the tie-break when two actions end up on
 /// the same chord: the first one in the table wins, and both rows say they share it.
@@ -15,11 +15,17 @@ pub(crate) enum Action {
     MoveUp,
     ExtendDown,
     ExtendUp,
+    PageDown,
+    PageUp,
+    ExtendPageDown,
+    ExtendPageUp,
     First,
     Last,
     SelectAll,
     Open,
     Parent,
+    Back,
+    Forward,
     NewFolder,
     Rename,
     Delete,
@@ -45,11 +51,17 @@ impl Action {
         Action::MoveUp,
         Action::ExtendDown,
         Action::ExtendUp,
+        Action::PageDown,
+        Action::PageUp,
+        Action::ExtendPageDown,
+        Action::ExtendPageUp,
         Action::First,
         Action::Last,
         Action::SelectAll,
         Action::Open,
         Action::Parent,
+        Action::Back,
+        Action::Forward,
         Action::NewFolder,
         Action::Rename,
         Action::Delete,
@@ -76,11 +88,17 @@ impl Action {
             Action::MoveUp => "move_up",
             Action::ExtendDown => "extend_down",
             Action::ExtendUp => "extend_up",
+            Action::PageDown => "page_down",
+            Action::PageUp => "page_up",
+            Action::ExtendPageDown => "extend_page_down",
+            Action::ExtendPageUp => "extend_page_up",
             Action::First => "first",
             Action::Last => "last",
             Action::SelectAll => "select_all",
             Action::Open => "open",
             Action::Parent => "parent",
+            Action::Back => "back",
+            Action::Forward => "forward",
             Action::NewFolder => "new_folder",
             Action::Rename => "rename",
             Action::Delete => "delete",
@@ -112,11 +130,17 @@ impl Action {
             Action::MoveUp => "Move up",
             Action::ExtendDown => "Extend selection down",
             Action::ExtendUp => "Extend selection up",
+            Action::PageDown => "Move down a page",
+            Action::PageUp => "Move up a page",
+            Action::ExtendPageDown => "Extend selection down a page",
+            Action::ExtendPageUp => "Extend selection up a page",
             Action::First => "Go to first item",
             Action::Last => "Go to last item",
             Action::SelectAll => "Select all",
             Action::Open => "Open",
             Action::Parent => "Go up",
+            Action::Back => "Go back",
+            Action::Forward => "Go forward",
             Action::NewFolder => "New folder",
             Action::Rename => "Rename",
             Action::Delete => "Delete",
@@ -144,11 +168,17 @@ impl Action {
             Action::MoveUp => &["up"],
             Action::ExtendDown => &["shift+down"],
             Action::ExtendUp => &["shift+up"],
+            Action::PageDown => &["pagedown"],
+            Action::PageUp => &["pageup"],
+            Action::ExtendPageDown => &["shift+pagedown"],
+            Action::ExtendPageUp => &["shift+pageup"],
             Action::First => &["home"],
             Action::Last => &["end"],
             Action::SelectAll => &["mod+a"],
             Action::Open => &["enter"],
-            Action::Parent => &["backspace"],
+            Action::Parent => &["backspace", "alt+up"],
+            Action::Back => &["alt+left"],
+            Action::Forward => &["alt+right"],
             Action::NewFolder => &["mod+shift+n"],
             Action::Rename => &["f2"],
             Action::Delete => &["delete"],
@@ -204,7 +234,7 @@ impl Keymap {
 
     /// Reads the settings file's `[keys]` map: unknown actions and unreadable chords become
     /// warnings, and a fully unreadable entry keeps the default chords.
-    pub(crate) fn from_map(map: &BTreeMap<String, Vec<String>>) -> (Keymap, Vec<String>) {
+    pub(crate) fn from_map(map: &KeyOverrides) -> (Keymap, Vec<String>) {
         let mut warnings = Vec::new();
         let mut overrides = Vec::new();
         for (id, specs) in map {
@@ -287,7 +317,7 @@ impl Keymap {
     }
 
     /// The overrides as the settings file's `[keys]` map, canonical chords.
-    pub(crate) fn to_map(&self) -> BTreeMap<String, Vec<String>> {
+    pub(crate) fn to_map(&self) -> KeyOverrides {
         self.overrides
             .iter()
             .map(|(action, chords)| {
@@ -295,6 +325,19 @@ impl Keymap {
                 (action.id().to_owned(), specs)
             })
             .collect()
+    }
+
+    pub(crate) fn matches_settings_keys(&self, keys: &KeyOverrides) -> bool {
+        self.overrides.len() == keys.len()
+            && self.overrides.iter().all(|(action, chords)| {
+                keys.get(action.id()).is_some_and(|specs| {
+                    specs.len() == chords.len()
+                        && specs
+                            .iter()
+                            .zip(chords)
+                            .all(|(spec, chord)| chord.to_string() == *spec)
+                })
+            })
     }
 
     pub(crate) fn action_for(&self, ev: &KeyEvent, tx: &Tx) -> Option<Action> {
@@ -461,7 +504,7 @@ mod tests {
 
     #[test]
     fn an_unknown_action_or_chord_in_the_file_is_a_warning() {
-        let map = BTreeMap::from([
+        let map = KeyOverrides::from([
             ("nonsense".to_owned(), vec!["mod+k".to_owned()]),
             ("copy".to_owned(), vec!["not a chord".to_owned()]),
         ]);

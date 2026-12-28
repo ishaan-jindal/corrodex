@@ -169,7 +169,7 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                 "menu-new-folder",
                 "New folder",
                 &icons::FOLDER_PLUS,
-                None,
+                shortcut(s, Action::NewFolder),
                 |s, _| new_folder(s),
             ));
             if s.clip.is_some() {
@@ -177,7 +177,7 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                     "menu-paste",
                     "Paste",
                     &icons::CLIPBOARD_PASTE,
-                    None,
+                    shortcut(s, Action::Paste),
                     |s, _| paste(s),
                 ));
             }
@@ -195,14 +195,14 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                     } else {
                         &icons::EYE
                     },
-                    None,
+                    shortcut(s, Action::ToggleHidden),
                     |s, _| toggle_hidden(s),
                 ))
                 .child(menu_item(
                     "menu-refresh",
                     "Refresh",
                     &icons::ROTATE_CW,
-                    None,
+                    shortcut(s, Action::Refresh),
                     |s, _| refresh(s),
                 ))
                 .child(menu_item(

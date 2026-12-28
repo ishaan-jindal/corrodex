@@ -12,7 +12,7 @@ use crate::ui::icons;
 use crate::ui::theme::{
     FIELD_BG, FIELD_BORDER, KEYCAP, META, MUTED, SECONDARY, TOOLBAR_HEIGHT, Width,
 };
-use crate::ui::widgets::icon_button;
+use crate::ui::widgets::{icon_button, shortcut_help};
 
 pub(crate) fn toolbar(s: &Fnav, width: Width) -> El {
     let mut bar = row()
@@ -33,26 +33,28 @@ pub(crate) fn toolbar(s: &Fnav, width: Width) -> El {
                         SECONDARY,
                         |s, _| toggle_sidebar(s),
                     )
-                    .help(format!(
-                        "Toggle sidebar  {}",
-                        s.keymap.label(Action::ToggleSidebar)
+                    .help(shortcut_help(
+                        s,
+                        "Toggle sidebar",
+                        Action::ToggleSidebar,
                     )),
                 )
-                .child(icon_button(
-                    "Back",
-                    &icons::CHEVRON_LEFT,
-                    18.0,
-                    SECONDARY,
-                    |s, _| back(s),
-                ))
-                .child(icon_button(
-                    "Forward",
-                    &icons::CHEVRON_RIGHT,
-                    18.0,
-                    SECONDARY,
-                    |s, _| forward(s),
-                ))
-                .child(icon_button("Up", &icons::UP, 18.0, SECONDARY, |s, _| up(s))),
+                .child(
+                    icon_button("Back", &icons::CHEVRON_LEFT, 18.0, SECONDARY, |s, _| {
+                        back(s)
+                    })
+                    .help(shortcut_help(s, "Back", Action::Back)),
+                )
+                .child(
+                    icon_button("Forward", &icons::CHEVRON_RIGHT, 18.0, SECONDARY, |s, _| {
+                        forward(s)
+                    })
+                    .help(shortcut_help(s, "Forward", Action::Forward)),
+                )
+                .child(
+                    icon_button("Up", &icons::UP, 18.0, SECONDARY, |s, _| up(s))
+                        .help(shortcut_help(s, "Up", Action::Parent)),
+                ),
         )
         .child(address_field(s, width).ml(15.0).mr(6.0));
     if width != Width::Tiny {
@@ -72,47 +74,71 @@ pub(crate) fn toolbar(s: &Fnav, width: Width) -> El {
                     .key("toolbar-actions")
                     .gap(12.0)
                     .center_y()
-                    .child(icon_button(
-                        "New folder",
-                        &icons::FOLDER_PLUS,
-                        16.0,
-                        SECONDARY,
-                        |s, _| new_folder(s),
-                    ))
-                    .child(icon_button(
-                        if s.show_hidden {
-                            "Hide hidden"
-                        } else {
-                            "Show hidden"
-                        },
-                        if s.show_hidden {
-                            &icons::EYE_OFF
-                        } else {
-                            &icons::EYE
-                        },
-                        16.0,
-                        SECONDARY,
-                        |s, _| toggle_hidden(s),
-                    ))
-                    .child(icon_button(
-                        "Refresh",
-                        &icons::ROTATE_CW,
-                        16.0,
-                        SECONDARY,
-                        |s, _| refresh(s),
-                    ))
-                    .child(icon_button(
-                        "Open terminal here",
-                        &icons::TERMINAL,
-                        16.0,
-                        SECONDARY,
-                        |s, _| open_terminal(s),
-                    ))
+                    .child(
+                        icon_button(
+                            "New folder",
+                            &icons::FOLDER_PLUS,
+                            16.0,
+                            SECONDARY,
+                            |s, _| new_folder(s),
+                        )
+                        .help(shortcut_help(
+                            s,
+                            "New folder",
+                            Action::NewFolder,
+                        )),
+                    )
+                    .child(
+                        icon_button(
+                            if s.show_hidden {
+                                "Hide hidden"
+                            } else {
+                                "Show hidden"
+                            },
+                            if s.show_hidden {
+                                &icons::EYE_OFF
+                            } else {
+                                &icons::EYE
+                            },
+                            16.0,
+                            SECONDARY,
+                            |s, _| toggle_hidden(s),
+                        )
+                        .help(shortcut_help(
+                            s,
+                            "Show hidden",
+                            Action::ToggleHidden,
+                        )),
+                    )
+                    .child(
+                        icon_button("Refresh", &icons::ROTATE_CW, 16.0, SECONDARY, |s, _| {
+                            refresh(s)
+                        })
+                        .help(shortcut_help(
+                            s,
+                            "Refresh",
+                            Action::Refresh,
+                        )),
+                    )
+                    .child(
+                        icon_button(
+                            "Open terminal here",
+                            &icons::TERMINAL,
+                            16.0,
+                            SECONDARY,
+                            |s, _| open_terminal(s),
+                        )
+                        .help("Open terminal here"),
+                    )
                     .child(
                         icon_button("Settings", &icons::SETTINGS, 16.0, SECONDARY, |s, _| {
                             open_settings(s)
                         })
-                        .help(format!("Settings  {}", s.keymap.label(Action::Settings))),
+                        .help(shortcut_help(
+                            s,
+                            "Settings",
+                            Action::Settings,
+                        )),
                     ),
             );
     }
@@ -151,13 +177,12 @@ fn address_field(s: &Fnav, width: Width) -> El {
                 }),
         );
     if width != Width::Tiny {
-        field = field.child(icon_button(
-            "Copy path",
-            &icons::COPY,
-            16.0,
-            SECONDARY,
-            |s, tx| copy_current_path(s, tx),
-        ));
+        field = field.child(
+            icon_button("Copy path", &icons::COPY, 16.0, SECONDARY, |s, tx| {
+                copy_current_path(s, tx)
+            })
+            .help(shortcut_help(s, "Copy path", Action::CopyPath)),
+        );
     }
     field
 }

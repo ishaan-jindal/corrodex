@@ -13,6 +13,8 @@ pub(crate) struct Window {
     pub(crate) height: u32,
 }
 
+pub(crate) type KeyOverrides = BTreeMap<String, Vec<String>>;
+
 /// Everything the app remembers between launches. A missing key keeps its default.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
@@ -32,7 +34,7 @@ pub(crate) struct Settings {
     pub(crate) last_dir: Option<PathBuf>,
     pub(crate) window: Option<Window>,
     /// Action id to its chords, only for the actions the user changed.
-    pub(crate) keys: BTreeMap<String, Vec<String>>,
+    pub(crate) keys: KeyOverrides,
 }
 
 impl Default for Settings {

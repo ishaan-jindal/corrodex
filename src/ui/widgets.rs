@@ -3,9 +3,19 @@
 use rune::{Color, El, Icon, Tx, el, icon, row, text};
 
 use crate::app::Fnav;
+use crate::keymap::Action;
 use crate::ui::theme::{
     CONTROL_BG, FIELD_BORDER, KEYCAP, META, MUTED, SECONDARY, TEXT, TRACK_OFF, TRACK_ON, theme,
 };
+
+pub(crate) fn shortcut_help(s: &Fnav, label: &str, action: Action) -> String {
+    let key = s.keymap.label(action);
+    if key.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{label}  {key}")
+    }
+}
 
 /// A ghost icon button: no fill at rest, white overlay on hover and press. The label is for
 /// assistive tech; the glyph is the only visible content.

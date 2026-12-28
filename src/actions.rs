@@ -2,11 +2,16 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(all(unix, not(target_os = "macos")))]
+use std::collections::HashMap;
+#[cfg(all(unix, not(target_os = "macos")))]
+use std::sync::{Mutex, OnceLock};
+
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::app::{
-    Clip, Fnav, Prompt, PromptKind, absolute, apply_settings, cycle_sort, flip_sort, home,
-    navigate, refresh, request_find, resolve_path, resort, toggle_folders_first, toggle_pin,
+    Clip, Fnav, Prompt, PromptKind, absolute, apply_settings, back, cycle_sort, flip_sort, forward,
+    home, navigate, refresh, request_find, resolve_path, resort, toggle_folders_first, toggle_pin,
 };
 use crate::files::{self, Conflict, Op};
 use crate::keymap::{Action, chord_of};
@@ -34,6 +39,49 @@ pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
     if let Some(path) = s.rows().get(next).map(|e| e.path.clone()) {
         s.selected.select(path);
     }
+}
+
+const UNMEASURED_PAGE_ROWS: usize = 10;
+
+fn page_rows(s: &Fnav) -> usize {
+    let span = s.visible.end.saturating_sub(s.visible.start);
+    if span == 0 {
+        UNMEASURED_PAGE_ROWS
+    } else {
+        span
+    }
+}
+
+pub(crate) fn page_selection(s: &mut Fnav, dir: isize) {
+    let step = page_rows(s) as isize;
+    let (len, current) = {
+        let rows = s.rows();
+        (
+            rows.len(),
+            s.selected
+                .lead()
+                .and_then(|path| rows.iter().position(|e| e.path == path)),
+        )
+    };
+    if len == 0 {
+        s.selected.clear();
+        return;
+    }
+    let next = match current {
+        Some(i) => (i as isize + dir.signum() * step).clamp(0, len as isize - 1) as usize,
+        None if dir > 0 => 0,
+        None => len - 1,
+    };
+    if let Some(path) = s.rows().get(next).map(|e| e.path.clone()) {
+        s.selected.select(path);
+    }
+}
+
+fn extend_page_selection(s: &mut Fnav, dir: isize) {
+    if s.selected.lead().is_none() {
+        return page_selection(s, dir);
+    }
+    extend_selection(s, dir.signum() * page_rows(s) as isize);
 }
 
 /// Extends the selection one row past the lead, as Shift+Arrow does: the anchor stays, so
@@ -111,11 +159,11 @@ pub(crate) fn open_path(s: &mut Fnav, path: &Path) {
     let Some(entry) = s.rows().iter().find(|e| e.path == path) else {
         return;
     };
-    let (dir, name, path) = (entry.dir, entry.name.clone(), entry.path.clone());
+    let (dir, path) = (entry.dir, entry.path.clone());
     if dir {
         navigate(s, path);
-    } else if let Err(e) = open_file(&path) {
-        s.error = Some(format!("Can't open {name}: {e}"));
+    } else {
+        s.open.request_opt(vec![path], open_files);
     }
 }
 
@@ -129,11 +177,8 @@ pub(crate) fn open_selected(s: &mut Fnav) {
         .collect();
     let lead = s.selected.lead().map(Path::to_path_buf);
     let (files, folder) = open_plan(&entries, lead.as_deref());
-    for path in files {
-        if let Err(e) = open_file(&path) {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            s.error = Some(format!("Can't open {name}: {e}"));
-        }
+    if !files.is_empty() {
+        s.open.request_opt(files, open_files);
     }
     if let Some(dir) = folder {
         navigate(s, dir);
@@ -158,6 +203,32 @@ pub(crate) fn open_plan(
         }
     }
     (files, folder)
+}
+
+pub(crate) struct OpenFailure(String);
+
+impl std::fmt::Display for OpenFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn open_files(paths: Vec<PathBuf>) -> Option<OpenFailure> {
+    last_open_failure(paths, open_file)
+}
+
+pub(crate) fn last_open_failure(
+    paths: impl IntoIterator<Item = PathBuf>,
+    mut open: impl FnMut(&Path) -> std::io::Result<()>,
+) -> Option<OpenFailure> {
+    let mut failure = None;
+    for path in paths {
+        if let Err(e) = open(&path) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            failure = Some(OpenFailure(format!("Can't open {name}: {e}")));
+        }
+    }
+    failure
 }
 
 fn open_file(path: &Path) -> std::io::Result<()> {
@@ -209,6 +280,24 @@ fn terminal_handler(path: &Path) -> Option<(String, &'static [&'static str])> {
 /// The default handler for the file is a terminal app: its desktop entry says Terminal=true.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn handler_wants_terminal(path: &Path) -> bool {
+    let key = terminal_cache_key(path);
+    if let Some(key) = &key
+        && let Ok(cache) = terminal_cache().lock()
+        && let Some(wants) = cache.get(key)
+    {
+        return *wants;
+    }
+    let wants = detect_terminal_handler(path);
+    if let Some(key) = key
+        && let Ok(mut cache) = terminal_cache().lock()
+    {
+        cache.insert(key, wants);
+    }
+    wants
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn detect_terminal_handler(path: &Path) -> bool {
     let Some(mime) = run_capture("xdg-mime", &["query", "filetype", &path.to_string_lossy()])
     else {
         return false;
@@ -220,6 +309,18 @@ fn handler_wants_terminal(path: &Path) -> bool {
         return false;
     };
     std::fs::read_to_string(file).is_ok_and(|text| terminal_entry(&text))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn terminal_cache_key(path: &Path) -> Option<String> {
+    path.extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn terminal_cache() -> &'static Mutex<HashMap<String, bool>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Whether a desktop entry asks for a terminal of its own.
@@ -737,6 +838,22 @@ impl Action {
                 extend_selection(s, -1);
                 reveal_selected(s, tx);
             }
+            Action::PageDown => {
+                page_selection(s, 1);
+                reveal_selected(s, tx);
+            }
+            Action::PageUp => {
+                page_selection(s, -1);
+                reveal_selected(s, tx);
+            }
+            Action::ExtendPageDown => {
+                extend_page_selection(s, 1);
+                reveal_selected(s, tx);
+            }
+            Action::ExtendPageUp => {
+                extend_page_selection(s, -1);
+                reveal_selected(s, tx);
+            }
             Action::First => {
                 if let Some(path) = s.rows().first().map(|e| e.path.clone()) {
                     s.selected.select(path);
@@ -756,6 +873,8 @@ impl Action {
             }
             Action::Open => open_selected(s),
             Action::Parent => up(s),
+            Action::Back => back(s),
+            Action::Forward => forward(s),
             Action::NewFolder => new_folder(s),
             Action::Rename => rename_selected(s),
             Action::Delete => delete_selected(s),

@@ -6,19 +6,19 @@ use std::time::{Duration, SystemTime};
 use rune::{Chord, Env, Key, KeyEvent, Mods, Runtime};
 
 use crate::actions::{
-    begin_capture, copy_selected, delete_selected, focus_address, on_key, open_plan, open_settings,
-    pin_selected, rename_selected, reset_all, reset_scale, scale_by, select_path, submit_address,
-    submit_prompt,
+    begin_capture, copy_selected, delete_selected, focus_address, last_open_failure, on_key,
+    open_plan, open_settings, pin_selected, rename_selected, reset_all, reset_scale, scale_by,
+    select_path, submit_address, submit_prompt,
 };
 #[cfg(unix)]
-use crate::actions::{terminal_entry, terminal_in};
+use crate::actions::{terminal_cache_key, terminal_entry, terminal_in};
 use crate::app::{
     Clip, Fnav, PromptKind, SettingsTab, SettingsView, SidebarTab, SizeState, Sort, SortDir,
     SortKey, absolute, apply_listing, apply_op_done, apply_settings, back, ensure_sizes, forward,
-    land_find, land_size, navigate, needs_size, persist_state, places_in, refresh, request_find,
-    resolve_path, resort, sort_by, toggle_folders_first,
+    land_find, land_size, navigate, needs_size, persist_state, places_in, record_visit, refresh,
+    request_find, resolve_path, resort, settings_dirty, sort_by, toggle_folders_first,
 };
-use crate::files::{DirStats, Entry, Listing, OpDone};
+use crate::files::{DirStats, Entry, Listing, OpDone, SortOrder};
 use crate::keymap::Action;
 use crate::settings::{Settings, Window};
 use crate::ui::dialog::delete_body;
@@ -122,6 +122,28 @@ fn press_alt(rt: &mut Runtime<Fnav>, c: char) {
     rt.frame(0.0);
 }
 
+fn press_alt_key(rt: &mut Runtime<Fnav>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods {
+            alt: true,
+            ..Mods::default()
+        },
+    });
+    rt.frame(0.0);
+}
+
+fn press_shift(rt: &mut Runtime<Fnav>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    rt.frame(0.0);
+}
+
 fn right_click_at(rt: &mut Runtime<Fnav>, x: f32, y: f32) {
     rt.secondary_down(x, y);
     rt.secondary_up(x, y);
@@ -170,6 +192,84 @@ fn arrow_keys_move_the_selection_and_wrap_at_the_edges() {
 }
 
 #[test]
+fn page_keys_move_by_the_visible_screenful_and_clamp() {
+    let dir = PathBuf::from("/corrodex/a");
+    let entries: Vec<Entry> = (0..30)
+        .map(|i| entry(&dir, &format!("item{i:02}.txt")))
+        .collect();
+    let mut state = fnav(dir.clone(), entries);
+    state.selected.select(dir.join("item00.txt"));
+    let mut rt = runtime(state);
+    rt.settle_all();
+    rt.frame(0.0);
+    let span = rt.state.visible.end - rt.state.visible.start;
+    assert!(
+        span > 1,
+        "the viewport reports its rows: {:?}",
+        rt.state.visible
+    );
+    let selected = |rt: &Runtime<Fnav>| {
+        rt.state
+            .selected
+            .lead()
+            .and_then(|path| rt.state.entries.iter().position(|e| e.path == path))
+    };
+
+    press(&mut rt, Key::PageDown);
+    assert_eq!(selected(&rt), Some(span));
+    press(&mut rt, Key::PageDown);
+    assert_eq!(selected(&rt), Some((span * 2).min(29)));
+    press(&mut rt, Key::PageUp);
+    assert_eq!(selected(&rt), Some(span));
+    press(&mut rt, Key::PageUp);
+    assert_eq!(selected(&rt), Some(0));
+    press(&mut rt, Key::PageUp);
+    assert_eq!(selected(&rt), Some(0));
+}
+
+#[test]
+fn shift_page_keys_extend_the_selection_to_the_screenful() {
+    let dir = PathBuf::from("/corrodex/a");
+    let entries: Vec<Entry> = (0..30)
+        .map(|i| entry(&dir, &format!("item{i:02}.txt")))
+        .collect();
+    let mut state = fnav(dir.clone(), entries);
+    state.selected.select(dir.join("item00.txt"));
+    let mut rt = runtime(state);
+    rt.settle_all();
+    rt.frame(0.0);
+    let span = (rt.state.visible.end - rt.state.visible.start).min(29);
+
+    press_shift(&mut rt, Key::PageDown);
+    assert_eq!(rt.state.selected.len(), span + 1);
+    assert!(
+        rt.state
+            .selected
+            .contains(&dir.join(format!("item{span:02}.txt")))
+    );
+
+    press_shift(&mut rt, Key::PageUp);
+    assert_eq!(rt.state.selected.len(), 1);
+    assert!(rt.state.selected.contains(&dir.join("item00.txt")));
+}
+
+#[test]
+fn alt_arrows_walk_back_and_forward_through_history() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    state.back = vec![dir.join("previous")];
+    let mut rt = runtime(state);
+
+    press_alt_key(&mut rt, Key::Left);
+    assert_eq!(rt.state.dir, dir.join("previous"));
+    assert_eq!(rt.state.forward, vec![dir.clone()]);
+
+    press_alt_key(&mut rt, Key::Right);
+    assert_eq!(rt.state.dir, dir);
+    assert_eq!(rt.state.back, vec![dir.join("previous")]);
+}
+
+#[test]
 fn sorting_orders_by_key_direction_and_folder_grouping() {
     let dir = PathBuf::from("/corrodex/a");
     let file = |name: &str, size: u64| Entry {
@@ -210,6 +310,125 @@ fn sorting_orders_by_key_direction_and_folder_grouping() {
 }
 
 #[test]
+fn size_sort_orders_folders_by_their_counted_bytes_over_metadata_size() {
+    let dir = PathBuf::from("/corrodex/a");
+    let folder = |name: &str| Entry {
+        dir: true,
+        size: 4096,
+        ..entry(&dir, name)
+    };
+    let file = Entry {
+        size: 500,
+        ..entry(&dir, "medium.txt")
+    };
+    let mut s = fnav(
+        dir.clone(),
+        vec![folder("small-folder"), folder("big-folder"), file],
+    );
+    s.sizes.insert(
+        dir.join("small-folder"),
+        SizeState {
+            items: 1,
+            bytes: 10,
+            failed: false,
+        },
+    );
+    s.sizes.insert(
+        dir.join("big-folder"),
+        SizeState {
+            items: 1,
+            bytes: 1000,
+            failed: false,
+        },
+    );
+    s.sort = Sort {
+        key: SortKey::Size,
+        dir: SortDir::Desc,
+        folders_first: false,
+    };
+
+    resort(&mut s);
+
+    let names: Vec<&str> = s.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["big-folder", "medium.txt", "small-folder"]);
+}
+
+#[test]
+fn landing_a_folder_count_resorts_a_size_sorted_listing() {
+    let dir = PathBuf::from("/corrodex/a");
+    let folder = |name: &str| Entry {
+        dir: true,
+        size: 1,
+        ..entry(&dir, name)
+    };
+    let mut s = fnav(dir.clone(), vec![folder("a"), folder("z")]);
+    s.sort = Sort {
+        key: SortKey::Size,
+        dir: SortDir::Desc,
+        folders_first: true,
+    };
+    resort(&mut s);
+    assert_eq!(s.entries[0].name, "a");
+
+    land_size(
+        &mut s,
+        DirStats {
+            path: dir.join("z"),
+            items: 1,
+            bytes: 1000,
+            error: None,
+        },
+    );
+    assert_eq!(s.entries[0].name, "z");
+}
+
+#[test]
+fn applying_a_listing_sorts_folders_by_counted_bytes_when_sorted_by_size() {
+    let dir = PathBuf::from("/corrodex/a");
+    let folder = |name: &str| Entry {
+        dir: true,
+        size: 4096,
+        ..entry(&dir, name)
+    };
+    let mut s = fnav(dir.clone(), Vec::new());
+    s.sort = Sort {
+        key: SortKey::Size,
+        dir: SortDir::Desc,
+        folders_first: false,
+    };
+    s.sizes.insert(
+        dir.join("a"),
+        SizeState {
+            items: 1,
+            bytes: 10,
+            failed: false,
+        },
+    );
+    s.sizes.insert(
+        dir.join("z"),
+        SizeState {
+            items: 1,
+            bytes: 1000,
+            failed: false,
+        },
+    );
+
+    let sort = s.sort;
+    apply_listing(
+        &mut s,
+        Listing {
+            dir: dir.clone(),
+            entries: vec![folder("a"), folder("z")],
+            error: None,
+            order: SortOrder::from_worker(sort),
+        },
+    );
+
+    let names: Vec<&str> = s.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["z", "a"]);
+}
+
+#[test]
 fn a_landed_listing_and_find_follow_the_sort() {
     let dir = PathBuf::from("/corrodex/a");
     let mut s = fnav(dir.clone(), Vec::new());
@@ -225,6 +444,7 @@ fn a_landed_listing_and_find_follow_the_sort() {
             dir: dir.clone(),
             entries: vec![item("small.txt", 1), item("big.txt", 9)],
             error: None,
+            order: SortOrder::from_worker(Sort::default()),
         },
     );
     assert_eq!(s.entries[0].name, "big.txt");
@@ -437,6 +657,47 @@ fn opening_a_selection_launches_files_and_enters_the_lead_folder() {
     // Without a lead folder, the first one wins; tabs will open the rest.
     let (_, folder) = open_plan(&entries, Some(&dir.join("a.txt")));
     assert_eq!(folder, Some(dir.join("one")));
+}
+
+#[test]
+fn opening_a_batch_keeps_the_last_failure_with_its_file_name() {
+    let dir = PathBuf::from("/corrodex/a");
+    let paths = vec![
+        dir.join("bad.txt"),
+        dir.join("fine.txt"),
+        dir.join("worse.txt"),
+    ];
+    let result = last_open_failure(paths, |path| {
+        if path.file_name().is_some_and(|name| name == "fine.txt") {
+            Ok(())
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no handler",
+            ))
+        }
+    });
+    assert_eq!(
+        result.map(|failure| failure.to_string()).as_deref(),
+        Some("Can't open worse.txt: no handler")
+    );
+
+    let ok = last_open_failure(vec![dir.join("fine.txt")], |_| Ok(()));
+    assert!(ok.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_terminal_handler_cache_keys_by_lowercased_extension() {
+    assert_eq!(
+        terminal_cache_key(Path::new("/a/notes.MD")),
+        Some("md".into())
+    );
+    assert_eq!(
+        terminal_cache_key(Path::new("/a/b.tar.gz")),
+        Some("gz".into())
+    );
+    assert_eq!(terminal_cache_key(Path::new("/a/README")), None);
 }
 
 #[cfg(unix)]
@@ -977,6 +1238,7 @@ fn listing_keeps_a_listed_selection_and_ignores_stale_ones() {
         dir: dir.clone(),
         entries: vec![entry(&dir, "a.txt"), entry(&dir, "c.txt")],
         error: Some("nope".into()),
+        order: SortOrder::from_worker(Sort::default()),
     };
     assert!(apply_listing(&mut s, listing));
     assert_eq!(s.selected.lead(), Some(kept.as_path()));
@@ -990,6 +1252,7 @@ fn listing_keeps_a_listed_selection_and_ignores_stale_ones() {
         dir: PathBuf::from("/corrodex/b"),
         entries: vec![entry(&dir, "z.txt")],
         error: Some("stale".into()),
+        order: SortOrder::from_worker(Sort::default()),
     };
     assert!(!apply_listing(&mut s, stale));
     assert_eq!(s.entries.len(), 2);
@@ -1007,6 +1270,41 @@ fn a_selection_the_rows_lose_is_cleared_on_the_next_poll() {
 
     let rt = runtime(state);
     assert!(rt.state.selected.is_empty());
+}
+
+#[test]
+fn a_selection_is_rechecked_when_the_rows_change_after_polling() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    state.selected.select(dir.join("a.txt"));
+    let mut rt = runtime(state);
+    assert_eq!(rt.state.selected.lead(), Some(dir.join("a.txt").as_path()));
+
+    rt.update(|s, _| {
+        assert!(apply_listing(
+            s,
+            Listing {
+                dir: dir.clone(),
+                entries: vec![entry(&dir, "b.txt")],
+                error: None,
+                order: SortOrder::from_worker(Sort::default()),
+            },
+        ));
+    });
+    rt.frame(0.0);
+    assert!(rt.state.selected.is_empty());
+}
+
+#[test]
+fn recording_visits_keeps_them_in_canonical_frequency_order() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), Vec::new());
+
+    record_visit(&mut s, &dir.join("a"));
+    record_visit(&mut s, &dir.join("b"));
+    record_visit(&mut s, &dir.join("b"));
+
+    assert_eq!(s.visits, vec![(dir.join("b"), 2), (dir.join("a"), 1)]);
 }
 
 #[test]
@@ -1099,8 +1397,9 @@ fn select_after_lands_after_the_next_listing() {
     apply_op_done(&mut s, done);
     let listing = Listing {
         dir: dir.clone(),
-        entries: vec![entry(&dir, "old.txt"), entry(&dir, "fresh.txt")],
+        entries: vec![entry(&dir, "fresh.txt"), entry(&dir, "old.txt")],
         error: None,
+        order: SortOrder::from_worker(Sort::default()),
     };
     assert!(apply_listing(&mut s, listing));
     assert_eq!(s.selected.lead(), Some(fresh.as_path()));
@@ -1118,6 +1417,7 @@ fn select_after_lands_after_the_next_listing() {
         dir: dir.clone(),
         entries: vec![entry(&dir, "old.txt")],
         error: None,
+        order: SortOrder::from_worker(Sort::default()),
     };
     assert!(apply_listing(&mut s, listing));
     assert!(s.selected.is_empty());
@@ -1496,6 +1796,54 @@ fn a_truncated_name_offers_its_whole_text_as_a_tooltip() {
 }
 
 #[test]
+fn toolbar_and_status_tooltips_show_the_configured_shortcut() {
+    let dir = PathBuf::from("/corrodex/a");
+    let rt = runtime_at(populated(&dir), (900.0, 600.0));
+    let helps: Vec<String> = rt.elements().into_iter().filter_map(|e| e.help).collect();
+    for (label, action) in [
+        ("Back", Action::Back),
+        ("Forward", Action::Forward),
+        ("Up", Action::Parent),
+        ("New folder", Action::NewFolder),
+        ("Show hidden", Action::ToggleHidden),
+        ("Refresh", Action::Refresh),
+        ("Settings", Action::Settings),
+        ("Copy path", Action::CopyPath),
+        ("Rename", Action::Rename),
+        ("Copy", Action::Copy),
+        ("Cut", Action::Cut),
+        ("Delete", Action::Delete),
+    ] {
+        let shortcut = rt.state.keymap.label(action);
+        assert!(!shortcut.is_empty(), "{action:?} should have a shortcut");
+        let expected = format!("{label}  {shortcut}");
+        assert!(
+            helps.contains(&expected),
+            "missing {expected:?} in {helps:?}"
+        );
+    }
+}
+
+#[test]
+fn menu_items_show_the_configured_shortcut() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    state.keymap.set(
+        Action::NewFolder,
+        vec![rune::Chord::parse("mod+shift+m").unwrap()],
+    );
+    let expected = state.keymap.label(Action::NewFolder);
+    let mut rt = runtime(state);
+    right_click_at(&mut rt, 400.0, 400.0);
+    assert!(rt.find("menu-new-folder").is_some());
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts.contains(&expected),
+        "missing {expected:?} in {texts:?}"
+    );
+}
+
+#[test]
 fn modified_times_are_relative_and_short() {
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let at = |secs| Some(now - Duration::from_secs(secs));
@@ -1683,6 +2031,26 @@ fn only_folders_in_view_are_asked_for() {
 }
 
 #[test]
+fn size_sort_queues_every_folder_not_only_the_visible_ones() {
+    let dir = PathBuf::from("/corrodex/a");
+    let entries = (0..200)
+        .map(|i| Entry {
+            dir: true,
+            ..entry(&dir, &format!("folder-{i:03}"))
+        })
+        .collect();
+    let mut state = fnav(dir.clone(), entries);
+    sort_by(&mut state, SortKey::Size);
+
+    let active = state
+        .stats
+        .iter()
+        .filter(|slot| slot.path.is_some())
+        .count();
+    assert_eq!(state.size_queue.len() + active, 200);
+}
+
+#[test]
 fn a_known_size_is_drawn_on_its_row() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(
@@ -1757,6 +2125,28 @@ fn the_settings_file_round_trips_the_session_state() {
         fresh.keymap.chords(Action::Copy),
         [Chord::parse("mod+k").unwrap()]
     );
+}
+
+#[test]
+fn applied_settings_compare_clean_until_something_changes() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    state.ui_percent = 100;
+    state.restore_session = true;
+    state.visits = vec![(dir.join("b"), 3), (dir.join("a"), 1)];
+    let saved = persist_state(&state);
+    apply_settings(&mut state, &saved);
+    assert!(!settings_dirty(&state));
+
+    state.show_hidden = !state.show_hidden;
+    assert!(settings_dirty(&state));
+    state.show_hidden = !state.show_hidden;
+    assert!(!settings_dirty(&state));
+
+    state
+        .keymap
+        .set(Action::Copy, vec![Chord::parse("mod+k").unwrap()]);
+    assert!(settings_dirty(&state));
 }
 
 #[test]
