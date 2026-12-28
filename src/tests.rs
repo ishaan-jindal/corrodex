@@ -162,6 +162,16 @@ fn click(rt: &mut Runtime<Fnav>, key: &str) {
     rt.frame(0.0);
 }
 
+fn a11y_disabled(rt: &Runtime<Fnav>, key: &str) -> bool {
+    let tree = rt.accessibility_tree();
+    let node = tree
+        .nodes
+        .iter()
+        .find_map(|(_, node)| (node.author_id() == Some(key)).then_some(node))
+        .unwrap_or_else(|| panic!("{key} is missing from the accessibility tree"));
+    node.is_disabled()
+}
+
 #[test]
 fn arrow_keys_move_the_selection_and_wrap_at_the_edges() {
     let dir = PathBuf::from("/corrodex/a");
@@ -931,7 +941,7 @@ fn row_menu_copy_and_cut_fill_the_clipboard() {
 }
 
 #[test]
-fn the_empty_space_menu_offers_paste_only_with_a_clipboard() {
+fn the_empty_space_menu_shows_paste_disabled_without_a_clipboard() {
     let dir = PathBuf::from("/corrodex/a");
     let mut rt = runtime(fnav(
         dir.clone(),
@@ -949,8 +959,16 @@ fn the_empty_space_menu_offers_paste_only_with_a_clipboard() {
             .as_ref()
             .is_some_and(|menu| menu.target.is_none())
     );
-    assert!(rt.find("menu-paste").is_none());
+    assert!(rt.find("menu-paste").is_some());
+    assert!(a11y_disabled(&rt, "menu-paste"));
+    click(&mut rt, "menu-paste");
+    assert!(
+        rt.state.menu.is_some(),
+        "a disabled item keeps the menu open"
+    );
+    assert!(!rt.state.op_pending);
     press(&mut rt, Key::Escape);
+    assert!(rt.state.menu.is_none());
 
     rt.update(|s, _| {
         s.clip = Some(Clip {
@@ -961,6 +979,63 @@ fn the_empty_space_menu_offers_paste_only_with_a_clipboard() {
     rt.frame(0.0);
     right_click_at(&mut rt, 400.0, 400.0);
     assert!(rt.find("menu-paste").is_some());
+    assert!(!a11y_disabled(&rt, "menu-paste"));
+    click(&mut rt, "menu-paste");
+    assert!(rt.state.menu.is_none());
+    assert!(rt.state.op_pending, "paste starts an operation");
+}
+
+#[test]
+fn the_row_menu_groups_actions_in_order() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir.clone(), vec![entry(&dir, "a.txt")]));
+
+    right_click(&mut rt, "entry-a.txt");
+    let ys: Vec<f32> = [
+        "menu-open",
+        "menu-pin",
+        "menu-rename",
+        "menu-cut",
+        "menu-copy",
+        "menu-copy-path",
+        "menu-delete",
+        "menu-settings",
+    ]
+    .into_iter()
+    .map(|key| rt.find(key).unwrap_or_else(|| panic!("missing {key}")).1)
+    .collect();
+    assert!(
+        ys.windows(2).all(|pair| pair[0] < pair[1]),
+        "row menu items out of order: {ys:?}"
+    );
+}
+
+#[test]
+fn the_background_menu_groups_actions_in_order() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir, Vec::new()));
+
+    right_click_at(&mut rt, 20.0, 20.0);
+    let ys: Vec<f32> = [
+        "menu-new-folder",
+        "menu-paste",
+        "menu-hidden",
+        "menu-refresh",
+        "menu-terminal",
+        "menu-sort-name",
+        "menu-sort-modified",
+        "menu-sort-size",
+        "menu-sort-created",
+        "menu-sort-folders",
+        "menu-settings",
+    ]
+    .into_iter()
+    .map(|key| rt.find(key).unwrap_or_else(|| panic!("missing {key}")).1)
+    .collect();
+    assert!(
+        ys.windows(2).all(|pair| pair[0] < pair[1]),
+        "background menu items out of order: {ys:?}"
+    );
 }
 
 #[test]
@@ -1782,14 +1857,45 @@ fn the_folder_menu_pins_and_unpins_the_folder() {
             ..entry(&dir, "sub")
         }],
     ));
+    let pin_label = |rt: &Runtime<Fnav>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("menu-pin"))
+            .and_then(|e| e.label)
+    };
 
     right_click(&mut rt, "entry-sub");
+    assert_eq!(pin_label(&rt).as_deref(), Some("Pin to sidebar"));
+    assert!(!a11y_disabled(&rt, "menu-pin"));
     click(&mut rt, "menu-pin");
     assert_eq!(rt.state.pinned, vec![sub.clone()]);
 
     right_click(&mut rt, "entry-sub");
+    assert_eq!(pin_label(&rt).as_deref(), Some("Unpin from sidebar"));
     click(&mut rt, "menu-pin");
     assert!(rt.state.pinned.is_empty());
+}
+
+#[test]
+fn the_file_menu_shows_pin_disabled_and_keeps_the_menu_open() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir.clone(), vec![entry(&dir, "a.txt")]));
+
+    right_click(&mut rt, "entry-a.txt");
+    let pin = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("menu-pin"))
+        .expect("the pin item");
+    assert_eq!(pin.label.as_deref(), Some("Pin to sidebar"));
+    assert!(a11y_disabled(&rt, "menu-pin"));
+
+    click(&mut rt, "menu-pin");
+    assert!(rt.state.pinned.is_empty());
+    assert!(
+        rt.state.menu.is_some(),
+        "a disabled item keeps the menu open"
+    );
 }
 
 #[test]

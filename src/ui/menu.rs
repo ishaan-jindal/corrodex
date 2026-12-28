@@ -96,6 +96,7 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                 "Unpin from sidebar",
                 &icons::PIN,
                 None,
+                true,
                 move |s, _| toggle_pin(s, &target),
             ));
         }
@@ -103,17 +104,18 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
             let entry = s.rows().iter().find(|e| &e.path == path)?;
             let dir = entry.dir;
             let target = entry.path.clone();
-            panel = panel.child(menu_item(
-                "menu-open",
-                "Open",
-                &icons::FOLDER,
-                shortcut(s, Action::Open),
-                move |s, _| open_path(s, &target),
-            ));
-            if dir {
-                let target = entry.path.clone();
-                let pinned = is_pinned(s, &target);
-                panel = panel.child(menu_item(
+            let pinned = is_pinned(s, &target);
+            let pin_target = target.clone();
+            panel = panel
+                .child(menu_item(
+                    "menu-open",
+                    "Open",
+                    &icons::FOLDER,
+                    shortcut(s, Action::Open),
+                    true,
+                    move |s, _| open_path(s, &target),
+                ))
+                .child(menu_item(
                     "menu-pin",
                     if pinned {
                         "Unpin from sidebar"
@@ -122,16 +124,25 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                     },
                     &icons::PIN,
                     shortcut(s, Action::Pin),
-                    move |s, _| toggle_pin(s, &target),
-                ));
-            }
-            panel = panel
+                    dir,
+                    move |s, _| toggle_pin(s, &pin_target),
+                ))
+                .child(separator())
+                .child(menu_item(
+                    "menu-rename",
+                    "Rename",
+                    &icons::PENCIL,
+                    shortcut(s, Action::Rename),
+                    true,
+                    |s, _| rename_selected(s),
+                ))
                 .child(separator())
                 .child(menu_item(
                     "menu-cut",
                     "Cut",
                     &icons::SCISSORS,
                     shortcut(s, Action::Cut),
+                    true,
                     |s, _| copy_selected(s, true),
                 ))
                 .child(menu_item(
@@ -139,20 +150,15 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                     "Copy",
                     &icons::COPY,
                     shortcut(s, Action::Copy),
+                    true,
                     |s, _| copy_selected(s, false),
-                ))
-                .child(menu_item(
-                    "menu-rename",
-                    "Rename",
-                    &icons::PENCIL,
-                    shortcut(s, Action::Rename),
-                    |s, _| rename_selected(s),
                 ))
                 .child(menu_item(
                     "menu-copy-path",
                     "Copy path",
                     &icons::COPY,
                     shortcut(s, Action::CopyPath),
+                    true,
                     |s, tx| copy_selected_path(s, tx),
                 ))
                 .child(separator())
@@ -161,27 +167,28 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                     "Delete",
                     &icons::TRASH,
                     shortcut(s, Action::Delete),
+                    true,
                     |s, _| delete_selected(s),
                 ));
         }
         None => {
-            panel = panel.child(menu_item(
-                "menu-new-folder",
-                "New folder",
-                &icons::FOLDER_PLUS,
-                shortcut(s, Action::NewFolder),
-                |s, _| new_folder(s),
-            ));
-            if s.clip.is_some() {
-                panel = panel.child(menu_item(
+            panel = panel
+                .child(menu_item(
+                    "menu-new-folder",
+                    "New folder",
+                    &icons::FOLDER_PLUS,
+                    shortcut(s, Action::NewFolder),
+                    true,
+                    |s, _| new_folder(s),
+                ))
+                .child(menu_item(
                     "menu-paste",
                     "Paste",
                     &icons::CLIPBOARD_PASTE,
                     shortcut(s, Action::Paste),
+                    s.clip.is_some(),
                     |s, _| paste(s),
-                ));
-            }
-            panel = panel
+                ))
                 .child(separator())
                 .child(menu_item(
                     "menu-hidden",
@@ -196,6 +203,7 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                         &icons::EYE
                     },
                     shortcut(s, Action::ToggleHidden),
+                    true,
                     |s, _| toggle_hidden(s),
                 ))
                 .child(menu_item(
@@ -203,6 +211,7 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                     "Refresh",
                     &icons::ROTATE_CW,
                     shortcut(s, Action::Refresh),
+                    true,
                     |s, _| refresh(s),
                 ))
                 .child(menu_item(
@@ -210,6 +219,7 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                     "Open terminal here",
                     &icons::TERMINAL,
                     None,
+                    true,
                     |s, _| open_terminal(s),
                 ))
                 .child(separator())
@@ -257,6 +267,7 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
         "Settings",
         &icons::SETTINGS,
         shortcut(s, Action::Settings),
+        true,
         |s, _| open_settings(s),
     ));
 
@@ -334,9 +345,9 @@ fn menu_item(
     label: &'static str,
     glyph: &'static Icon,
     shortcut: Option<String>,
+    enabled: bool,
     f: impl Fn(&mut Fnav, &mut Tx) + 'static,
 ) -> El {
-    let t = theme();
     let mut item = row()
         .key(key)
         .w_full()
@@ -345,8 +356,6 @@ fn menu_item(
         .radius(8.0)
         .center_y()
         .fill(Color::TRANSPARENT)
-        .hover(MENU_HOVER)
-        .press(t.press)
         .role("menuitem")
         .label(label)
         .child(icon(glyph, 16.0).mr(10.0).color(MENU_ICON))
@@ -361,9 +370,17 @@ fn menu_item(
     if let Some(shortcut) = shortcut {
         item = item.child(text(shortcut).font(SHORTCUT).color(MUTED));
     }
-    // No tx.instant(): the menu's exit scale/fade plays on close.
-    item.on_press_tx(move |s: &mut Fnav, tx: &mut Tx| {
-        s.menu = None;
-        f(s, tx);
-    })
+    if enabled {
+        // No tx.instant(): the menu's exit scale/fade plays on close.
+        item.hover(MENU_HOVER)
+            .press(theme().press)
+            .on_press_tx(move |s: &mut Fnav, tx: &mut Tx| {
+                s.menu = None;
+                f(s, tx);
+            })
+    } else {
+        item.disabled(true)
+            .dim(0.45)
+            .on_press_tx(|_: &mut Fnav, _: &mut Tx| {})
+    }
 }
