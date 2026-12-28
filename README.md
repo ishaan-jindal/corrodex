@@ -32,6 +32,12 @@ On other distributions use the AppImage:
 chmod +x corrodex-*.AppImage && ./corrodex-*.AppImage
 ```
 
+On Arch Linux the stable release is published to the AUR:
+
+```sh
+paru -S corrodex
+```
+
 To make corrodex the default handler for folders:
 
 ```sh
