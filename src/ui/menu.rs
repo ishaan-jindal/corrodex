@@ -453,11 +453,11 @@ fn submenu_item(
 }
 
 fn open_submenu(s: &mut Fnav, target: MenuSubmenu, tx: &mut Tx) {
-    if let Some(menu) = &mut s.menu {
-        if menu.submenu != target {
-            menu.submenu = target;
-            tx.instant();
-        }
+    if let Some(menu) = &mut s.menu
+        && menu.submenu != target
+    {
+        menu.submenu = target;
+        tx.instant();
     }
 }
 

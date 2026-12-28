@@ -133,8 +133,6 @@ impl Selection {
     }
 }
 
-/// An open context menu: a row's actions, the empty-space actions, or a pinned sidebar row's,
-/// at a window point.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum MenuSubmenu {
     #[default]
@@ -143,6 +141,8 @@ pub(crate) enum MenuSubmenu {
     Sort,
 }
 
+/// An open context menu: a row's actions, the empty-space actions, or a pinned sidebar row's,
+/// at a window point.
 pub(crate) struct Menu {
     pub(crate) target: Option<PathBuf>,
     /// The menu belongs to a pinned sidebar row rather than a listed entry.
