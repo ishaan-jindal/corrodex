@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use notify::Watcher;
 
@@ -397,6 +397,104 @@ pub fn find(root: PathBuf, query: &str, show_hidden: bool) -> Vec<Entry> {
             .then_with(|| a.1.path.cmp(&b.1.path))
     });
     hits.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// What changed in a folder since the user last left it, bounded so a huge tree stays cheap.
+/// Paths are relative to the folder, joined with `/`, and sorted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderActivity {
+    pub path: PathBuf,
+    pub changed: Vec<String>,
+    pub new: Vec<String>,
+    pub error: Option<String>,
+}
+
+const ACTIVITY_FILE_LIMIT: usize = 500;
+const ACTIVITY_DEPTH: usize = 4;
+
+/// Compares file times below `root` with the last visit. Hidden entries are skipped unless
+/// enabled, symlinked folders are never followed, and the walk stops at a fixed file budget and
+/// depth.
+pub fn folder_activity(root: PathBuf, last_visit_secs: u64, show_hidden: bool) -> FolderActivity {
+    let mut activity = FolderActivity {
+        path: root.clone(),
+        changed: Vec::new(),
+        new: Vec::new(),
+        error: None,
+    };
+    if last_visit_secs == 0 {
+        return activity;
+    }
+    let threshold = UNIX_EPOCH + Duration::from_secs(last_visit_secs);
+    let mut scanned = 0usize;
+    let mut stack = vec![(root, String::new(), 0usize)];
+    let mut root_read = true;
+    'walk: while let Some((dir, prefix, depth)) = stack.pop() {
+        let read = match fs::read_dir(&dir) {
+            Ok(read) => read,
+            Err(error) => {
+                if root_read && activity.error.is_none() && dir == activity.path {
+                    activity.error = Some(error.to_string());
+                }
+                continue;
+            }
+        };
+        root_read = false;
+        for item in read.flatten() {
+            if scanned >= ACTIVITY_FILE_LIMIT {
+                break 'walk;
+            }
+            let name = item.file_name().to_string_lossy().into_owned();
+            if !show_hidden && name.starts_with('.') {
+                continue;
+            }
+            let Ok(kind) = item.file_type() else {
+                continue;
+            };
+            if kind.is_symlink() {
+                continue;
+            }
+            let relative = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if kind.is_dir() {
+                if depth + 1 < ACTIVITY_DEPTH {
+                    stack.push((item.path(), relative, depth + 1));
+                }
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            scanned += 1;
+            let Ok(meta) = item.metadata() else {
+                continue;
+            };
+            let modified = meta.modified().ok();
+            let created = meta.created().ok().or(modified);
+            if created.is_some_and(|time| time > threshold) {
+                activity.new.push(relative);
+            } else if modified.is_some_and(|time| time > threshold) {
+                activity.changed.push(relative);
+            }
+            if scanned >= ACTIVITY_FILE_LIMIT {
+                break 'walk;
+            }
+        }
+    }
+    activity.changed.sort();
+    activity.new.sort();
+    activity
+}
+
+/// Reads activity for a batch of folders in request order.
+pub fn folder_activities(requests: Vec<(PathBuf, u64)>, show_hidden: bool) -> Vec<FolderActivity> {
+    requests
+        .into_iter()
+        .map(|(path, last_visit)| folder_activity(path, last_visit, show_hidden))
+        .collect()
 }
 
 /// A typed address as a path: `~` and `~/…` (or `~\…`) expand against `home`, and a relative
@@ -1092,6 +1190,161 @@ mod tests {
         }
 
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn folder_activity_is_empty_for_an_unknown_last_visit() {
+        let dir = temp_tree("activity-zero");
+        let activity = folder_activity(dir.clone(), 0, false);
+        assert_eq!(activity.path, dir);
+        assert!(activity.changed.is_empty());
+        assert!(activity.new.is_empty());
+        assert!(activity.error.is_none());
+        fs::remove_dir_all(activity.path).unwrap();
+    }
+
+    #[test]
+    fn folder_activity_lists_new_files_relative_to_the_root() {
+        let dir = temp_tree("activity-new");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/main.rs"), b"x").unwrap();
+        fs::write(dir.join("top.txt"), b"x").unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let activity = folder_activity(dir.clone(), now.saturating_sub(60), false);
+        assert_eq!(
+            activity.new,
+            vec![
+                "b.txt".to_owned(),
+                "src/main.rs".to_owned(),
+                "top.txt".to_owned()
+            ]
+        );
+        assert!(activity.changed.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn folder_activity_marks_files_modified_after_creation_as_changed() {
+        let dir = temp_tree("activity-changed");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let file = dir.join("edited.txt");
+        fs::write(&file, b"x").unwrap();
+        let future = SystemTime::now() + Duration::from_secs(3_600);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(future))
+            .unwrap();
+        let activity = folder_activity(dir.clone(), now + 10, false);
+        assert_eq!(activity.changed, vec!["edited.txt".to_owned()]);
+        assert!(activity.new.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn folder_activity_skips_hidden_files_unless_asked() {
+        let dir = temp_tree("activity-hidden");
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::write(dir.join(".git/config"), b"x").unwrap();
+        fs::write(dir.join(".secret"), b"x").unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let hidden = folder_activity(dir.clone(), now.saturating_sub(60), false);
+        assert!(
+            hidden
+                .new
+                .iter()
+                .all(|path| !path.starts_with('.') && !path.starts_with(".git/")),
+            "{:?}",
+            hidden.new
+        );
+        let shown = folder_activity(dir.clone(), now.saturating_sub(60), true);
+        assert!(shown.new.contains(&".secret".to_owned()));
+        assert!(shown.new.contains(&".git/config".to_owned()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_activity_never_follows_a_symlinked_folder() {
+        let dir = temp_tree("activity-link");
+        std::os::unix::fs::symlink(&dir, dir.join("loop")).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let activity = folder_activity(dir.clone(), now.saturating_sub(60), false);
+        assert!(activity.new.iter().all(|path| !path.starts_with("loop/")));
+        assert!(activity.new.contains(&"b.txt".to_owned()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn folder_activity_caps_depth_and_file_count() {
+        let dir = temp_tree("activity-bounds");
+        fs::create_dir_all(dir.join("a/b/c/d/e")).unwrap();
+        fs::write(dir.join("a/b/c/shallow.txt"), b"x").unwrap();
+        fs::write(dir.join("a/b/c/d/deep.txt"), b"x").unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let activity = folder_activity(dir.clone(), now.saturating_sub(60), false);
+        assert!(activity.new.contains(&"a/b/c/shallow.txt".to_owned()));
+        assert!(!activity.new.iter().any(|path| path.contains("deep.txt")));
+        fs::remove_dir_all(dir).unwrap();
+
+        let many = temp_tree("activity-cap");
+        for index in 0..(ACTIVITY_FILE_LIMIT + 20) {
+            fs::write(many.join(format!("f{index:03}.txt")), b"x").unwrap();
+        }
+        let activity = folder_activity(many.clone(), now.saturating_sub(60), false);
+        assert!(activity.new.len() + activity.changed.len() <= ACTIVITY_FILE_LIMIT);
+        assert_eq!(
+            activity.new.len() + activity.changed.len(),
+            ACTIVITY_FILE_LIMIT
+        );
+        fs::remove_dir_all(many).unwrap();
+    }
+
+    #[test]
+    fn folder_activity_reports_an_unreadable_root() {
+        let missing =
+            std::env::temp_dir().join(format!("corrodex-activity-missing-{}", std::process::id()));
+        let activity = folder_activity(missing.clone(), 100, false);
+        assert_eq!(activity.path, missing);
+        assert!(activity.error.is_some());
+        assert!(activity.changed.is_empty() && activity.new.is_empty());
+    }
+
+    #[test]
+    fn folder_activities_returns_results_in_request_order() {
+        let first = temp_tree("activity-batch-a");
+        let second = temp_tree("activity-batch-b");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let results = folder_activities(
+            vec![
+                (second.clone(), now.saturating_sub(60)),
+                (first.clone(), now.saturating_sub(60)),
+            ],
+            false,
+        );
+        assert_eq!(results[0].path, second);
+        assert_eq!(results[1].path, first);
+        fs::remove_dir_all(&results[0].path).unwrap();
+        fs::remove_dir_all(&results[1].path).unwrap();
     }
 
     #[test]

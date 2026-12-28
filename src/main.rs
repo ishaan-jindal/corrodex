@@ -13,6 +13,7 @@ mod actions;
 mod app;
 mod files;
 mod fuzzy;
+mod history;
 mod keymap;
 mod settings;
 mod ui;
