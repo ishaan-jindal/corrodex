@@ -43,6 +43,39 @@ pub(crate) enum Action {
     FoldersFirst,
     Address,
     Settings,
+    Help,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActionGroup {
+    Navigation,
+    Selection,
+    Search,
+    Files,
+    View,
+    App,
+}
+
+impl ActionGroup {
+    pub(crate) const ALL: &'static [ActionGroup] = &[
+        ActionGroup::Navigation,
+        ActionGroup::Selection,
+        ActionGroup::Search,
+        ActionGroup::Files,
+        ActionGroup::View,
+        ActionGroup::App,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            ActionGroup::Navigation => "Navigation",
+            ActionGroup::Selection => "Selection",
+            ActionGroup::Search => "Search",
+            ActionGroup::Files => "File operations",
+            ActionGroup::View => "View",
+            ActionGroup::App => "Application",
+        }
+    }
 }
 
 impl Action {
@@ -79,7 +112,45 @@ impl Action {
         Action::FoldersFirst,
         Action::Address,
         Action::Settings,
+        Action::Help,
     ];
+
+    pub(crate) fn group(self) -> ActionGroup {
+        match self {
+            Action::MoveDown
+            | Action::MoveUp
+            | Action::PageDown
+            | Action::PageUp
+            | Action::First
+            | Action::Last
+            | Action::Open
+            | Action::Parent
+            | Action::Back
+            | Action::Forward
+            | Action::Address => ActionGroup::Navigation,
+            Action::ExtendDown
+            | Action::ExtendUp
+            | Action::ExtendPageDown
+            | Action::ExtendPageUp
+            | Action::SelectAll => ActionGroup::Selection,
+            Action::Search => ActionGroup::Search,
+            Action::NewFolder
+            | Action::Rename
+            | Action::Delete
+            | Action::Copy
+            | Action::Cut
+            | Action::Paste
+            | Action::CopyPath
+            | Action::Pin => ActionGroup::Files,
+            Action::ToggleHidden
+            | Action::ToggleSidebar
+            | Action::Refresh
+            | Action::CycleSort
+            | Action::FlipSort
+            | Action::FoldersFirst => ActionGroup::View,
+            Action::Settings | Action::Help => ActionGroup::App,
+        }
+    }
 
     /// The settings file's name for the action.
     pub(crate) fn id(self) -> &'static str {
@@ -116,6 +187,7 @@ impl Action {
             Action::FoldersFirst => "folders_first",
             Action::Address => "address",
             Action::Settings => "settings",
+            Action::Help => "help",
         }
     }
 
@@ -158,6 +230,7 @@ impl Action {
             Action::FoldersFirst => "Folders first",
             Action::Address => "Go to address",
             Action::Settings => "Settings",
+            Action::Help => "Keyboard shortcuts",
         }
     }
 
@@ -196,6 +269,7 @@ impl Action {
             Action::FoldersFirst => &["mod+g"],
             Action::Address => &["mod+l"],
             Action::Settings => &["mod+comma"],
+            Action::Help => &["?"],
         }
     }
 }
@@ -550,5 +624,19 @@ mod tests {
     fn a_plain_slash_is_a_capturable_chord() {
         let ev = event(Key::Text("/".into()), Mods::default());
         assert_eq!(chord_of(&ev).unwrap(), chord("/"));
+    }
+
+    #[test]
+    fn question_mark_is_the_help_chord_and_matches_a_shifted_question_mark() {
+        let map = Keymap::default();
+        assert_eq!(map.chords(Action::Help), [chord("?")]);
+        let ev = event(
+            Key::Text("?".into()),
+            Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        );
+        assert!(map.chords(Action::Help)[0].matches(&ev));
     }
 }

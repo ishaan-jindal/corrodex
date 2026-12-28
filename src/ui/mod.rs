@@ -1,6 +1,7 @@
 //! The view layer, split by surface: chrome, list, menu and modal.
 
 pub(crate) mod dialog;
+mod help;
 pub(crate) mod icons;
 pub(crate) mod list;
 mod menu;
@@ -65,4 +66,6 @@ pub(crate) fn view(s: &Fnav, cx: &mut Cx<Fnav>) -> El {
         .children(settings::settings_sheet(s))
         .children(dialog::prompt_scrim(s))
         .children(dialog::prompt_sheet(s, width))
+        .children(help::help_scrim(s))
+        .children(help::help_sheet(s, width))
 }

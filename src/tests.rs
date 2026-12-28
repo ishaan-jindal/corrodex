@@ -13,15 +13,15 @@ use crate::actions::{
 #[cfg(unix)]
 use crate::actions::{terminal_cache_key, terminal_entry, terminal_in};
 use crate::app::{
-    Clip, Fnav, Prompt, SettingsTab, SettingsView, SidebarTab, SizeState, Sort, SortDir, SortKey,
     absolute, apply_address_completion, apply_listing, apply_op_done, apply_settings, back,
     ensure_sizes, forward, land_find, land_size, navigate, needs_size, persist_state, places_in,
     record_visit, refresh, request_find, resort, settings_dirty, sort_by, toggle_folders_first,
+    Clip, Fnav, Prompt, SettingsTab, SettingsView, SidebarTab, SizeState, Sort, SortDir, SortKey,
 };
 use crate::files::{
-    DirStats, Entry, LinkKind, Listing, OpDone, SortOrder, complete_address, resolve_path,
+    complete_address, resolve_path, DirStats, Entry, LinkKind, Listing, OpDone, SortOrder,
 };
-use crate::keymap::Action;
+use crate::keymap::{Action, ActionGroup};
 use crate::settings::{Settings, Window};
 use crate::ui::dialog::delete_body;
 use crate::ui::icons;
@@ -195,6 +195,14 @@ fn a11y_disabled(rt: &Runtime<Fnav>, key: &str) -> bool {
     node.is_disabled()
 }
 
+fn texts_under(rt: &Runtime<Fnav>, key: &str) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|e| e.path.split('/').any(|segment| segment == key))
+        .filter_map(|e| e.text)
+        .collect()
+}
+
 #[test]
 fn arrow_keys_move_the_selection_and_wrap_at_the_edges() {
     let dir = PathBuf::from("/corrodex/a");
@@ -275,11 +283,10 @@ fn shift_page_keys_extend_the_selection_to_the_screenful() {
 
     press_shift(&mut rt, Key::PageDown);
     assert_eq!(rt.state.selected.len(), span + 1);
-    assert!(
-        rt.state
-            .selected
-            .contains(&dir.join(format!("item{span:02}.txt")))
-    );
+    assert!(rt
+        .state
+        .selected
+        .contains(&dir.join(format!("item{span:02}.txt"))));
 
     press_shift(&mut rt, Key::PageUp);
     assert_eq!(rt.state.selected.len(), 1);
@@ -1087,12 +1094,11 @@ fn the_empty_space_menu_shows_paste_disabled_without_a_clipboard() {
     press(&mut rt, Key::Escape);
 
     right_click_at(&mut rt, 400.0, 400.0);
-    assert!(
-        rt.state
-            .menu
-            .as_ref()
-            .is_some_and(|menu| menu.target.is_none())
-    );
+    assert!(rt
+        .state
+        .menu
+        .as_ref()
+        .is_some_and(|menu| menu.target.is_none()));
     assert!(rt.find("menu-paste").is_some());
     assert!(a11y_disabled(&rt, "menu-paste"));
     click(&mut rt, "menu-paste");
@@ -2226,11 +2232,10 @@ fn address_arrows_select_suggestions_and_tab_accepts_a_folder() {
 
     assert_eq!(rt.state.address.text, "alpine/");
     assert!(rt.state.address.focused);
-    assert!(
-        rt.elements()
-            .iter()
-            .any(|e| e.key.as_deref() == Some("address") && e.focused)
-    );
+    assert!(rt
+        .elements()
+        .iter()
+        .any(|e| e.key.as_deref() == Some("address") && e.focused));
     assert_eq!(
         (rt.state.address.anchor, rt.state.address.focus),
         (rt.state.address.text.len(), rt.state.address.text.len())
@@ -2252,11 +2257,10 @@ fn clicking_an_address_suggestion_accepts_it_and_keeps_focus() {
 
     assert_eq!(rt.state.address.text, "alpine/");
     assert!(rt.state.address.focused);
-    assert!(
-        rt.elements()
-            .iter()
-            .any(|e| e.key.as_deref() == Some("address") && e.focused)
-    );
+    assert!(rt
+        .elements()
+        .iter()
+        .any(|e| e.key.as_deref() == Some("address") && e.focused));
     assert_eq!(
         (rt.state.address.anchor, rt.state.address.focus),
         (rt.state.address.text.len(), rt.state.address.text.len())
@@ -2295,12 +2299,11 @@ fn enter_on_a_selected_file_reports_not_a_folder() {
     press(&mut rt, Key::Command('l'));
     press(&mut rt, Key::Text("alpha.".into()));
     land_address_completion(&mut rt);
-    assert!(
-        rt.state
-            .address_menu
-            .as_ref()
-            .is_some_and(|menu| !menu.candidates[0].dir)
-    );
+    assert!(rt
+        .state
+        .address_menu
+        .as_ref()
+        .is_some_and(|menu| !menu.candidates[0].dir));
 
     press(&mut rt, Key::Enter);
 
@@ -2380,12 +2383,11 @@ fn changing_or_whitespace_address_input_leaves_no_stale_suggestions() {
 
     press(&mut rt, Key::Command('a'));
     press(&mut rt, Key::Text("be".into()));
-    assert!(
-        !rt.state
-            .address_menu
-            .as_ref()
-            .is_some_and(|menu| menu.candidates.iter().any(|c| c.name == "alpha"))
-    );
+    assert!(!rt
+        .state
+        .address_menu
+        .as_ref()
+        .is_some_and(|menu| menu.candidates.iter().any(|c| c.name == "alpha")));
     land_address_completion(&mut rt);
     assert!(rt.find("address-suggestion-beta").is_some());
     assert!(rt.find("address-suggestion-alpha").is_none());
@@ -2980,12 +2982,11 @@ fn a_modifier_alone_is_not_a_shortcut() {
 
     let view = rt.state.settings.as_ref().unwrap();
     assert_eq!(view.capture, Some(Action::Copy));
-    assert!(
-        view.capture_error
-            .as_deref()
-            .unwrap()
-            .contains("modifier alone")
-    );
+    assert!(view
+        .capture_error
+        .as_deref()
+        .unwrap()
+        .contains("modifier alone"));
 }
 
 #[test]
@@ -3493,4 +3494,113 @@ fn each_prompt_shows_its_own_title_and_actions() {
         );
         assert!(buttons.iter().any(|label| label == "Cancel"), "{buttons:?}");
     }
+}
+
+#[test]
+fn question_mark_toggles_help_and_swallows_background_keys() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(populated(&dir));
+    let selected = rt.state.selected.lead().map(Path::to_path_buf);
+    assert!(!rt.state.help_open);
+
+    press_shift(&mut rt, Key::Text("?".into()));
+    assert!(rt.state.help_open);
+    assert!(rt.find("help-sheet").is_some());
+
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Function(2));
+    press(&mut rt, Key::Delete);
+    assert_eq!(rt.state.selected.lead().map(Path::to_path_buf), selected);
+    assert!(rt.state.prompt.is_none());
+    assert!(rt.state.help_open);
+
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.help_open);
+    assert!(rt.find("help-sheet").is_none());
+
+    press_shift(&mut rt, Key::Text("?".into()));
+    assert!(rt.state.help_open);
+    press_shift(&mut rt, Key::Text("?".into()));
+    assert!(!rt.state.help_open);
+}
+
+#[test]
+fn the_help_sheet_lists_live_bindings_by_group() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = populated(&dir);
+    state.help_open = true;
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+
+    let texts = texts_under(&rt, "help-sheet");
+    for group in ActionGroup::ALL {
+        assert!(
+            texts.iter().any(|text| text == group.label()),
+            "missing group {} in {texts:?}",
+            group.label()
+        );
+    }
+    for action in Action::ALL {
+        let bound = !rt.state.keymap.chords(*action).is_empty();
+        let row = texts_under(&rt, &format!("help-action-{}", action.id()));
+        assert_eq!(!row.is_empty(), bound, "{}: {row:?}", action.label());
+        if bound {
+            assert!(
+                row.iter().any(|text| text == action.label()),
+                "{}: {row:?}",
+                action.label()
+            );
+        }
+    }
+    assert!(rt.state.keymap.chords(Action::Pin).is_empty());
+    assert!(texts_under(&rt, "help-action-pin").is_empty());
+
+    rt.update(|s, _| {
+        s.keymap
+            .set(Action::Copy, vec![Chord::parse("mod+k").unwrap()]);
+        s.keymap
+            .set(Action::Pin, vec![Chord::parse("mod+p").unwrap()]);
+    });
+    rt.frame(0.0);
+
+    let platform = rune::KeyPlatform::current();
+    let copy_row = texts_under(&rt, "help-action-copy");
+    let new_caps = Chord::parse("mod+k").unwrap().keycaps_on(platform);
+    let old_caps = Chord::parse("mod+c").unwrap().keycaps_on(platform);
+    for cap in &new_caps {
+        assert!(
+            copy_row.iter().any(|text| text == cap),
+            "missing keycap {cap} in {copy_row:?}"
+        );
+    }
+    for cap in old_caps.iter().filter(|cap| !new_caps.contains(cap)) {
+        assert!(
+            !copy_row.iter().any(|text| text == cap),
+            "old keycap {cap} still in {copy_row:?}"
+        );
+    }
+
+    let pin_row = texts_under(&rt, "help-action-pin");
+    assert!(
+        pin_row.iter().any(|text| text == Action::Pin.label()),
+        "{pin_row:?}"
+    );
+    for cap in Chord::parse("mod+p").unwrap().keycaps_on(platform) {
+        assert!(
+            pin_row.iter().any(|text| text == &cap),
+            "missing keycap {cap} in {pin_row:?}"
+        );
+    }
+}
+
+#[test]
+fn typing_question_mark_in_the_search_field_does_not_open_help() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "alpha.txt")]);
+    state.search.focused = true;
+    let mut rt = runtime(state);
+
+    press_shift(&mut rt, Key::Text("?".into()));
+
+    assert!(!rt.state.help_open);
+    assert_eq!(rt.state.search.text, "?");
 }

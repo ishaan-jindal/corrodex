@@ -301,6 +301,7 @@ pub(crate) struct Fnav {
     pub(crate) visible: Range<usize>,
     /// The settings dialog, while it is open.
     pub(crate) settings: Option<SettingsView>,
+    pub(crate) help_open: bool,
     /// The command table and the user's shortcut overrides.
     pub(crate) keymap: Keymap,
     /// A plain press on a row opens it instead of only selecting it.
@@ -1078,6 +1079,11 @@ pub(crate) fn scene_files(s: &mut Fnav) {
         .filter(|path| path.is_dir())
         .collect();
     s.visits = s.recent.iter().map(|path| (path.clone(), 3)).collect();
+}
+
+pub(crate) fn scene_help(s: &mut Fnav) {
+    scene_files(s);
+    s.help_open = true;
 }
 
 pub(crate) fn scene_settings(s: &mut Fnav) {

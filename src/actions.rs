@@ -889,6 +889,17 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !matches!(ev.key, Key::Modifier { .. }) && !typeahead_input {
         s.typeahead = None;
     }
+    if s.help_open {
+        let closes = ev.key == Key::Escape
+            || s.keymap
+                .chords(Action::Help)
+                .iter()
+                .any(|chord| chord.matches_tx(ev, tx));
+        if closes {
+            s.help_open = false;
+        }
+        return true;
+    }
     if s.menu.is_some() {
         if ev.key == Key::Escape {
             s.menu = None;
@@ -925,6 +936,9 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.typeahead = None;
     }
     if let Some(action) = action {
+        if action == Action::Help && s.search.focused {
+            return false;
+        }
         s.typeahead = None;
         action.run(s, tx);
         return true;
@@ -1117,6 +1131,11 @@ impl Action {
             Action::FoldersFirst => toggle_folders_first(s),
             Action::Address => focus_address(s),
             Action::Settings => open_settings(s),
+            Action::Help => {
+                if !s.search.focused {
+                    s.help_open = true;
+                }
+            }
         }
     }
 }
