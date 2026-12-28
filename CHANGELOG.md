@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Type-ahead selection in the listing: type a name prefix to jump to the
+  matching row, keep typing to narrow it, Backspace to shorten it, and pause
+  briefly to start fresh. It matches case-insensitively, wraps around, and
+  works on search hits.
+- Context menu actions are grouped by intent with icons, and unavailable
+  actions stay visible but disabled so the menu no longer changes shape
+  between targets.
+
+### Changed
+
+- Prompt state is modeled as one typed enum, so each prompt carries only the
+  edit or targets it acts on.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added
