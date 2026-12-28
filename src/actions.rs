@@ -1,6 +1,7 @@
 //! Selection, navigation, clipboard, prompts and the keyboard map.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 #[cfg(all(unix, not(target_os = "macos")))]
 use std::collections::HashMap;
@@ -10,10 +11,10 @@ use std::sync::{Mutex, OnceLock};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::app::{
-    Clip, Fnav, Prompt, absolute, apply_settings, back, cycle_sort, flip_sort, forward, home,
-    navigate, refresh, request_find, resolve_path, resort, toggle_folders_first, toggle_pin,
+    Clip, Fnav, Prompt, TypeAhead, absolute, apply_settings, back, cycle_sort, flip_sort, forward,
+    home, navigate, refresh, request_find, resolve_path, resort, toggle_folders_first, toggle_pin,
 };
-use crate::files::{self, Conflict, Op};
+use crate::files::{self, Conflict, Entry, Op};
 use crate::keymap::{Action, chord_of};
 
 pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
@@ -125,6 +126,7 @@ pub(crate) fn select_path(s: &mut Fnav, path: &Path) {
     if !s.rows().iter().any(|e| e.path == path) {
         return;
     }
+    s.typeahead = None;
     if s.held.shift {
         let rows = if s.search.text.is_empty() {
             &s.entries
@@ -144,6 +146,7 @@ pub(crate) fn select_path(s: &mut Fnav, path: &Path) {
 
 /// A secondary press: the row becomes the lead, joining the set only if it wasn't in it.
 pub(crate) fn focus_row(s: &mut Fnav, path: &Path) {
+    s.typeahead = None;
     s.selected.focus(path);
 }
 
@@ -665,9 +668,86 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
 
 // ── Keyboard ─────────────────────────────────────────────────────────────────────────────────
 
+const TYPEAHEAD_TIMEOUT: Duration = Duration::from_secs(1);
+
+fn typeahead_target(
+    rows: &[Entry],
+    current: Option<&Path>,
+    prefix: &str,
+    continuing: bool,
+) -> Option<PathBuf> {
+    if prefix.is_empty() || rows.is_empty() {
+        return None;
+    }
+    let prefix = prefix.to_lowercase();
+    let matches = |entry: &Entry| entry.name.to_lowercase().starts_with(&prefix);
+    let current_index = current.and_then(|path| rows.iter().position(|e| e.path == path));
+    if continuing
+        && let Some(index) = current_index
+        && matches(&rows[index])
+    {
+        return Some(rows[index].path.clone());
+    }
+    let start = current_index.map_or(0, |index| (index + 1) % rows.len());
+    (0..rows.len())
+        .map(|offset| &rows[(start + offset) % rows.len()])
+        .find(|entry| matches(entry))
+        .map(|entry| entry.path.clone())
+}
+
+fn typeahead_active(s: &Fnav, now: Instant) -> bool {
+    s.typeahead
+        .as_ref()
+        .is_some_and(|typeahead| now.saturating_duration_since(typeahead.at) <= TYPEAHEAD_TIMEOUT)
+}
+
+fn typeahead_text(text: &str) -> Option<String> {
+    let cleaned: String = text.chars().filter(|c| !c.is_control()).collect();
+    (!cleaned.is_empty()).then(|| cleaned.to_lowercase())
+}
+
+fn type_ahead(s: &mut Fnav, text: &str, tx: &mut Tx) {
+    let now = Instant::now();
+    let continuing = typeahead_active(s, now);
+    let prefix = match &s.typeahead {
+        Some(typeahead) if continuing => format!("{}{text}", typeahead.prefix),
+        _ => text.to_owned(),
+    };
+    let target = typeahead_target(s.rows(), s.selected.lead(), &prefix, continuing);
+    if let Some(path) = target {
+        s.selected.select(path);
+        reveal_selected(s, tx);
+    }
+    s.typeahead = Some(TypeAhead { prefix, at: now });
+}
+
+fn backspace_type_ahead(s: &mut Fnav, tx: &mut Tx) {
+    let Some(typeahead) = s.typeahead.as_mut() else {
+        return;
+    };
+    typeahead.prefix.pop();
+    if typeahead.prefix.is_empty() {
+        s.typeahead = None;
+        return;
+    }
+    typeahead.at = Instant::now();
+    let prefix = typeahead.prefix.clone();
+    let target = typeahead_target(s.rows(), s.selected.lead(), &prefix, true);
+    if let Some(path) = target {
+        s.selected.select(path);
+        reveal_selected(s, tx);
+    }
+}
+
 pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // A press reads the modifiers the last key event reported.
     s.held = ev.mods;
+    let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.logo;
+    let typeahead_input = plain && matches!(ev.key, Key::Text(_) | Key::Backspace);
+    // A bare modifier press reports a key event but leaves type-ahead alone: Shift types capitals.
+    if !matches!(ev.key, Key::Modifier { .. }) && !typeahead_input {
+        s.typeahead = None;
+    }
     if s.menu.is_some() {
         if ev.key == Key::Escape {
             s.menu = None;
@@ -690,16 +770,34 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // A focused address field keeps its typing: only its own shortcut runs.
     if s.address.focused {
         if action == Some(Action::Address) {
+            s.typeahead = None;
             focus_address(s);
             return true;
         }
         return false;
     }
-    let Some(action) = action else {
-        return false;
-    };
-    action.run(s, tx);
-    true
+    if !s.search.focused && plain && ev.key == Key::Backspace {
+        if typeahead_active(s, Instant::now()) {
+            backspace_type_ahead(s, tx);
+            return true;
+        }
+        s.typeahead = None;
+    }
+    if let Some(action) = action {
+        s.typeahead = None;
+        action.run(s, tx);
+        return true;
+    }
+    if !s.search.focused && plain {
+        if let Key::Text(text) = &ev.key {
+            if let Some(text) = typeahead_text(text) {
+                type_ahead(s, &text, tx);
+                return true;
+            }
+            return false;
+        }
+    }
+    false
 }
 
 /// The keys the settings dialog takes: Escape backs out one level at a time, capture mode

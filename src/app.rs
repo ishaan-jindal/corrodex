@@ -211,11 +211,17 @@ pub(crate) struct StatsSlot {
     pub(crate) path: Option<PathBuf>,
 }
 
+pub(crate) struct TypeAhead {
+    pub(crate) prefix: String,
+    pub(crate) at: std::time::Instant,
+}
+
 #[derive(Default)]
 pub(crate) struct Fnav {
     pub(crate) dir: PathBuf,
     pub(crate) entries: Vec<Entry>,
     pub(crate) selected: Selection,
+    pub(crate) typeahead: Option<TypeAhead>,
     pub(crate) selection_revision: Option<u64>,
     pub(crate) rows_revision: u64,
     /// The modifiers held, from the key events: a press reads them for Shift and Cmd clicks.

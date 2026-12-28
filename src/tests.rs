@@ -1,7 +1,7 @@
 //! Runtime and state tests for the window, its keys, menus and prompts.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use rune::{Chord, Env, Key, KeyEvent, Mods, Runtime};
 
@@ -1222,6 +1222,202 @@ fn enter_opens_a_folder_and_backspace_returns() {
     press(&mut rt, Key::Backspace);
     assert_eq!(rt.state.dir, dir);
     assert!(rt.state.loading);
+}
+
+#[test]
+fn typing_a_prefix_selects_the_next_matching_row_case_insensitively() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![
+            entry(&dir, "beta.txt"),
+            entry(&dir, "Alpha.txt"),
+            entry(&dir, "apricot"),
+            entry(&dir, "gamma"),
+        ],
+    );
+    state
+        .selected
+        .replace(vec![dir.join("beta.txt"), dir.join("gamma")]);
+    let mut rt = runtime(state);
+    let selected = |rt: &Runtime<Fnav>| rt.state.selected.paths().to_vec();
+
+    press(&mut rt, Key::Text("AL".into()));
+    assert_eq!(selected(&rt), vec![dir.join("Alpha.txt")]);
+
+    press(&mut rt, Key::Text("z".into()));
+    assert_eq!(selected(&rt), vec![dir.join("Alpha.txt")]);
+}
+
+#[test]
+fn extending_a_prefix_keeps_a_matching_row_selected() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![entry(&dir, "alpha"), entry(&dir, "albert")],
+    ));
+
+    press(&mut rt, Key::Text("a".into()));
+    assert_eq!(rt.state.selected.lead(), Some(dir.join("alpha").as_path()));
+    press(&mut rt, Key::Text("l".into()));
+    assert_eq!(
+        rt.state.selected.lead(),
+        Some(dir.join("alpha").as_path()),
+        "a continuing prefix keeps the current match instead of jumping to albert"
+    );
+}
+
+#[test]
+fn backspace_shortens_an_active_prefix_without_going_up() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![entry(&dir, "alpha"), entry(&dir, "apricot")],
+    ));
+
+    press(&mut rt, Key::Text("ap".into()));
+    assert_eq!(
+        rt.state.selected.lead(),
+        Some(dir.join("apricot").as_path())
+    );
+
+    press(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.dir, dir);
+    assert_eq!(
+        rt.state.selected.lead(),
+        Some(dir.join("apricot").as_path())
+    );
+    assert_eq!(rt.state.typeahead.as_ref().unwrap().prefix, "a");
+
+    press(&mut rt, Key::Text("l".into()));
+    assert_eq!(rt.state.selected.lead(), Some(dir.join("alpha").as_path()));
+    assert_eq!(rt.state.typeahead.as_ref().unwrap().prefix, "al");
+
+    press(&mut rt, Key::Backspace);
+    press(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.dir, dir);
+    assert!(rt.state.typeahead.is_none());
+}
+
+#[test]
+fn a_stale_prefix_starts_a_fresh_query() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![
+            entry(&dir, "alpha"),
+            entry(&dir, "apricot"),
+            entry(&dir, "banana"),
+        ],
+    ));
+
+    press(&mut rt, Key::Text("ap".into()));
+    assert_eq!(
+        rt.state.selected.lead(),
+        Some(dir.join("apricot").as_path())
+    );
+
+    rt.update(|s, _| {
+        let typeahead = s.typeahead.as_mut().expect("an active prefix");
+        typeahead.at = Instant::now() - Duration::from_secs(2);
+    });
+    rt.frame(0.0);
+
+    press(&mut rt, Key::Text("a".into()));
+    assert_eq!(rt.state.selected.lead(), Some(dir.join("alpha").as_path()));
+    assert_eq!(rt.state.typeahead.as_ref().unwrap().prefix, "a");
+}
+
+#[test]
+fn an_expired_prefix_does_not_swallow_backspace() {
+    let dir = PathBuf::from("/corrodex/a");
+    let parent = PathBuf::from("/corrodex");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![entry(&dir, "alpha"), entry(&dir, "apricot")],
+    ));
+
+    press(&mut rt, Key::Text("ap".into()));
+    rt.update(|s, _| {
+        let typeahead = s.typeahead.as_mut().expect("an active prefix");
+        typeahead.at = Instant::now() - Duration::from_secs(2);
+    });
+    rt.frame(0.0);
+
+    press(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.dir, parent);
+    assert!(rt.state.typeahead.is_none());
+}
+
+#[test]
+fn typeahead_wraps_and_matches_search_hits() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "other.txt")]);
+    state.search.text = "a".into();
+    state.hits = vec![entry(&dir, "alpha.txt"), entry(&dir, "apricot")];
+    state.selected.select(dir.join("apricot"));
+    let mut rt = runtime(state);
+
+    press(&mut rt, Key::Text("a".into()));
+    assert_eq!(
+        rt.state.selected.lead(),
+        Some(dir.join("alpha.txt").as_path()),
+        "a fresh query wraps from the last row to an earlier hit"
+    );
+
+    press(&mut rt, Key::Text("p".into()));
+    assert_eq!(
+        rt.state.selected.lead(),
+        Some(dir.join("apricot").as_path()),
+        "continuing flow selects among the hits"
+    );
+    assert_eq!(rt.state.search.text, "a");
+}
+
+#[test]
+fn non_text_keys_actions_and_clicks_clear_the_type_ahead_prefix() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![
+            entry(&dir, "alpha"),
+            entry(&dir, "apricot"),
+            entry(&dir, "banana"),
+        ],
+    ));
+
+    press(&mut rt, Key::Text("a".into()));
+    assert!(rt.state.typeahead.is_some());
+    press(&mut rt, Key::Down);
+    assert!(rt.state.typeahead.is_none());
+
+    press(&mut rt, Key::Text("b".into()));
+    assert!(rt.state.typeahead.is_some());
+    press(&mut rt, Key::Command('a'));
+    assert!(rt.state.typeahead.is_none());
+
+    press(&mut rt, Key::Text("a".into()));
+    assert!(rt.state.typeahead.is_some());
+    click(&mut rt, "entry-banana");
+    assert!(rt.state.typeahead.is_none());
+
+    press(&mut rt, Key::Text("a".into()));
+    right_click(&mut rt, "entry-alpha");
+    assert!(rt.state.typeahead.is_none());
+    press(&mut rt, Key::Escape);
+}
+
+#[test]
+fn typing_in_the_focused_search_field_does_not_start_type_ahead() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "alpha"), entry(&dir, "beta")]);
+    state.search.focused = true;
+    let mut rt = runtime(state);
+
+    press(&mut rt, Key::Text("be".into()));
+    assert_eq!(rt.state.search.text, "be");
+    assert!(rt.state.typeahead.is_none());
+    assert!(rt.state.selected.is_empty());
 }
 
 #[test]
