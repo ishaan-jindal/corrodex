@@ -10,7 +10,9 @@ use std::time::Duration;
 use rune::{Chord, Latest, Mods, TextEdit, Tx, Waker};
 
 use crate::actions::OpenFailure;
-use crate::files::{self, DirStats, Entry, Listing, OpDone, SortSize};
+use crate::files::{
+    self, AddressCandidate, AddressCompletion, DirStats, Entry, Listing, OpDone, SortSize,
+};
 use crate::keymap::{Action, Keymap};
 use crate::settings::{self, Settings};
 
@@ -216,6 +218,13 @@ pub(crate) struct TypeAhead {
     pub(crate) at: std::time::Instant,
 }
 
+#[derive(PartialEq)]
+pub(crate) struct AddressMenu {
+    pub(crate) replace_from: usize,
+    pub(crate) candidates: Vec<AddressCandidate>,
+    pub(crate) selected: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct Fnav {
     pub(crate) dir: PathBuf,
@@ -242,6 +251,8 @@ pub(crate) struct Fnav {
     pub(crate) open: Latest<OpenFailure>,
     /// The editable address bar, focused and prefilled by `focus_address`.
     pub(crate) address: TextEdit,
+    pub(crate) address_menu: Option<AddressMenu>,
+    pub(crate) address_complete: Latest<AddressCompletion>,
     pub(crate) clip: Option<Clip>,
     pub(crate) menu: Option<Menu>,
     pub(crate) prompt: Option<Prompt>,
@@ -353,24 +364,6 @@ pub(crate) fn absolute(path: PathBuf) -> PathBuf {
     std::fs::canonicalize(&path).unwrap_or(path)
 }
 
-/// A typed address as a path: `~` and `~/…` (or `~\…`) expand against `home`, and a relative
-/// path resolves against `base`, the folder it was typed in.
-pub(crate) fn resolve_path(raw: &str, base: &Path, home: &Path) -> PathBuf {
-    let raw = raw.trim();
-    let path = match raw.strip_prefix('~') {
-        Some("") => home.to_path_buf(),
-        Some(rest) if rest.starts_with('/') || rest.starts_with('\\') => {
-            home.join(rest.trim_start_matches(['/', '\\']))
-        }
-        _ => PathBuf::from(raw),
-    };
-    if path.is_absolute() {
-        path
-    } else {
-        base.join(path)
-    }
-}
-
 fn start_dir(settings: &Settings) -> PathBuf {
     if let Some(arg) = rune::extra_args().first() {
         let path = absolute(PathBuf::from(arg));
@@ -427,6 +420,7 @@ pub(crate) fn init() -> Fnav {
         places: places(),
         loading: true,
         find: Latest::default().debounce(Duration::from_millis(60)),
+        address_complete: Latest::default().debounce(Duration::from_millis(60)),
         stats: (0..STATS_SLOTS)
             .map(|_| StatsSlot {
                 latest: Latest::default(),
@@ -755,6 +749,8 @@ fn clear_sizes(s: &mut Fnav) {
 fn set_dir(s: &mut Fnav, dir: PathBuf) {
     s.dir = dir;
     s.address.text = s.dir.display().to_string();
+    s.address_menu = None;
+    s.address_complete.cancel();
     s.entries.clear();
     s.selected.clear();
     s.rows_revision = s.rows_revision.wrapping_add(1);
@@ -891,6 +887,7 @@ pub(crate) fn land_size(s: &mut Fnav, stats: DirStats) {
 pub(crate) fn setup(s: &mut Fnav, waker: Waker) {
     s.scan.set_waker(waker.clone());
     s.find.set_waker(waker.clone());
+    s.address_complete.set_waker(waker.clone());
     s.open.set_waker(waker.clone());
     for slot in &mut s.stats {
         slot.latest.set_waker(waker.clone());
@@ -940,6 +937,25 @@ pub(crate) fn apply_op_done(s: &mut Fnav, done: OpDone) {
     }
 }
 
+pub(crate) fn apply_address_completion(s: &mut Fnav, completion: AddressCompletion) -> bool {
+    if !s.address.focused {
+        return false;
+    }
+    if completion.typed != s.address.text {
+        return s.address_menu.take().is_some();
+    }
+    let menu = (!completion.candidates.is_empty()).then_some(AddressMenu {
+        replace_from: completion.replace_from,
+        candidates: completion.candidates,
+        selected: 0,
+    });
+    if menu == s.address_menu {
+        return false;
+    }
+    s.address_menu = menu;
+    true
+}
+
 pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
 
@@ -966,6 +982,19 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
     if let Some(hits) = s.find.take() {
         land_find(s, hits);
         changed = true;
+    }
+
+    if !s.address.focused {
+        if s.address_menu.take().is_some() {
+            changed = true;
+        }
+        if s.address_complete.is_pending() {
+            s.address_complete.cancel();
+        } else {
+            let _ = s.address_complete.take();
+        }
+    } else if let Some(completion) = s.address_complete.take() {
+        changed |= apply_address_completion(s, completion);
     }
 
     if let Some(error) = s.open.take() {

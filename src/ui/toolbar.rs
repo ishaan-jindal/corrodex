@@ -1,16 +1,21 @@
 //! The top bar: history, the address field, the filter, and folder actions.
 
-use rune::{El, Key, KeyEvent, Tx, el, icon, row, text, text_input};
+use rune::{
+    Align, Color, El, Key, KeyEvent, ScrollSpec, Side, Tx, col, el, icon, row, text, text_input,
+};
 
 use crate::actions::{
-    clear_search, copy_current_path, new_folder, open_settings, open_terminal, submit_address,
-    toggle_hidden, toggle_sidebar, up,
+    accept_address_candidate, address_key, clear_search, copy_current_path, new_folder,
+    open_settings, open_terminal, request_address_completion, submit_address, toggle_hidden,
+    toggle_sidebar, up,
 };
 use crate::app::{Fnav, back, forward, refresh, request_find};
+use crate::files::AddressCandidate;
 use crate::keymap::Action;
 use crate::ui::icons;
 use crate::ui::theme::{
-    FIELD_BG, FIELD_BORDER, KEYCAP, META, MUTED, SECONDARY, TOOLBAR_HEIGHT, Width,
+    FIELD_BG, FIELD_BORDER, KEYCAP, MENU, MENU_BG, MENU_BORDER, MENU_HOVER, MENU_ICON, META, MUTED,
+    ROW_SELECTED, SECONDARY, TEXT, TOOLBAR_HEIGHT, Width, theme,
 };
 use crate::ui::widgets::{icon_button, shortcut_help};
 
@@ -167,14 +172,9 @@ fn address_field(s: &Fnav, width: Width) -> El {
                 .min_w(0.0)
                 .color(crate::ui::theme::TEXT)
                 .on_edit(|s: &mut Fnav| &mut s.address)
-                .on_submit(|s: &mut Fnav, _| submit_address(s))
-                // Escape puts the folder back; the field then drops focus itself.
-                .on_input_key(|s: &mut Fnav, ev: &KeyEvent, _: &mut Tx| {
-                    if ev.key == Key::Escape {
-                        s.address.text = s.dir.display().to_string();
-                    }
-                    false
-                }),
+                .on_input_change(|s: &mut Fnav, _: &mut Tx| request_address_completion(s))
+                .on_input_key(address_key)
+                .on_submit(|s: &mut Fnav, _| submit_address(s)),
         );
     if width != Width::Tiny {
         field = field.child(
@@ -185,6 +185,90 @@ fn address_field(s: &Fnav, width: Width) -> El {
         );
     }
     field
+}
+
+const ADDRESS_SUGGESTIONS_HEIGHT: f32 = 280.0;
+
+pub(crate) fn address_suggestions(s: &Fnav, width: f32) -> Option<El> {
+    if !s.address.focused {
+        return None;
+    }
+    let menu = s.address_menu.as_ref()?;
+    if menu.candidates.is_empty() {
+        return None;
+    }
+    let width = if width.is_finite() && width > 0.0 {
+        width
+    } else {
+        240.0
+    };
+    let t = theme();
+    let mut rows = col().key("address-suggestions-rows").w_full();
+    for (index, candidate) in menu.candidates.iter().enumerate() {
+        rows = rows.child(address_suggestion(candidate, index == menu.selected));
+    }
+    let list = col()
+        .key("address-suggestions-list")
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .max_h(ADDRESS_SUGGESTIONS_HEIGHT)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(rows);
+    Some(
+        col()
+            .key("address-suggestions")
+            .w(width)
+            .padding(6.0)
+            .radius(12.0)
+            .fill(MENU_BG)
+            .border(1.0, MENU_BORDER)
+            .shadow(8.0, 24.0, t.shadow)
+            .role("listbox")
+            .label("Path suggestions")
+            .preserve_focus_on_press(true)
+            .anchored_fit("address-field", Side::Bottom, Align::Start, 6.0)
+            .child(list),
+    )
+}
+
+fn address_suggestion(candidate: &AddressCandidate, selected: bool) -> El {
+    let t = theme();
+    let name = candidate.name.clone();
+    let glyph = if candidate.dir {
+        &icons::FOLDER
+    } else {
+        icons::file(&candidate.name)
+    };
+    let chosen = candidate.clone();
+    row()
+        .key(format!("address-suggestion-{}", candidate.name))
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .radius(8.0)
+        .center_y()
+        .fill(if selected {
+            ROW_SELECTED
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(MENU_HOVER)
+        .press(t.press)
+        .role("option")
+        .label(name.clone())
+        .child(icon(glyph, 16.0).mr(10.0).color(MENU_ICON))
+        .child(
+            text(name)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
+                .font(MENU)
+                .color(TEXT),
+        )
+        .on_press(move |s: &mut Fnav| accept_address_candidate(s, &chosen))
 }
 
 /// The search: the search glyph, the field, and the slash keycap that focuses it.

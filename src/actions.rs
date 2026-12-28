@@ -12,9 +12,9 @@ use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::app::{
     Clip, Fnav, Prompt, TypeAhead, absolute, apply_settings, back, cycle_sort, flip_sort, forward,
-    home, navigate, refresh, request_find, resolve_path, resort, toggle_folders_first, toggle_pin,
+    home, navigate, refresh, request_find, resort, toggle_folders_first, toggle_pin,
 };
-use crate::files::{self, Conflict, Entry, Op};
+use crate::files::{self, AddressCandidate, Conflict, Entry, Op, resolve_path};
 use crate::keymap::{Action, chord_of};
 
 pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
@@ -562,6 +562,90 @@ pub(crate) fn focus_address(s: &mut Fnav) {
     s.address.text = s.dir.display().to_string();
     s.address.focused = true;
     s.address.set_selection(0, s.address.text.len());
+    s.address_menu = None;
+    s.address_complete.cancel();
+}
+
+pub(crate) fn request_address_completion(s: &mut Fnav) {
+    s.address_menu = None;
+    if !s.address.focused {
+        s.address_complete.cancel();
+        return;
+    }
+    let request = (s.address.text.clone(), s.dir.clone(), home());
+    s.address_complete.request(request, |(typed, base, home)| {
+        files::complete_address(&typed, &base, &home)
+    });
+}
+
+fn move_address_selection(s: &mut Fnav, delta: isize, tx: &mut Tx) -> bool {
+    let Some(menu) = s.address_menu.as_mut() else {
+        return false;
+    };
+    let len = menu.candidates.len();
+    if len == 0 {
+        return false;
+    }
+    menu.selected = (menu.selected as isize + delta).rem_euclid(len as isize) as usize;
+    let key = format!("address-suggestion-{}", menu.candidates[menu.selected].name);
+    tx.scroll_into_view(key);
+    true
+}
+
+pub(crate) fn accept_address_candidate(s: &mut Fnav, candidate: &AddressCandidate) {
+    let Some(menu) = s.address_menu.take() else {
+        return;
+    };
+    let from = menu.replace_from.min(s.address.text.len());
+    if !s.address.text.is_char_boundary(from) {
+        return;
+    }
+    let mut text = s.address.text[..from].to_owned();
+    if text.ends_with('~') {
+        text.push(std::path::MAIN_SEPARATOR);
+    }
+    text.push_str(&candidate.name);
+    if candidate.dir {
+        text.push(std::path::MAIN_SEPARATOR);
+    }
+    s.address.text = text;
+    let end = s.address.text.len();
+    s.address.set_selection(end, end);
+    s.address.focused = true;
+    s.address_complete.cancel();
+}
+
+fn accept_selected_address(s: &mut Fnav) -> bool {
+    let Some(candidate) = s
+        .address_menu
+        .as_ref()
+        .and_then(|menu| menu.candidates.get(menu.selected))
+        .cloned()
+    else {
+        return false;
+    };
+    accept_address_candidate(s, &candidate);
+    true
+}
+
+pub(crate) fn address_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape {
+        s.address.text = s.dir.display().to_string();
+        s.address_menu = None;
+        s.address_complete.cancel();
+        return false;
+    }
+    let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.logo && !ev.mods.shift;
+    if plain && ev.key == Key::Up {
+        return move_address_selection(s, -1, tx);
+    }
+    if plain && ev.key == Key::Down {
+        return move_address_selection(s, 1, tx);
+    }
+    if plain && ev.key == Key::Tab {
+        return accept_selected_address(s);
+    }
+    false
 }
 
 /// Navigates to the typed address, or reports why it can't instead of panicking.
@@ -569,10 +653,25 @@ pub(crate) fn submit_address(s: &mut Fnav) {
     let path = absolute(resolve_path(&s.address.text, &s.dir, &home()));
     if path.is_dir() {
         s.address.focused = false;
+        s.address_menu = None;
+        s.address_complete.cancel();
         navigate(s, path);
-    } else {
-        s.error = Some(format!("Can't open {}: not a folder", path.display()));
+        return;
     }
+    if let Some(candidate) = s
+        .address_menu
+        .as_ref()
+        .and_then(|menu| menu.candidates.get(menu.selected))
+        .cloned()
+        .filter(|candidate| candidate.dir)
+    {
+        s.address.focused = false;
+        s.address_menu = None;
+        s.address_complete.cancel();
+        navigate(s, absolute(candidate.path));
+        return;
+    }
+    s.error = Some(format!("Can't open {}: not a folder", path.display()));
 }
 
 pub(crate) fn copy_current_path(s: &Fnav, tx: &mut Tx) {
