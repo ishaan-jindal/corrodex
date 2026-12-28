@@ -563,6 +563,7 @@ fn the_background_menu_sorts_and_flips_the_direction() {
 
     // Near the top, so the whole menu (it grew with terminal and settings) is on the window.
     right_click_at(&mut rt, 20.0, 20.0);
+    click(&mut rt, "menu-sort");
     click(&mut rt, "menu-sort-size");
     assert_eq!(rt.state.sort.key, SortKey::Size);
     assert_eq!(rt.state.sort.dir, SortDir::Desc);
@@ -571,11 +572,13 @@ fn the_background_menu_sorts_and_flips_the_direction() {
 
     // Choosing the active key again flips it back.
     right_click_at(&mut rt, 20.0, 20.0);
+    click(&mut rt, "menu-sort");
     click(&mut rt, "menu-sort-size");
     assert_eq!(rt.state.sort.dir, SortDir::Asc);
     assert_eq!(rt.state.entries[0].name, "a.txt");
 
     right_click_at(&mut rt, 20.0, 20.0);
+    click(&mut rt, "menu-sort");
     click(&mut rt, "menu-sort-folders");
     assert!(!rt.state.sort.folders_first);
 }
@@ -1154,11 +1157,7 @@ fn the_background_menu_groups_actions_in_order() {
         "menu-hidden",
         "menu-refresh",
         "menu-terminal",
-        "menu-sort-name",
-        "menu-sort-modified",
-        "menu-sort-size",
-        "menu-sort-created",
-        "menu-sort-folders",
+        "menu-sort",
         "menu-settings",
     ]
     .into_iter()
@@ -1167,6 +1166,35 @@ fn the_background_menu_groups_actions_in_order() {
     assert!(
         ys.windows(2).all(|pair| pair[0] < pair[1]),
         "background menu items out of order: {ys:?}"
+    );
+}
+
+#[test]
+fn the_sort_submenu_holds_the_sort_options_in_order() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir, Vec::new()));
+
+    right_click_at(&mut rt, 20.0, 20.0);
+    assert!(rt.find("menu-sort-name").is_none());
+    click(&mut rt, "menu-sort");
+    assert!(
+        rt.state.menu.is_some(),
+        "opening the submenu keeps the menu"
+    );
+    assert!(rt.find("context-sort").is_some());
+    let ys: Vec<f32> = [
+        "menu-sort-name",
+        "menu-sort-modified",
+        "menu-sort-size",
+        "menu-sort-created",
+        "menu-sort-folders",
+    ]
+    .into_iter()
+    .map(|key| rt.find(key).unwrap_or_else(|| panic!("missing {key}")).1)
+    .collect();
+    assert!(
+        ys.windows(2).all(|pair| pair[0] < pair[1]),
+        "sort submenu items out of order: {ys:?}"
     );
 }
 

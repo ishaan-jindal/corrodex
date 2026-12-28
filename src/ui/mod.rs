@@ -60,6 +60,7 @@ pub(crate) fn view(s: &Fnav, cx: &mut Cx<Fnav>) -> El {
         .children(menu::menu_scrim(s))
         .children(menu::context_menu(s))
         .children(menu::links_submenu(s))
+        .children(menu::sort_submenu(s))
         .children(settings::settings_scrim(s))
         .children(settings::settings_sheet(s))
         .children(dialog::prompt_scrim(s))
