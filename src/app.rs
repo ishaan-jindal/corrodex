@@ -141,16 +141,6 @@ pub(crate) struct Menu {
     pub(crate) y: f32,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum PromptKind {
-    NewFolder,
-    Rename,
-    Delete,
-    Conflict,
-    /// The settings dialog's reset-all confirmation; it changes nothing about the file list.
-    ResetSettings,
-}
-
 /// Which page the settings dialog shows.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) enum SettingsTab {
@@ -170,10 +160,13 @@ pub(crate) struct SettingsView {
     pub(crate) capture_error: Option<String>,
 }
 
-pub(crate) struct Prompt {
-    pub(crate) kind: PromptKind,
-    pub(crate) edit: TextEdit,
-    pub(crate) targets: Vec<PathBuf>,
+pub(crate) enum Prompt {
+    NewFolder(TextEdit),
+    Rename(TextEdit),
+    Delete(Vec<PathBuf>),
+    Conflict(Vec<PathBuf>),
+    /// The settings dialog's reset-all confirmation; it changes nothing about the file list.
+    ResetSettings,
 }
 
 /// Which list the sidebar shows under the Recent/Frequent tabs.
@@ -936,13 +929,7 @@ pub(crate) fn apply_op_done(s: &mut Fnav, done: OpDone) {
     if let Some(error) = done.error {
         s.error = Some(error);
     } else if !done.conflicts.is_empty() {
-        let mut edit = TextEdit::new("");
-        edit.focused = false;
-        s.prompt = Some(Prompt {
-            kind: PromptKind::Conflict,
-            edit,
-            targets: done.conflicts,
-        });
+        s.prompt = Some(Prompt::Conflict(done.conflicts));
     } else if done.cut {
         s.clip = None;
     }

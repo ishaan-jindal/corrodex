@@ -10,8 +10,8 @@ use std::sync::{Mutex, OnceLock};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::app::{
-    Clip, Fnav, Prompt, PromptKind, absolute, apply_settings, back, cycle_sort, flip_sort, forward,
-    home, navigate, refresh, request_find, resolve_path, resort, toggle_folders_first, toggle_pin,
+    Clip, Fnav, Prompt, absolute, apply_settings, back, cycle_sort, flip_sort, forward, home,
+    navigate, refresh, request_find, resolve_path, resort, toggle_folders_first, toggle_pin,
 };
 use crate::files::{self, Conflict, Op};
 use crate::keymap::{Action, chord_of};
@@ -578,20 +578,16 @@ pub(crate) fn copy_current_path(s: &Fnav, tx: &mut Tx) {
 
 // ── Prompts ───────────────────────────────────────────────────────────────────────────────────
 
-fn open_name_prompt(s: &mut Fnav, kind: PromptKind, initial: String) {
+fn name_edit(initial: String) -> TextEdit {
     let mut edit = TextEdit::new(initial);
     edit.anchor = 0;
     edit.focus = edit.text.len();
     edit.focused = true;
-    s.prompt = Some(Prompt {
-        kind,
-        edit,
-        targets: Vec::new(),
-    });
+    edit
 }
 
 pub(crate) fn new_folder(s: &mut Fnav) {
-    open_name_prompt(s, PromptKind::NewFolder, String::new());
+    s.prompt = Some(Prompt::NewFolder(name_edit(String::new())));
 }
 
 pub(crate) fn rename_selected(s: &mut Fnav) {
@@ -599,84 +595,71 @@ pub(crate) fn rename_selected(s: &mut Fnav) {
         return;
     };
     let name = entry.name.clone();
-    open_name_prompt(s, PromptKind::Rename, name);
+    s.prompt = Some(Prompt::Rename(name_edit(name)));
 }
 
 pub(crate) fn delete_selected(s: &mut Fnav) {
     if s.selected.is_empty() {
         return;
     }
-    let mut edit = TextEdit::new("");
-    edit.focused = false;
-    s.prompt = Some(Prompt {
-        kind: PromptKind::Delete,
-        edit,
-        targets: s.selected.paths().to_vec(),
-    });
+    s.prompt = Some(Prompt::Delete(s.selected.paths().to_vec()));
 }
 
 pub(crate) fn submit_prompt(s: &mut Fnav) {
     let Some(prompt) = s.prompt.take() else {
         return;
     };
-    match prompt.kind {
-        PromptKind::Delete => {
-            if prompt.targets.is_empty() {
+    match prompt {
+        Prompt::Delete(targets) => {
+            if targets.is_empty() {
                 return;
             }
             if let Some(clip) = &mut s.clip {
-                clip.paths.retain(|path| !prompt.targets.contains(path));
+                clip.paths.retain(|path| !targets.contains(path));
             }
             if s.clip.as_ref().is_some_and(|clip| clip.paths.is_empty()) {
                 s.clip = None;
             }
+            start_op(s, Op::Delete { paths: targets });
+        }
+        Prompt::Conflict(_) => paste_with(s, Conflict::Overwrite),
+        Prompt::NewFolder(edit) => {
+            let Some(name) = files::clean_name(&edit.text) else {
+                s.error = Some("Names can't be empty or contain / or \\".into());
+                s.prompt = Some(Prompt::NewFolder(edit));
+                return;
+            };
             start_op(
                 s,
-                Op::Delete {
-                    paths: prompt.targets,
+                Op::NewFolder {
+                    dir: s.dir.clone(),
+                    name,
                 },
             );
         }
-        PromptKind::Conflict => paste_with(s, Conflict::Overwrite),
-        PromptKind::NewFolder | PromptKind::Rename => {
-            let Some(name) = files::clean_name(&prompt.edit.text) else {
+        Prompt::Rename(edit) => {
+            let Some(name) = files::clean_name(&edit.text) else {
                 s.error = Some("Names can't be empty or contain / or \\".into());
-                s.prompt = Some(prompt);
+                s.prompt = Some(Prompt::Rename(edit));
                 return;
             };
-            match prompt.kind {
-                PromptKind::NewFolder => {
-                    start_op(
-                        s,
-                        Op::NewFolder {
-                            dir: s.dir.clone(),
-                            name,
-                        },
-                    );
-                }
-                PromptKind::Rename => {
-                    let Some(entry) = s.selected_entry() else {
-                        return;
-                    };
-                    if entry.name == name {
-                        return;
-                    }
-                    let from = entry.path.clone();
-                    if s.clip
-                        .as_ref()
-                        .is_some_and(|clip| clip.paths.contains(&from))
-                    {
-                        s.clip = None;
-                    }
-                    let to = s.dir.join(&name);
-                    start_op(s, Op::Rename { from, to });
-                }
-                PromptKind::Delete | PromptKind::Conflict | PromptKind::ResetSettings => {
-                    unreachable!()
-                }
+            let Some(entry) = s.selected_entry() else {
+                return;
+            };
+            if entry.name == name {
+                return;
             }
+            let from = entry.path.clone();
+            if s.clip
+                .as_ref()
+                .is_some_and(|clip| clip.paths.contains(&from))
+            {
+                s.clip = None;
+            }
+            let to = s.dir.join(&name);
+            start_op(s, Op::Rename { from, to });
         }
-        PromptKind::ResetSettings => reset_all(s),
+        Prompt::ResetSettings => reset_all(s),
     }
 }
 

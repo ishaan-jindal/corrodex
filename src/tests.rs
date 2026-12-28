@@ -13,10 +13,10 @@ use crate::actions::{
 #[cfg(unix)]
 use crate::actions::{terminal_cache_key, terminal_entry, terminal_in};
 use crate::app::{
-    Clip, Fnav, PromptKind, SettingsTab, SettingsView, SidebarTab, SizeState, Sort, SortDir,
-    SortKey, absolute, apply_listing, apply_op_done, apply_settings, back, ensure_sizes, forward,
-    land_find, land_size, navigate, needs_size, persist_state, places_in, record_visit, refresh,
-    request_find, resolve_path, resort, settings_dirty, sort_by, toggle_folders_first,
+    Clip, Fnav, Prompt, SettingsTab, SettingsView, SidebarTab, SizeState, Sort, SortDir, SortKey,
+    absolute, apply_listing, apply_op_done, apply_settings, back, ensure_sizes, forward, land_find,
+    land_size, navigate, needs_size, persist_state, places_in, record_visit, refresh, request_find,
+    resolve_path, resort, settings_dirty, sort_by, toggle_folders_first,
 };
 use crate::files::{DirStats, Entry, Listing, OpDone, SortOrder};
 use crate::keymap::Action;
@@ -771,8 +771,11 @@ fn a_multi_selection_copies_and_deletes_together() {
 
     delete_selected(&mut s);
     let prompt = s.prompt.as_ref().expect("a delete prompt");
-    assert_eq!(prompt.targets, vec![dir.join("a.txt"), dir.join("c.txt")]);
-    assert!(delete_body(&s, prompt).contains("2 items"));
+    let Prompt::Delete(targets) = prompt else {
+        panic!("a delete prompt")
+    };
+    assert_eq!(targets, &vec![dir.join("a.txt"), dir.join("c.txt")]);
+    assert!(delete_body(&s, targets).contains("2 items"));
 }
 
 #[test]
@@ -820,8 +823,10 @@ fn f2_prefills_the_rename_prompt_with_the_selected_name() {
 
     press(&mut rt, Key::Function(2));
     let prompt = rt.state.prompt.as_ref().expect("a rename prompt");
-    assert!(matches!(prompt.kind, PromptKind::Rename));
-    assert_eq!(prompt.edit.text, "b.txt");
+    let Prompt::Rename(edit) = prompt else {
+        panic!("a rename prompt")
+    };
+    assert_eq!(edit.text, "b.txt");
 
     press(&mut rt, Key::Escape);
     assert!(rt.state.prompt.is_none());
@@ -844,8 +849,10 @@ fn cmd_shift_n_opens_an_empty_new_folder_prompt() {
     rt.frame(0.0);
 
     let prompt = rt.state.prompt.as_ref().expect("a new folder prompt");
-    assert!(matches!(prompt.kind, PromptKind::NewFolder));
-    assert!(prompt.edit.text.is_empty());
+    let Prompt::NewFolder(edit) = prompt else {
+        panic!("a new folder prompt")
+    };
+    assert!(edit.text.is_empty());
 }
 
 #[test]
@@ -860,8 +867,10 @@ fn delete_asks_to_confirm_the_selected_path_and_escape_cancels() {
 
     press(&mut rt, Key::Delete);
     let prompt = rt.state.prompt.as_ref().expect("a delete prompt");
-    assert!(matches!(prompt.kind, PromptKind::Delete));
-    assert_eq!(prompt.targets, vec![dir.join("a.txt")]);
+    let Prompt::Delete(targets) = prompt else {
+        panic!("a delete prompt")
+    };
+    assert_eq!(targets, &vec![dir.join("a.txt")]);
 
     press(&mut rt, Key::Escape);
     assert!(rt.state.prompt.is_none());
@@ -968,8 +977,10 @@ fn menu_rename_targets_the_right_clicked_row() {
     click(&mut rt, "menu-rename");
 
     let prompt = rt.state.prompt.as_ref().expect("a rename prompt");
-    assert!(matches!(prompt.kind, PromptKind::Rename));
-    assert_eq!(prompt.edit.text, "a.txt");
+    let Prompt::Rename(edit) = prompt else {
+        panic!("a rename prompt")
+    };
+    assert_eq!(edit.text, "a.txt");
 }
 
 #[test]
@@ -1072,8 +1083,10 @@ fn right_click_on_empty_space_offers_and_creates_a_folder() {
 
     click(&mut rt, "menu-new-folder");
     assert!(rt.state.menu.is_none());
-    let prompt = rt.state.prompt.as_ref().expect("a new folder prompt");
-    assert!(matches!(prompt.kind, PromptKind::NewFolder));
+    assert!(matches!(
+        rt.state.prompt.as_ref(),
+        Some(Prompt::NewFolder(_))
+    ));
 }
 
 #[test]
@@ -1373,8 +1386,10 @@ fn paste_conflicts_open_a_prompt_and_keep_the_clipboard() {
     apply_op_done(&mut s, done);
 
     let prompt = s.prompt.as_ref().expect("a conflict prompt");
-    assert!(matches!(prompt.kind, PromptKind::Conflict));
-    assert_eq!(prompt.targets, vec![dir.join("a.txt"), dir.join("b.txt")]);
+    let Prompt::Conflict(targets) = prompt else {
+        panic!("a conflict prompt")
+    };
+    assert_eq!(targets, &vec![dir.join("a.txt"), dir.join("b.txt")]);
     assert!(s.clip.is_some());
     assert!(s.error.is_none());
     assert!(!s.op_pending);
@@ -1430,12 +1445,17 @@ fn invalid_rename_keeps_the_prompt_open() {
     s.selected.select(dir.join("a.txt"));
 
     rename_selected(&mut s);
-    let prompt = s.prompt.as_mut().expect("a rename prompt");
-    prompt.edit.text = "a/b".into();
+    let Prompt::Rename(edit) = s.prompt.as_mut().expect("a rename prompt") else {
+        panic!("a rename prompt")
+    };
+    edit.text = "a/b".into();
     submit_prompt(&mut s);
 
     let prompt = s.prompt.as_ref().expect("the prompt stays open");
-    assert!(matches!(prompt.kind, PromptKind::Rename));
+    let Prompt::Rename(edit) = prompt else {
+        panic!("the prompt stays open")
+    };
+    assert_eq!(edit.text, "a/b");
     assert!(s.error.is_some());
     assert!(!s.op_pending);
 }
@@ -1450,8 +1470,10 @@ fn delete_prompt_targets_the_selected_path() {
     delete_selected(&mut s);
 
     let prompt = s.prompt.as_ref().expect("a delete prompt");
-    assert!(matches!(prompt.kind, PromptKind::Delete));
-    assert_eq!(prompt.targets, vec![target]);
+    let Prompt::Delete(targets) = prompt else {
+        panic!("a delete prompt")
+    };
+    assert_eq!(targets, &vec![target]);
 }
 
 #[test]
@@ -1890,8 +1912,11 @@ fn the_delete_copy_names_what_goes_and_how_much() {
     select_path(&mut s, &sub);
     delete_selected(&mut s);
     let prompt = s.prompt.as_ref().expect("a delete prompt");
+    let Prompt::Delete(targets) = prompt else {
+        panic!("a delete prompt")
+    };
     assert_eq!(
-        delete_body(&s, prompt),
+        delete_body(&s, targets),
         "This permanently removes the folder and its 14 items. It can't be undone."
     );
     s.prompt = None;
@@ -1899,8 +1924,11 @@ fn the_delete_copy_names_what_goes_and_how_much() {
     select_path(&mut s, &dir.join("a.txt"));
     delete_selected(&mut s);
     let prompt = s.prompt.as_ref().expect("a file delete prompt");
+    let Prompt::Delete(targets) = prompt else {
+        panic!("a file delete prompt")
+    };
     assert_eq!(
-        delete_body(&s, prompt),
+        delete_body(&s, targets),
         "This permanently removes the file. It can't be undone."
     );
 }
@@ -2469,11 +2497,7 @@ fn the_prompt_fits_a_narrow_window() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(dir, Vec::new());
     state.ui_percent = 200;
-    state.prompt = Some(crate::app::Prompt {
-        kind: PromptKind::NewFolder,
-        edit: rune::TextEdit::new(""),
-        targets: Vec::new(),
-    });
+    state.prompt = Some(Prompt::NewFolder(rune::TextEdit::new("")));
     let mut rt = runtime_at(state, (520.0, 400.0));
     rt.settle_all();
     rt.frame(0.0);
@@ -2525,11 +2549,7 @@ fn the_conflict_prompt_stays_reachable_at_the_zoomed_minimum_window() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(dir.clone(), Vec::new());
     state.ui_percent = 200;
-    state.prompt = Some(crate::app::Prompt {
-        kind: PromptKind::Conflict,
-        edit: rune::TextEdit::new(""),
-        targets: vec![dir.join("a.txt")],
-    });
+    state.prompt = Some(Prompt::Conflict(vec![dir.join("a.txt")]));
     let mut rt = runtime_at(state, (520.0, 400.0));
     rt.settle_all();
     rt.frame(0.0);
@@ -2663,11 +2683,7 @@ fn the_reset_confirm_takes_escape_before_the_dialog() {
     let dir = PathBuf::from("/corrodex/a");
     let mut rt = runtime(fnav(dir, Vec::new()));
     open_settings(&mut rt.state);
-    rt.state.prompt = Some(crate::app::Prompt {
-        kind: PromptKind::ResetSettings,
-        edit: rune::TextEdit::new(""),
-        targets: Vec::new(),
-    });
+    rt.state.prompt = Some(Prompt::ResetSettings);
     rt.frame(0.0);
     // A key turn lets the focus machine register the new modal.
     press(&mut rt, Key::Tab);
@@ -2676,4 +2692,51 @@ fn the_reset_confirm_takes_escape_before_the_dialog() {
 
     assert!(rt.state.prompt.is_none());
     assert!(rt.state.settings.is_some());
+}
+
+#[test]
+fn each_prompt_shows_its_own_title_and_actions() {
+    let dir = PathBuf::from("/corrodex/a");
+    let target = dir.join("a.txt");
+    let name = |text: &str| {
+        let mut edit = rune::TextEdit::new(text);
+        edit.focused = true;
+        edit
+    };
+    let cases = [
+        (Prompt::NewFolder(name("")), "New folder", "Create"),
+        (Prompt::Rename(name("a.txt")), "Rename", "Rename"),
+        (
+            Prompt::Delete(vec![target.clone()]),
+            "Delete permanently?",
+            "Delete",
+        ),
+        (
+            Prompt::Conflict(vec![target.clone()]),
+            "Replace existing items?",
+            "Overwrite",
+        ),
+        (Prompt::ResetSettings, "Reset all settings?", "Reset"),
+    ];
+
+    for (prompt, title, confirm) in cases {
+        let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+        state.prompt = Some(prompt);
+        let rt = runtime(state);
+
+        let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(texts.iter().any(|text| text == title), "{title}: {texts:?}");
+
+        let buttons: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.role == "button")
+            .filter_map(|e| e.label)
+            .collect();
+        assert!(
+            buttons.iter().any(|label| label == confirm),
+            "{confirm}: {buttons:?}"
+        );
+        assert!(buttons.iter().any(|label| label == "Cancel"), "{buttons:?}");
+    }
 }
