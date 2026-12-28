@@ -44,6 +44,8 @@ fn main() {
     rune::App::new(AppSpec::<Fnav> {
         scenes: &[
             ("files", app::scene_files),
+            ("recent", app::scene_recent),
+            ("frequent", app::scene_frequent),
             ("help", app::scene_help),
             ("settings", app::scene_settings),
             ("keybindings", app::scene_keybindings),

@@ -11,13 +11,17 @@ use std::sync::{Mutex, OnceLock};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::app::{
-    Clip, Fnav, Prompt, TypeAhead, absolute, apply_settings, back, cycle_sort, flip_sort, forward,
-    home, navigate, refresh, request_find, resort, toggle_folders_first, toggle_pin,
+    Clip, Fnav, Page, Prompt, TypeAhead, absolute, apply_settings, back, cycle_sort, flip_sort,
+    forward, home, jump_page, leave_page, navigate, refresh, request_find, resort,
+    toggle_folders_first, toggle_pin,
 };
 use crate::files::{self, AddressCandidate, Conflict, Entry, LinkKind, Op, resolve_path};
 use crate::keymap::{Action, chord_of};
 
 pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
+    if s.page != Page::Folder {
+        return;
+    }
     let (len, current) = {
         let rows = s.rows();
         (
@@ -54,6 +58,9 @@ fn page_rows(s: &Fnav) -> usize {
 }
 
 pub(crate) fn page_selection(s: &mut Fnav, dir: isize) {
+    if s.page != Page::Folder {
+        return;
+    }
     let step = page_rows(s) as isize;
     let (len, current) = {
         let rows = s.rows();
@@ -88,6 +95,9 @@ fn extend_page_selection(s: &mut Fnav, dir: isize) {
 /// Extends the selection one row past the lead, as Shift+Arrow does: the anchor stays, so
 /// the range grows and shrinks from where it started. Clamps at the ends instead of wrapping.
 pub(crate) fn extend_selection(s: &mut Fnav, delta: isize) {
+    if s.page != Page::Folder {
+        return;
+    }
     let (len, lead) = {
         let rows = s.rows();
         (
@@ -123,7 +133,7 @@ pub(crate) fn reveal_selected(s: &Fnav, tx: &mut Tx) {
 /// With single-click opening on, a plain press also opens the row; the modified presses keep
 /// selecting.
 pub(crate) fn select_path(s: &mut Fnav, path: &Path) {
-    if !s.rows().iter().any(|e| e.path == path) {
+    if s.page != Page::Folder || !s.rows().iter().any(|e| e.path == path) {
         return;
     }
     s.typeahead = None;
@@ -146,11 +156,17 @@ pub(crate) fn select_path(s: &mut Fnav, path: &Path) {
 
 /// A secondary press: the row becomes the lead, joining the set only if it wasn't in it.
 pub(crate) fn focus_row(s: &mut Fnav, path: &Path) {
+    if s.page != Page::Folder {
+        return;
+    }
     s.typeahead = None;
     s.selected.focus(path);
 }
 
 pub(crate) fn up(s: &mut Fnav) {
+    if s.page != Page::Folder {
+        return;
+    }
     // A relative folder like "." has an empty parent; navigating there can't be scanned.
     if let Some(parent) = s.dir.parent().filter(|p| !p.as_os_str().is_empty()) {
         let parent = parent.to_path_buf();
@@ -159,6 +175,9 @@ pub(crate) fn up(s: &mut Fnav) {
 }
 
 pub(crate) fn open_path(s: &mut Fnav, path: &Path) {
+    if s.page != Page::Folder {
+        return;
+    }
     let Some(entry) = s.rows().iter().find(|e| e.path == path) else {
         return;
     };
@@ -173,6 +192,9 @@ pub(crate) fn open_path(s: &mut Fnav, path: &Path) {
 /// Opens the whole selection: every selected file launches, and folders get their own tab
 /// once tabs exist - until then the lead folder (or the first one) opens in place.
 pub(crate) fn open_selected(s: &mut Fnav) {
+    if s.page != Page::Folder {
+        return;
+    }
     let entries: Vec<(PathBuf, bool)> = s
         .selected_entries()
         .iter()
@@ -444,6 +466,9 @@ fn in_path(program: &str) -> bool {
 
 /// Opens the user's terminal in the open folder, reporting a spawn failure in the status bar.
 pub(crate) fn open_terminal(s: &mut Fnav) {
+    if s.page != Page::Folder {
+        return;
+    }
     #[cfg(target_os = "macos")]
     let spawned = std::process::Command::new("open")
         .args(["-a", "Terminal"])
@@ -474,7 +499,7 @@ pub(crate) fn open_terminal(s: &mut Fnav) {
 // ── Operations ────────────────────────────────────────────────────────────────────────────────
 
 pub(crate) fn start_op(s: &mut Fnav, op: Op) {
-    if s.op_pending {
+    if s.page != Page::Folder || s.op_pending {
         return;
     }
     s.op_pending = true;
@@ -483,7 +508,7 @@ pub(crate) fn start_op(s: &mut Fnav, op: Op) {
 }
 
 pub(crate) fn copy_selected(s: &mut Fnav, cut: bool) {
-    if !s.selected.is_empty() {
+    if s.page == Page::Folder && !s.selected.is_empty() {
         s.clip = Some(Clip {
             paths: s.selected.paths().to_vec(),
             cut,
@@ -496,6 +521,9 @@ pub(crate) fn paste(s: &mut Fnav) {
 }
 
 pub(crate) fn paste_with(s: &mut Fnav, on_conflict: Conflict) {
+    if s.page != Page::Folder {
+        return;
+    }
     let Some(clip) = s.clip.clone() else { return };
     start_op(
         s,
@@ -509,6 +537,9 @@ pub(crate) fn paste_with(s: &mut Fnav, on_conflict: Conflict) {
 }
 
 pub(crate) fn copy_selected_path(s: &Fnav, tx: &mut Tx) {
+    if s.page != Page::Folder {
+        return;
+    }
     let paths = s
         .selected
         .paths()
@@ -522,11 +553,17 @@ pub(crate) fn copy_selected_path(s: &Fnav, tx: &mut Tx) {
 
 /// Takes every listed row, as Cmd+A does.
 pub(crate) fn select_all(s: &mut Fnav) {
+    if s.page != Page::Folder {
+        return;
+    }
     let paths = s.rows().iter().map(|entry| entry.path.clone()).collect();
     s.selected.replace(paths);
 }
 
 pub(crate) fn toggle_hidden(s: &mut Fnav) {
+    if s.page != Page::Folder {
+        return;
+    }
     s.show_hidden = !s.show_hidden;
     refresh(s);
 }
@@ -537,6 +574,9 @@ pub(crate) fn toggle_sidebar(s: &mut Fnav) {
 
 /// Pins the selected folder to the sidebar, or unpins it.
 pub(crate) fn pin_selected(s: &mut Fnav) {
+    if s.page != Page::Folder {
+        return;
+    }
     if let Some(path) = s.selected_dir().map(Path::to_path_buf) {
         toggle_pin(s, &path);
     }
@@ -559,6 +599,9 @@ pub(crate) fn clear_search(s: &mut Fnav) {
 
 /// Focuses the address bar with the current folder in it, selected for replacement.
 pub(crate) fn focus_address(s: &mut Fnav) {
+    if s.page != Page::Folder {
+        leave_page(s);
+    }
     s.address.text = s.dir.display().to_string();
     s.address.focused = true;
     s.address.set_selection(0, s.address.text.len());
@@ -695,10 +738,16 @@ fn name_edit(initial: String) -> TextEdit {
 }
 
 pub(crate) fn new_folder(s: &mut Fnav) {
+    if s.page != Page::Folder {
+        return;
+    }
     s.prompt = Some(Prompt::NewFolder(name_edit(String::new())));
 }
 
 pub(crate) fn rename_selected(s: &mut Fnav) {
+    if s.page != Page::Folder {
+        return;
+    }
     let Some(entry) = s.selected_entry() else {
         return;
     };
@@ -728,7 +777,7 @@ pub(crate) fn create_link(s: &mut Fnav, source: &Path, kind: LinkKind) {
 }
 
 pub(crate) fn delete_selected(s: &mut Fnav) {
-    if s.selected.is_empty() {
+    if s.page != Page::Folder || s.selected.is_empty() {
         return;
     }
     s.prompt = Some(Prompt::Delete(s.selected.paths().to_vec()));
@@ -913,9 +962,12 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.settings.is_some() {
         return settings_key(s, ev);
     }
-    // Escape clears the search before anything else.
     if ev.key == Key::Escape && !s.search.text.is_empty() {
         clear_search(s);
+        return true;
+    }
+    if ev.key == Key::Escape && s.page != Page::Folder {
+        leave_page(s);
         return true;
     }
     let action = s.keymap.action_for(ev, tx);
@@ -924,6 +976,27 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if action == Some(Action::Address) {
             s.typeahead = None;
             focus_address(s);
+            return true;
+        }
+        return false;
+    }
+    if s.page != Page::Folder {
+        if !s.search.focused
+            && plain
+            && let Key::Text(text) = &ev.key
+            && let mut chars = text.chars()
+            && let (Some(c), None) = (chars.next(), chars.next())
+            && let Some(digit) = c.to_digit(10)
+        {
+            jump_page(s, digit as usize);
+            return true;
+        }
+        if let Some(action) = action {
+            if action == Action::Help && s.search.focused {
+                return false;
+            }
+            s.typeahead = None;
+            action.run(s, tx);
             return true;
         }
         return false;
@@ -1015,7 +1088,7 @@ pub(crate) fn open_settings(s: &mut Fnav) {
 }
 
 /// Puts every preference back to its default, including the shortcuts; the sidebar's pins and
-/// recents are session state, and stay.
+/// visit history are session state, and stay.
 pub(crate) fn reset_all(s: &mut Fnav) {
     s.show_hidden = false;
     s.sort = crate::app::Sort::default();
@@ -1057,6 +1130,19 @@ pub(crate) fn reset_scale(s: &mut Fnav) {
 /// What a bound chord does.
 impl Action {
     pub(crate) fn run(self, s: &mut Fnav, tx: &mut Tx) {
+        if s.page != Page::Folder {
+            match self {
+                Action::Back
+                | Action::Forward
+                | Action::ToggleSidebar
+                | Action::Refresh
+                | Action::Search
+                | Action::Address
+                | Action::Settings
+                | Action::Help => {}
+                _ => return,
+            }
+        }
         match self {
             Action::MoveDown => {
                 move_selection(s, 1);

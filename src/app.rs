@@ -5,20 +5,21 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rune::{Chord, Latest, Mods, TextEdit, Tx, Waker};
 
 use crate::actions::OpenFailure;
 use crate::files::{
-    self, AddressCandidate, AddressCompletion, DirStats, Entry, LinkKind, Listing, OpDone, SortSize,
+    self, AddressCandidate, AddressCompletion, DirStats, Entry, FolderActivity, LinkKind, Listing,
+    OpDone, SortSize,
 };
+use crate::history::{FolderHistory, History};
 use crate::keymap::{Action, Keymap};
 use crate::settings::{self, Settings};
 
 /// How many folders are counted at once: one slow walk can't starve the others.
 const STATS_SLOTS: usize = 2;
-const SAVED_VISITS: usize = 25;
 
 /// The app's own copy/cut clipboard; the OS clipboard holds text, not files.
 #[derive(Clone)]
@@ -184,29 +185,34 @@ pub(crate) enum Prompt {
     ResetSettings,
 }
 
-/// Which list the sidebar shows under the Recent/Frequent tabs.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) enum SidebarTab {
+/// The main surface: the open folder, or one of the two history pages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Page {
     #[default]
+    Folder,
     Recent,
     Frequent,
 }
 
-impl SidebarTab {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            SidebarTab::Recent => "recent",
-            SidebarTab::Frequent => "frequent",
-        }
-    }
+/// A place in the back/forward history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Location {
+    Folder(PathBuf),
+    Recent,
+    Frequent,
+}
 
-    pub(crate) fn from_name(name: &str) -> Option<SidebarTab> {
-        Some(match name {
-            "recent" => SidebarTab::Recent,
-            "frequent" => SidebarTab::Frequent,
-            _ => return None,
-        })
-    }
+/// A finished activity scan for the displayed recent folders.
+#[derive(Clone, Debug)]
+pub(crate) struct ActivityBatch {
+    pub(crate) revision: u64,
+    pub(crate) items: Vec<FolderActivity>,
+}
+
+pub(crate) fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 pub(crate) use crate::files::{Sort, SortDir, SortKey};
@@ -283,14 +289,21 @@ pub(crate) struct Fnav {
     /// cache or a landed folder count.
     pub(crate) revision: u64,
     /// Where the back and forward chevrons lead, most recent last/first.
-    pub(crate) back: Vec<PathBuf>,
-    pub(crate) forward: Vec<PathBuf>,
+    pub(crate) back: Vec<Location>,
+    pub(crate) forward: Vec<Location>,
+    /// The main surface: `dir` remains the last real folder.
+    pub(crate) page: Page,
     pub(crate) pinned: Vec<PathBuf>,
-    /// Folders the app left, most recent first.
-    pub(crate) recent: Vec<PathBuf>,
-    /// How often each folder was opened.
-    pub(crate) visits: Vec<(PathBuf, u32)>,
-    pub(crate) sidebar_tab: SidebarTab,
+    /// Visit history, persisted under `[history]`.
+    pub(crate) history: History,
+    /// Bumped when a visit or a clear changes the history; activity batches carry it.
+    pub(crate) history_revision: u64,
+    /// The activity worker for the recent page's displayed folders.
+    pub(crate) activity: Latest<ActivityBatch>,
+    /// Landed folder activity by path, replaced as batches land.
+    pub(crate) activity_items: HashMap<PathBuf, FolderActivity>,
+    /// The rising-folder suggestion was dismissed for this session.
+    pub(crate) suggestion_dismissed: bool,
     pub(crate) sidebar_prefers_full: bool,
     /// Folder counts by path, kept across navigation and cleared on an explicit refresh.
     pub(crate) sizes: HashMap<PathBuf, SizeState>,
@@ -436,6 +449,7 @@ pub(crate) fn init() -> Fnav {
         loading: true,
         find: Latest::default().debounce(Duration::from_millis(60)),
         address_complete: Latest::default().debounce(Duration::from_millis(60)),
+        activity: Latest::default().debounce(Duration::from_millis(120)),
         stats: (0..STATS_SLOTS)
             .map(|_| StatsSlot {
                 latest: Latest::default(),
@@ -449,6 +463,8 @@ pub(crate) fn init() -> Fnav {
     if !warnings.is_empty() {
         state.config_warning = Some(warnings.join(" "));
     }
+    let initial = state.dir.clone();
+    record_visit(&mut state, &initial);
     state
 }
 
@@ -465,12 +481,10 @@ pub(crate) fn apply_settings(s: &mut Fnav, loaded: &Settings) -> Vec<String> {
         },
         folders_first: loaded.folders_first,
     };
-    s.sidebar_tab = SidebarTab::from_name(&loaded.sidebar_tab).unwrap_or_default();
     s.sidebar_prefers_full = loaded.sidebar_expanded;
     s.pinned = loaded.pinned.clone();
-    s.recent = loaded.recent.clone();
-    s.visits = loaded.visits.clone();
-    sort_visits(&mut s.visits);
+    s.history = loaded.history.clone();
+    s.history_revision = s.history_revision.wrapping_add(1);
     s.restore_session = loaded.restore_session;
     s.single_click = loaded.single_click;
     s.ui_percent = loaded.ui_percent.clamp(80, 200);
@@ -481,10 +495,6 @@ pub(crate) fn apply_settings(s: &mut Fnav, loaded: &Settings) -> Vec<String> {
     warnings
 }
 
-fn sort_visits(visits: &mut [(PathBuf, u32)]) {
-    visits.sort_by(|a, b| b.1.cmp(&a.1));
-}
-
 struct SettingsSnapshot<'a> {
     show_hidden: bool,
     single_click: bool,
@@ -493,11 +503,9 @@ struct SettingsSnapshot<'a> {
     sort_by: &'static str,
     sort_descending: bool,
     folders_first: bool,
-    sidebar_tab: &'static str,
     sidebar_expanded: bool,
     pinned: &'a [PathBuf],
-    recent: &'a [PathBuf],
-    visits: &'a [(PathBuf, u32)],
+    history: &'a History,
     last_dir: Option<&'a Path>,
     window: Option<settings::Window>,
     keymap: &'a Keymap,
@@ -505,7 +513,6 @@ struct SettingsSnapshot<'a> {
 
 impl<'a> SettingsSnapshot<'a> {
     fn of(s: &'a Fnav) -> Self {
-        let kept = s.visits.len().min(SAVED_VISITS);
         Self {
             show_hidden: s.show_hidden,
             single_click: s.single_click,
@@ -514,11 +521,9 @@ impl<'a> SettingsSnapshot<'a> {
             sort_by: s.sort.key.label(),
             sort_descending: s.sort.dir == SortDir::Desc,
             folders_first: s.sort.folders_first,
-            sidebar_tab: s.sidebar_tab.name(),
             sidebar_expanded: s.sidebar_prefers_full,
             pinned: &s.pinned,
-            recent: &s.recent,
-            visits: &s.visits[..kept],
+            history: &s.history,
             last_dir: Some(s.dir.as_path()),
             window: s.window,
             keymap: &s.keymap,
@@ -534,11 +539,9 @@ impl<'a> SettingsSnapshot<'a> {
             sort_by: self.sort_by.to_owned(),
             sort_descending: self.sort_descending,
             folders_first: self.folders_first,
-            sidebar_tab: self.sidebar_tab.to_owned(),
             sidebar_expanded: self.sidebar_expanded,
             pinned: self.pinned.to_vec(),
-            recent: self.recent.to_vec(),
-            visits: self.visits.to_vec(),
+            history: self.history.clone(),
             last_dir: self.last_dir.map(Path::to_path_buf),
             window: self.window,
             keys: self.keymap.to_map(),
@@ -555,11 +558,9 @@ impl PartialEq<Settings> for SettingsSnapshot<'_> {
             && self.sort_by == saved.sort_by.as_str()
             && self.sort_descending == saved.sort_descending
             && self.folders_first == saved.folders_first
-            && self.sidebar_tab == saved.sidebar_tab.as_str()
             && self.sidebar_expanded == saved.sidebar_expanded
             && self.pinned == saved.pinned.as_slice()
-            && self.recent == saved.recent.as_slice()
-            && self.visits == saved.visits.as_slice()
+            && self.history == &saved.history
             && self.last_dir == saved.last_dir.as_deref()
             && self.window == saved.window
             && self.keymap.matches_settings_keys(&saved.keys)
@@ -598,8 +599,16 @@ pub(crate) fn persist_now(s: &mut Fnav) {
 }
 
 /// Re-scans the current folder and drops every cached size: the folder contents may have
-/// changed under us. An open search asks again for the same query.
+/// changed under us. An open search asks again for the same query. On a history page it only
+/// refreshes the page's activity.
 pub(crate) fn refresh(s: &mut Fnav) {
+    if s.page != Page::Folder {
+        s.revision = s.revision.wrapping_add(1);
+        if s.page == Page::Recent {
+            request_activity(s);
+        }
+        return;
+    }
     clear_sizes(s);
     reload(s);
     request_find(s);
@@ -721,6 +730,14 @@ pub(crate) fn toggle_folders_first(s: &mut Fnav) {
 pub(crate) fn request_find(s: &mut Fnav) {
     s.revision = s.revision.wrapping_add(1);
     s.rows_revision = s.rows_revision.wrapping_add(1);
+    if s.page != Page::Folder {
+        s.find.cancel();
+        s.hits.clear();
+        if s.page == Page::Recent {
+            request_activity(s);
+        }
+        return;
+    }
     if s.search.text.is_empty() {
         s.find.cancel();
         s.hits.clear();
@@ -763,6 +780,7 @@ fn clear_sizes(s: &mut Fnav) {
 /// Opens a folder without touching the history, as a history move or a landing scene does.
 fn set_dir(s: &mut Fnav, dir: PathBuf) {
     s.dir = dir;
+    s.page = Page::Folder;
     s.address.text = s.dir.display().to_string();
     s.address_menu = None;
     s.address_complete.cancel();
@@ -771,48 +789,230 @@ fn set_dir(s: &mut Fnav, dir: PathBuf) {
     s.rows_revision = s.rows_revision.wrapping_add(1);
     s.menu = None;
     s.size_queue.clear();
+    cancel_activity(s);
     end_search(s);
     reload(s);
 }
 
-/// Notes a folder the app leaves, so the sidebar's recent and frequent lists know it.
-pub(crate) fn record_visit(s: &mut Fnav, dir: &Path) {
-    s.recent.retain(|path| path != dir);
-    s.recent.insert(0, dir.to_path_buf());
-    s.recent.truncate(5);
-    match s.visits.iter_mut().find(|(path, _)| path == dir) {
-        Some((_, count)) => *count = count.saturating_add(1),
-        None => s.visits.push((dir.to_path_buf(), 1)),
+fn current_location(s: &Fnav) -> Location {
+    match s.page {
+        Page::Folder => Location::Folder(s.dir.clone()),
+        Page::Recent => Location::Recent,
+        Page::Frequent => Location::Frequent,
     }
-    sort_visits(&mut s.visits);
+}
+
+/// Notes a visit to a folder; the recent and frequent pages rank from this history.
+pub(crate) fn record_visit(s: &mut Fnav, dir: &Path) {
+    s.history.record(dir, now_secs());
+    s.history_revision = s.history_revision.wrapping_add(1);
+    if s.page == Page::Recent {
+        s.activity_items.clear();
+        request_activity(s);
+    }
+    s.revision = s.revision.wrapping_add(1);
 }
 
 /// Opens a folder, so Back can return to where the app was.
 pub(crate) fn navigate(s: &mut Fnav, dir: PathBuf) {
-    let current = s.dir.clone();
-    if dir == current {
+    if s.page == Page::Folder && dir == s.dir {
         return;
     }
-    s.back.push(current.clone());
+    let current = current_location(s);
+    s.back.push(current);
     s.forward.clear();
-    record_visit(s, &current);
-    set_dir(s, dir);
+    set_dir(s, dir.clone());
+    record_visit(s, &dir);
+}
+
+/// Opens a history page, pushing the previous folder or page for Back.
+pub(crate) fn open_page(s: &mut Fnav, page: Page) {
+    if page == Page::Folder {
+        leave_page(s);
+        return;
+    }
+    if s.page == page {
+        return;
+    }
+    let current = current_location(s);
+    s.back.push(current);
+    s.forward.clear();
+    enter_page(s, page);
+}
+
+fn enter_page(s: &mut Fnav, page: Page) {
+    let leaving_recent = s.page == Page::Recent;
+    s.page = page;
+    s.address.focused = false;
+    s.address_menu = None;
+    s.address_complete.cancel();
+    s.address.text = s.dir.display().to_string();
+    s.menu = None;
+    s.typeahead = None;
+    s.search.focused = false;
+    end_search(s);
+    if leaving_recent || page != Page::Recent {
+        cancel_activity(s);
+    }
+    if page == Page::Recent {
+        request_activity(s);
+    }
+    s.revision = s.revision.wrapping_add(1);
+}
+
+/// Leaves a history page for the last real folder without touching the folder itself.
+pub(crate) fn leave_page(s: &mut Fnav) {
+    if s.page == Page::Folder {
+        return;
+    }
+    s.page = Page::Folder;
+    s.search.focused = false;
+    end_search(s);
+    cancel_activity(s);
+    s.menu = None;
+    s.typeahead = None;
+    s.revision = s.revision.wrapping_add(1);
+}
+
+fn restore_location(s: &mut Fnav, location: Location) {
+    match location {
+        Location::Folder(path) => {
+            set_dir(s, path.clone());
+            record_visit(s, &path);
+        }
+        Location::Recent => enter_page(s, Page::Recent),
+        Location::Frequent => enter_page(s, Page::Frequent),
+    }
 }
 
 pub(crate) fn back(s: &mut Fnav) {
     let Some(previous) = s.back.pop() else { return };
-    let current = s.dir.clone();
-    s.forward.push(current.clone());
-    record_visit(s, &current);
-    set_dir(s, previous);
+    let current = current_location(s);
+    s.forward.push(current);
+    restore_location(s, previous);
 }
 
 pub(crate) fn forward(s: &mut Fnav) {
     let Some(next) = s.forward.pop() else { return };
-    let current = s.dir.clone();
-    s.back.push(current.clone());
-    record_visit(s, &current);
-    set_dir(s, next);
+    let current = current_location(s);
+    s.back.push(current);
+    restore_location(s, next);
+}
+
+/// The recent page's visible entries: at most the hero plus five rows, filtered by the query.
+pub(crate) fn recent_entries(s: &Fnav) -> Vec<&FolderHistory> {
+    let query = s.search.text.trim().to_lowercase();
+    s.history
+        .recent()
+        .into_iter()
+        .filter(|folder| folder_matches(folder, &query))
+        .take(6)
+        .collect()
+}
+
+/// The frequent page's visible cards, at most six, filtered by the query.
+pub(crate) fn frequent_entries(s: &Fnav) -> Vec<&FolderHistory> {
+    let query = s.search.text.trim().to_lowercase();
+    s.history
+        .frequent()
+        .into_iter()
+        .filter(|folder| folder_matches(folder, &query))
+        .take(6)
+        .collect()
+}
+
+fn folder_matches(folder: &FolderHistory, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let name = folder
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    name.contains(query) || folder.path.to_string_lossy().to_lowercase().contains(query)
+}
+
+/// Digit shortcuts on a history page open the numbered row or card.
+pub(crate) fn jump_page(s: &mut Fnav, digit: usize) {
+    if digit == 0 {
+        return;
+    }
+    let target = match s.page {
+        Page::Folder => return,
+        Page::Recent => recent_entries(s)
+            .get(digit)
+            .map(|folder| folder.path.clone()),
+        Page::Frequent => frequent_entries(s)
+            .get(digit - 1)
+            .map(|folder| folder.path.clone()),
+    };
+    if let Some(path) = target {
+        navigate(s, path);
+    }
+}
+
+fn cancel_activity(s: &mut Fnav) {
+    s.activity.cancel();
+    s.activity_items.clear();
+}
+
+/// The recent folders the page displays, newest first, with their last visit times.
+pub(crate) fn activity_requests(s: &Fnav) -> Vec<(PathBuf, u64)> {
+    recent_entries(s)
+        .into_iter()
+        .map(|folder| (folder.path.clone(), folder.last_visit))
+        .collect()
+}
+
+/// Scans the displayed recent folders off the UI thread.
+pub(crate) fn request_activity(s: &mut Fnav) {
+    if s.page != Page::Recent {
+        cancel_activity(s);
+        return;
+    }
+    let requests = activity_requests(s);
+    if requests.is_empty() {
+        s.activity.cancel();
+        s.activity_items.clear();
+        s.revision = s.revision.wrapping_add(1);
+        return;
+    }
+    let revision = s.history_revision;
+    let show_hidden = s.show_hidden;
+    s.activity.request(
+        (revision, requests, show_hidden),
+        |(revision, requests, hidden)| ActivityBatch {
+            revision,
+            items: files::folder_activities(requests, hidden),
+        },
+    );
+}
+
+/// Lands a finished activity batch; stale history revisions and other pages are dropped.
+pub(crate) fn apply_activity(s: &mut Fnav, batch: ActivityBatch) -> bool {
+    if s.page != Page::Recent || batch.revision != s.history_revision {
+        return false;
+    }
+    s.activity_items = batch
+        .items
+        .into_iter()
+        .map(|item| (item.path.clone(), item))
+        .collect();
+    s.revision = s.revision.wrapping_add(1);
+    true
+}
+
+/// Clears only the visit history; pins and settings stay.
+pub(crate) fn clear_history(s: &mut Fnav) {
+    s.history.clear();
+    s.history_revision = s.history_revision.wrapping_add(1);
+    s.suggestion_dismissed = false;
+    cancel_activity(s);
+    if s.page == Page::Recent {
+        request_activity(s);
+    }
+    s.revision = s.revision.wrapping_add(1);
 }
 
 /// Pins a folder to the sidebar, or unpins it when it already is. Callers only pass folders.
@@ -904,6 +1104,7 @@ pub(crate) fn setup(s: &mut Fnav, waker: Waker) {
     s.find.set_waker(waker.clone());
     s.address_complete.set_waker(waker.clone());
     s.open.set_waker(waker.clone());
+    s.activity.set_waker(waker.clone());
     for slot in &mut s.stats {
         slot.latest.set_waker(waker.clone());
     }
@@ -1017,6 +1218,10 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
+    if let Some(batch) = s.activity.take() {
+        changed |= apply_activity(s, batch);
+    }
+
     // Selected paths the list no longer shows are dropped, so actions never hit invisible rows.
     if s.selection_revision != Some(s.rows_revision) {
         s.selection_revision = Some(s.rows_revision);
@@ -1052,8 +1257,130 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-pub(crate) fn scene_files(s: &mut Fnav) {
+const DEMO_DAY: u64 = 86_400;
+
+fn demo_events(now: u64, bars: &[u32; 14]) -> Vec<u64> {
+    let mut events = Vec::new();
+    for (index, count) in bars.iter().enumerate() {
+        let days_ago = (13 - index) as u64;
+        for step in 0..*count {
+            let offset = if days_ago == 0 {
+                60 + step as u64 * 90
+            } else {
+                600 + step as u64 * 600
+            };
+            events.push(now.saturating_sub(days_ago * DEMO_DAY + offset));
+        }
+    }
+    events.sort_unstable();
+    if events.len() > crate::history::MAX_EVENTS {
+        events.drain(..events.len() - crate::history::MAX_EVENTS);
+    }
+    events
+}
+
+fn demo_folder(
+    now: u64,
+    path: PathBuf,
+    visits: u32,
+    age_secs: u64,
+    bars: &[u32; 14],
+) -> FolderHistory {
+    FolderHistory {
+        path,
+        visits,
+        last_visit: now.saturating_sub(age_secs),
+        events: demo_events(now, bars),
+    }
+}
+
+fn seed_demo_history(s: &mut Fnav) {
+    let now = now_secs();
+    let home = home();
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let downloads = home.join("Downloads");
+    let dev = home.join("Dev");
+    let documents = home.join("Documents");
+    let desktop = home.join("Desktop");
+    let nested = repo.join("src");
+
+    let folders = vec![
+        demo_folder(
+            now,
+            repo.clone(),
+            48,
+            180,
+            &[1, 1, 2, 2, 2, 3, 2, 1, 2, 3, 4, 5, 6, 7],
+        ),
+        demo_folder(
+            now,
+            downloads.clone(),
+            31,
+            3_600,
+            &[1, 2, 2, 3, 2, 3, 1, 1, 2, 2, 3, 2, 3, 1],
+        ),
+        demo_folder(
+            now,
+            dev.clone(),
+            22,
+            7_200,
+            &[1, 2, 2, 3, 2, 2, 2, 1, 1, 1, 2, 1, 1, 1],
+        ),
+        demo_folder(
+            now,
+            documents.clone(),
+            17,
+            26 * 3_600,
+            &[1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 2, 1, 2, 2],
+        ),
+        demo_folder(
+            now,
+            desktop.clone(),
+            9,
+            30 * 3_600,
+            &[1, 1, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 0, 1],
+        ),
+        demo_folder(
+            now,
+            nested.clone(),
+            7,
+            4 * DEMO_DAY,
+            &[0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1],
+        ),
+    ];
+    s.history = History { folders };
+    s.history_revision = s.history_revision.wrapping_add(1);
+    s.pinned = vec![repo.clone(), dev.clone()];
+    s.suggestion_dismissed = false;
+
+    let activity = |path: PathBuf, changed: &[&str], new: &[&str]| {
+        (
+            path.clone(),
+            FolderActivity {
+                path,
+                changed: changed.iter().map(|name| (*name).to_owned()).collect(),
+                new: new.iter().map(|name| (*name).to_owned()).collect(),
+                error: None,
+            },
+        )
+    };
+    s.activity_items = HashMap::from([
+        activity(repo, &["src/main.rs", "src/ui/theme.rs", "AGENTS.md"], &[]),
+        activity(downloads, &["report.md", "model.py"], &[]),
+        activity(dev, &[], &[]),
+        activity(
+            documents,
+            &[],
+            &["syllabus.pdf", "shot.png", "notes.txt", "budget.csv"],
+        ),
+        activity(desktop, &[], &[]),
+        activity(nested, &["README.md"], &[]),
+    ]);
+}
+
+fn scene_workspace(s: &mut Fnav) {
     s.dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    s.page = Page::Folder;
     s.address.text = s.dir.display().to_string();
     apply_listing(s, files::scan_sorted(s.dir.clone(), s.show_hidden, &s.sort));
     if let Some(first) = s.entries.first() {
@@ -1071,14 +1398,23 @@ pub(crate) fn scene_files(s: &mut Fnav) {
             },
         );
     }
+    seed_demo_history(s);
+}
 
-    // Demo data for the headless scene: real folders, so every click in it still works.
-    s.pinned = vec![s.dir.clone()];
-    s.recent = [home().join("Downloads"), home().join("Dev")]
-        .into_iter()
-        .filter(|path| path.is_dir())
-        .collect();
-    s.visits = s.recent.iter().map(|path| (path.clone(), 3)).collect();
+pub(crate) fn scene_files(s: &mut Fnav) {
+    scene_workspace(s);
+}
+
+pub(crate) fn scene_recent(s: &mut Fnav) {
+    scene_workspace(s);
+    s.page = Page::Recent;
+    s.search.clear();
+}
+
+pub(crate) fn scene_frequent(s: &mut Fnav) {
+    scene_workspace(s);
+    s.page = Page::Frequent;
+    s.search.clear();
 }
 
 pub(crate) fn scene_help(s: &mut Fnav) {

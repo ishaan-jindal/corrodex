@@ -11,7 +11,8 @@ use crate::actions::{
     open_path, open_settings, open_terminal, paste, rename_selected, toggle_hidden,
 };
 use crate::app::{
-    Fnav, Menu, MenuSubmenu, SortDir, SortKey, refresh, sort_by, toggle_folders_first, toggle_pin,
+    Fnav, Menu, MenuSubmenu, Page, SortDir, SortKey, refresh, sort_by, toggle_folders_first,
+    toggle_pin,
 };
 use crate::files::LinkKind;
 use crate::keymap::Action;
@@ -22,6 +23,9 @@ use crate::ui::theme::{
 
 /// Open the menu for a secondary press that no row or control claimed.
 pub(crate) fn open_background(s: &mut Fnav, p: PointerPress, tx: &mut Tx) {
+    if s.page != Page::Folder {
+        return;
+    }
     s.menu = Some(Menu {
         target: None,
         pinned: false,

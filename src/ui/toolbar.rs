@@ -9,7 +9,7 @@ use crate::actions::{
     open_settings, open_terminal, request_address_completion, submit_address, toggle_hidden,
     toggle_sidebar, up,
 };
-use crate::app::{Fnav, back, forward, refresh, request_find};
+use crate::app::{Fnav, Page, back, forward, refresh, request_find};
 use crate::files::AddressCandidate;
 use crate::keymap::Action;
 use crate::ui::icons;
@@ -56,10 +56,19 @@ pub(crate) fn toolbar(s: &Fnav, width: Width) -> El {
                     })
                     .help(shortcut_help(s, "Forward", Action::Forward)),
                 )
-                .child(
+                .child(if s.page == Page::Folder {
                     icon_button("Up", &icons::UP, 18.0, SECONDARY, |s, _| up(s))
-                        .help(shortcut_help(s, "Up", Action::Parent)),
-                ),
+                        .help(shortcut_help(s, "Up", Action::Parent))
+                } else {
+                    el().size(26.0, 26.0)
+                        .center()
+                        .dim(0.4)
+                        .disabled(true)
+                        .role("button")
+                        .label("Up")
+                        .help(shortcut_help(s, "Up", Action::Parent))
+                        .child(icon(&icons::UP, 18.0).color(SECONDARY))
+                }),
         )
         .child(address_field(s, width).ml(15.0).mr(6.0));
     if width != Width::Tiny {
@@ -74,58 +83,55 @@ pub(crate) fn toolbar(s: &Fnav, width: Width) -> El {
                     .ml(12.0)
                     .mr(16.0),
             )
-            .child(
-                row()
-                    .key("toolbar-actions")
-                    .gap(12.0)
-                    .center_y()
-                    .child(
-                        icon_button(
-                            "New folder",
-                            &icons::FOLDER_PLUS,
-                            16.0,
-                            SECONDARY,
-                            |s, _| new_folder(s),
+            .child({
+                let mut actions = row().key("toolbar-actions").gap(12.0).center_y();
+                if s.page == Page::Folder {
+                    actions = actions
+                        .child(
+                            icon_button(
+                                "New folder",
+                                &icons::FOLDER_PLUS,
+                                16.0,
+                                SECONDARY,
+                                |s, _| new_folder(s),
+                            )
+                            .help(shortcut_help(
+                                s,
+                                "New folder",
+                                Action::NewFolder,
+                            )),
                         )
-                        .help(shortcut_help(
-                            s,
-                            "New folder",
-                            Action::NewFolder,
-                        )),
-                    )
-                    .child(
-                        icon_button(
-                            if s.show_hidden {
-                                "Hide hidden"
-                            } else {
-                                "Show hidden"
-                            },
-                            if s.show_hidden {
-                                &icons::EYE_OFF
-                            } else {
-                                &icons::EYE
-                            },
-                            16.0,
-                            SECONDARY,
-                            |s, _| toggle_hidden(s),
-                        )
-                        .help(shortcut_help(
-                            s,
-                            "Show hidden",
-                            Action::ToggleHidden,
-                        )),
-                    )
-                    .child(
-                        icon_button("Refresh", &icons::ROTATE_CW, 16.0, SECONDARY, |s, _| {
-                            refresh(s)
-                        })
-                        .help(shortcut_help(
-                            s,
-                            "Refresh",
-                            Action::Refresh,
-                        )),
-                    )
-                    .child(
+                        .child(
+                            icon_button(
+                                if s.show_hidden {
+                                    "Hide hidden"
+                                } else {
+                                    "Show hidden"
+                                },
+                                if s.show_hidden {
+                                    &icons::EYE_OFF
+                                } else {
+                                    &icons::EYE
+                                },
+                                16.0,
+                                SECONDARY,
+                                |s, _| toggle_hidden(s),
+                            )
+                            .help(shortcut_help(
+                                s,
+                                "Show hidden",
+                                Action::ToggleHidden,
+                            )),
+                        );
+                }
+                actions = actions.child(
+                    icon_button("Refresh", &icons::ROTATE_CW, 16.0, SECONDARY, |s, _| {
+                        refresh(s)
+                    })
+                    .help(shortcut_help(s, "Refresh", Action::Refresh)),
+                );
+                if s.page == Page::Folder {
+                    actions = actions.child(
                         icon_button(
                             "Open terminal here",
                             &icons::TERMINAL,
@@ -134,24 +140,49 @@ pub(crate) fn toolbar(s: &Fnav, width: Width) -> El {
                             |s, _| open_terminal(s),
                         )
                         .help("Open terminal here"),
-                    )
-                    .child(
-                        icon_button("Settings", &icons::SETTINGS, 16.0, SECONDARY, |s, _| {
-                            open_settings(s)
-                        })
-                        .help(shortcut_help(
-                            s,
-                            "Settings",
-                            Action::Settings,
-                        )),
-                    ),
-            );
+                    );
+                }
+                actions.child(
+                    icon_button("Settings", &icons::SETTINGS, 16.0, SECONDARY, |s, _| {
+                        open_settings(s)
+                    })
+                    .help(shortcut_help(s, "Settings", Action::Settings)),
+                )
+            });
     }
     bar
 }
 
-/// The editable path: the field chrome, the copy glyph at its right edge.
+/// The editable path: the field chrome, the copy glyph at its right edge. On a history page
+/// the same keyed box shows the page name read-only.
 fn address_field(s: &Fnav, width: Width) -> El {
+    if s.page != Page::Folder {
+        let (label, glyph) = match s.page {
+            Page::Recent => ("Recent", &icons::CLOCK),
+            Page::Frequent => ("Frequent", &icons::TRENDING_UP),
+            Page::Folder => unreachable!(),
+        };
+        return row()
+            .key("address-field")
+            .grow(1.0)
+            .min_w(0.0)
+            .h(34.0)
+            .px(12.0)
+            .gap(9.0)
+            .center_y()
+            .radius(8.0)
+            .fill(FIELD_BG)
+            .border(1.0, FIELD_BORDER)
+            .child(icon(glyph, 16.0).color(SECONDARY))
+            .child(
+                text(label)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate()
+                    .font(crate::ui::theme::TAB_ACTIVE)
+                    .color(crate::ui::theme::TEXT),
+            );
+    }
     let mut field = row()
         .key("address-field")
         .grow(1.0)
@@ -191,7 +222,7 @@ fn address_field(s: &Fnav, width: Width) -> El {
 const ADDRESS_SUGGESTIONS_HEIGHT: f32 = 280.0;
 
 pub(crate) fn address_suggestions(s: &Fnav, width: f32) -> Option<El> {
-    if !s.address.focused {
+    if s.page != Page::Folder || !s.address.focused {
         return None;
     }
     let menu = s.address_menu.as_ref()?;
@@ -295,7 +326,14 @@ fn search_field(s: &Fnav, width: Width) -> El {
                 .color(crate::ui::theme::TEXT)
                 .label("Search")
                 .help("Search")
-                .placeholder("Search files…", MUTED)
+                .placeholder(
+                    if s.page == Page::Folder {
+                        "Search files…"
+                    } else {
+                        "Search folders…"
+                    },
+                    MUTED,
+                )
                 .on_edit(|s: &mut Fnav| &mut s.search)
                 .on_input_change(|s: &mut Fnav, _: &mut Tx| request_find(s))
                 // Escape clears the text; the field's own Escape then drops focus.

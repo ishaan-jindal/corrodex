@@ -86,7 +86,7 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
         }
         Prompt::ResetSettings => {
             sheet = sheet.child(
-                text("This restores defaults, including keybindings. Pins and recents are kept.")
+                text("This restores defaults, including keybindings. Pins and history are kept.")
                     .wrap()
                     .font(DIALOG_BODY)
                     .color(SECONDARY)

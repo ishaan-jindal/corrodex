@@ -3,7 +3,7 @@
 use rune::{El, Span, icon, rich, row, text};
 
 use crate::actions::{copy_selected, delete_selected, is_pinned, pin_selected, rename_selected};
-use crate::app::{Fnav, SortDir};
+use crate::app::{Fnav, Page, SortDir};
 use crate::keymap::Action;
 use crate::ui::icons;
 use crate::ui::list::human_size;
@@ -11,7 +11,11 @@ use crate::ui::theme::{META, MUTED, SECONDARY, STATUS_HEIGHT, TEXT, Width};
 use crate::ui::widgets::{icon_button, shortcut_help};
 
 pub(crate) fn status_bar(s: &Fnav, width: Width) -> El {
-    let (line, spans) = status_text(s);
+    let (line, spans) = if s.page == Page::Folder {
+        status_text(s)
+    } else {
+        (page_status_text(s), Vec::new())
+    };
     let mut bar = row()
         .w_full()
         .h(STATUS_HEIGHT)
@@ -26,10 +30,47 @@ pub(crate) fn status_bar(s: &Fnav, width: Width) -> El {
                 .min_w(0.0)
                 .truncate(),
         );
+    if s.page != Page::Folder {
+        if width >= Width::Medium {
+            bar = bar.child(page_hint(s).ml(12.0).truncate());
+        }
+        return bar;
+    }
     if width >= Width::Medium {
         bar = bar.child(sort_indicator(s).mr(12.0)).child(actions(s));
     }
     bar
+}
+
+fn page_status_text(s: &Fnav) -> String {
+    match s.page {
+        Page::Recent => {
+            let count = s.history.recent().len();
+            if count == 1 {
+                "1 recent folder".into()
+            } else {
+                format!("{count} recent folders")
+            }
+        }
+        Page::Frequent => {
+            let count = s.history.frequent().len();
+            if count == 1 {
+                "1 frequent folder".into()
+            } else {
+                format!("{count} frequent folders")
+            }
+        }
+        Page::Folder => String::new(),
+    }
+}
+
+fn page_hint(s: &Fnav) -> El {
+    let hint = match s.page {
+        Page::Recent => "\"Changed\" compares file times with your last visit",
+        Page::Frequent => "Ranked by visits, then most recent · chips open your usual subfolders",
+        Page::Folder => "",
+    };
+    text(hint).font(META).color(MUTED)
 }
 
 fn actions(s: &Fnav) -> El {

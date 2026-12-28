@@ -2,6 +2,7 @@
 
 pub(crate) mod dialog;
 mod help;
+pub(crate) mod history;
 pub(crate) mod icons;
 pub(crate) mod list;
 mod menu;
@@ -15,7 +16,7 @@ mod widgets;
 use rune::tok;
 use rune::{Color, Cx, El, col, el, row};
 
-use crate::app::Fnav;
+use crate::app::{Fnav, Page};
 
 pub(crate) fn view(s: &Fnav, cx: &mut Cx<Fnav>) -> El {
     // The user's UI scale, as a browser's page zoom; 0 is the derived default, unzoomed.
@@ -53,7 +54,11 @@ pub(crate) fn view(s: &Fnav, cx: &mut Cx<Fnav>) -> El {
         .on_secondary_press(menu::open_background)
         .child(toolbar::toolbar(s, width))
         .child(el().h(1.0).w_full().fill(theme::SEPARATOR))
-        .child(main.child(list::body(s, width)))
+        .child(main.child(match s.page {
+            Page::Folder => list::body(s, width),
+            Page::Recent => history::recent_page(s, width),
+            Page::Frequent => history::frequent_page(s, width),
+        }))
         .child(el().h(1.0).w_full().fill(theme::SEPARATOR))
         .child(status::status_bar(s, width))
         .children(toolbar::address_suggestions(s, address_width))
