@@ -2305,11 +2305,11 @@ fn enter_on_a_selected_file_reports_not_a_folder() {
     press(&mut rt, Key::Enter);
 
     assert_eq!(rt.state.dir, base);
+    let error = rt.state.error.as_deref().expect("the error");
+    assert!(error.contains("not a folder"), "{error}");
     assert!(
-        rt.state
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("not a folder"))
+        error.contains(&base.join("alpha.txt").display().to_string()),
+        "{error}"
     );
     std::fs::remove_dir_all(base).unwrap();
 }

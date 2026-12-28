@@ -663,12 +663,18 @@ pub(crate) fn submit_address(s: &mut Fnav) {
         .as_ref()
         .and_then(|menu| menu.candidates.get(menu.selected))
         .cloned()
-        .filter(|candidate| candidate.dir)
     {
-        s.address.focused = false;
-        s.address_menu = None;
-        s.address_complete.cancel();
-        navigate(s, absolute(candidate.path));
+        if candidate.dir {
+            s.address.focused = false;
+            s.address_menu = None;
+            s.address_complete.cancel();
+            navigate(s, absolute(candidate.path));
+        } else {
+            s.error = Some(format!(
+                "Can't open {}: not a folder",
+                candidate.path.display()
+            ));
+        }
         return;
     }
     s.error = Some(format!("Can't open {}: not a folder", path.display()));
