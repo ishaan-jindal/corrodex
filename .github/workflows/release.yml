@@ -157,3 +157,60 @@ jobs:
           case "$TAG" in *-*) extra+=(--prerelease);; esac
           gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes \
             "${extra[@]}" dist/*
+
+  aur:
+    name: Publish to AUR
+    needs: release
+    if: ${{ success() && !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Update AUR package
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AUR_SSH_KEY}" ]; then
+            echo "AUR_SSH_KEY is not set" >&2
+            exit 1
+          fi
+          version="${TAG#v}"
+          sha256="$(curl -fsSL "https://github.com/${REPO}/archive/refs/tags/${TAG}.tar.gz" | sha256sum | cut -d' ' -f1)"
+
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+          printf '%s\n' "$AUR_SSH_KEY" > "$HOME/.ssh/aur"
+          chmod 600 "$HOME/.ssh/aur"
+          printf '%s\n' 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' > "$HOME/.ssh/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+
+          git clone ssh://aur@aur.archlinux.org/corrodex.git aur
+          cd aur
+
+          sed -i \
+            -e "s/^pkgver=.*/pkgver=${version}/" \
+            -e "s/^pkgrel=.*/pkgrel=1/" \
+            -e "s/^sha256sums=.*/sha256sums=('${sha256}')/" \
+            PKGBUILD
+
+          tab=$'\t'
+          pkgname="$(sed -n 's/^pkgname=//p' PKGBUILD | head -n 1 | tr -d "'\"")"
+          url="$(sed -n "s/^${tab}url = //p" .SRCINFO | head -n 1)"
+          sed -i \
+            -e "s/^${tab}pkgver = .*/${tab}pkgver = ${version}/" \
+            -e "s/^${tab}pkgrel = .*/${tab}pkgrel = 1/" \
+            -e "s/^${tab}sha256sums = .*/${tab}sha256sums = ${sha256}/" \
+            -e "s|^${tab}source = .*|${tab}source = ${pkgname}-${version}.tar.gz::${url}/archive/refs/tags/v${version}.tar.gz|" \
+            .SRCINFO
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "AUR package is already at ${version}-1"
+            exit 0
+          fi
+          git commit -s -m "chore(aur): release ${version}-1"
+          git push origin HEAD:master
