@@ -255,6 +255,7 @@ fn entry_row(s: &Fnav, entry: &Entry, width: Width) -> El {
             s.menu = Some(Menu {
                 target: Some(menu_path.clone()),
                 pinned: false,
+                links_open: false,
                 x: p.x,
                 y: p.y,
             });

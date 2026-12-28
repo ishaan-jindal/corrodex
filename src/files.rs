@@ -630,6 +630,12 @@ pub fn watch(dir: PathBuf, wake: impl Fn() + Send + 'static) -> notify::Result<W
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkKind {
+    Symbolic,
+    Hard,
+}
+
 /// One file operation, run off the UI thread.
 pub enum Op {
     NewFolder {
@@ -639,6 +645,11 @@ pub enum Op {
     Rename {
         from: PathBuf,
         to: PathBuf,
+    },
+    Link {
+        from: PathBuf,
+        to: PathBuf,
+        kind: LinkKind,
     },
     Delete {
         paths: Vec<PathBuf>,
@@ -689,6 +700,28 @@ pub fn run_op(op: Op) -> OpDone {
                     Err(e) => done(
                         Vec::new(),
                         Some(format!("Can't rename {}: {e}", from.display())),
+                    ),
+                }
+            }
+        }
+        Op::Link { from, to, kind } => {
+            if exists(&to) {
+                done(Vec::new(), Some(format!("{} already exists", to.display())))
+            } else if let Err(e) = fs::symlink_metadata(&from) {
+                done(
+                    Vec::new(),
+                    Some(format!("Can't create link {}: {e}", from.display())),
+                )
+            } else {
+                let result = match kind {
+                    LinkKind::Symbolic => symbolic_link(&from, &to),
+                    LinkKind::Hard => fs::hard_link(&from, &to),
+                };
+                match result {
+                    Ok(()) => done(vec![to], None),
+                    Err(e) => done(
+                        Vec::new(),
+                        Some(format!("Can't create link {}: {e}", to.display())),
                     ),
                 }
             }
@@ -844,6 +877,20 @@ fn free_name(path: &Path, folder: bool) -> PathBuf {
 
 fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
+}
+
+#[cfg(unix)]
+fn symbolic_link(from: &Path, to: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(from, to)
+}
+
+#[cfg(windows)]
+fn symbolic_link(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::metadata(from).is_ok_and(|meta| meta.is_dir()) {
+        std::os::windows::fs::symlink_dir(from, to)
+    } else {
+        std::os::windows::fs::symlink_file(from, to)
+    }
 }
 
 fn remove(path: &Path) -> io::Result<()> {
@@ -1167,6 +1214,126 @@ mod tests {
         });
         assert!(done.error.is_some());
         assert!(dir.join("alpha").is_dir());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symbolic_link_points_at_the_source_and_leaves_it_intact() {
+        let dir = temp_tree("link-symbolic");
+        let source = dir.join("b.txt");
+        let link = dir.join("b-link");
+
+        let done = run_op(Op::Link {
+            from: source.clone(),
+            to: link.clone(),
+            kind: LinkKind::Symbolic,
+        });
+
+        assert!(done.error.is_none(), "{:?}", done.error);
+        assert_eq!(done.select, vec![link.clone()]);
+        assert_eq!(fs::read_link(&link).unwrap(), source);
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&link).unwrap(), b"hello");
+        assert_eq!(fs::read(&source).unwrap(), b"hello");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hard_link_shares_the_source_file_contents() {
+        let dir = temp_tree("link-hard");
+        let source = dir.join("b.txt");
+        let link = dir.join("b-hard");
+
+        let done = run_op(Op::Link {
+            from: source.clone(),
+            to: link.clone(),
+            kind: LinkKind::Hard,
+        });
+
+        assert!(done.error.is_none(), "{:?}", done.error);
+        assert_eq!(done.select, vec![link.clone()]);
+        assert_eq!(fs::read(&link).unwrap(), b"hello");
+        fs::write(&link, b"changed").unwrap();
+        assert_eq!(fs::read(&source).unwrap(), b"changed");
+        assert!(
+            !fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn link_refuses_an_existing_target_for_both_kinds() {
+        let dir = temp_tree("link-exists");
+        let source = dir.join("b.txt");
+        for (kind, name) in [(LinkKind::Symbolic, "symbolic"), (LinkKind::Hard, "hard")] {
+            let target = dir.join(format!("taken-{name}.txt"));
+            let content = format!("keep-{name}");
+            fs::write(&target, &content).unwrap();
+
+            let done = run_op(Op::Link {
+                from: source.clone(),
+                to: target.clone(),
+                kind,
+            });
+
+            assert!(
+                done.error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("already exists")),
+                "{kind:?}: {:?}",
+                done.error
+            );
+            assert!(done.select.is_empty());
+            assert_eq!(fs::read(&target).unwrap(), content.as_bytes());
+            assert_eq!(fs::read(&source).unwrap(), b"hello");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn link_reports_a_missing_source_and_creates_nothing() {
+        let dir = temp_tree("link-missing");
+        let source = dir.join("gone.txt");
+        for (kind, name) in [(LinkKind::Symbolic, "symbolic"), (LinkKind::Hard, "hard")] {
+            let target = dir.join(format!("{name}-link"));
+
+            let done = run_op(Op::Link {
+                from: source.clone(),
+                to: target.clone(),
+                kind,
+            });
+
+            assert!(done.error.is_some(), "{kind:?}");
+            assert!(done.select.is_empty());
+            assert!(fs::symlink_metadata(&target).is_err(), "{kind:?}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hard_link_to_a_folder_reports_an_error_and_creates_nothing() {
+        let dir = temp_tree("link-hard-folder");
+        let target = dir.join("alpha-hard");
+
+        let done = run_op(Op::Link {
+            from: dir.join("alpha"),
+            to: target.clone(),
+            kind: LinkKind::Hard,
+        });
+
+        assert!(done.error.is_some());
+        assert!(done.select.is_empty());
+        assert!(fs::symlink_metadata(&target).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 

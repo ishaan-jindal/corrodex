@@ -11,7 +11,7 @@ use rune::{Chord, Latest, Mods, TextEdit, Tx, Waker};
 
 use crate::actions::OpenFailure;
 use crate::files::{
-    self, AddressCandidate, AddressCompletion, DirStats, Entry, Listing, OpDone, SortSize,
+    self, AddressCandidate, AddressCompletion, DirStats, Entry, LinkKind, Listing, OpDone, SortSize,
 };
 use crate::keymap::{Action, Keymap};
 use crate::settings::{self, Settings};
@@ -139,6 +139,7 @@ pub(crate) struct Menu {
     pub(crate) target: Option<PathBuf>,
     /// The menu belongs to a pinned sidebar row rather than a listed entry.
     pub(crate) pinned: bool,
+    pub(crate) links_open: bool,
     pub(crate) x: f32,
     pub(crate) y: f32,
 }
@@ -165,6 +166,11 @@ pub(crate) struct SettingsView {
 pub(crate) enum Prompt {
     NewFolder(TextEdit),
     Rename(TextEdit),
+    Link {
+        kind: LinkKind,
+        source: PathBuf,
+        edit: TextEdit,
+    },
     Delete(Vec<PathBuf>),
     Conflict(Vec<PathBuf>),
     ResetSettings,

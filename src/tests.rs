@@ -6,9 +6,9 @@ use std::time::{Duration, Instant, SystemTime};
 use rune::{Chord, Env, Key, KeyEvent, Mods, Runtime};
 
 use crate::actions::{
-    begin_capture, copy_selected, delete_selected, focus_address, last_open_failure, on_key,
-    open_plan, open_settings, pin_selected, rename_selected, reset_all, reset_scale, scale_by,
-    select_path, submit_address, submit_prompt,
+    begin_capture, copy_selected, create_link, delete_selected, focus_address, last_open_failure,
+    on_key, open_plan, open_settings, pin_selected, rename_selected, reset_all, reset_scale,
+    scale_by, select_path, submit_address, submit_prompt,
 };
 #[cfg(unix)]
 use crate::actions::{terminal_cache_key, terminal_entry, terminal_in};
@@ -18,7 +18,9 @@ use crate::app::{
     ensure_sizes, forward, land_find, land_size, navigate, needs_size, persist_state, places_in,
     record_visit, refresh, request_find, resort, settings_dirty, sort_by, toggle_folders_first,
 };
-use crate::files::{DirStats, Entry, Listing, OpDone, SortOrder, complete_address, resolve_path};
+use crate::files::{
+    DirStats, Entry, LinkKind, Listing, OpDone, SortOrder, complete_address, resolve_path,
+};
 use crate::keymap::Action;
 use crate::settings::{Settings, Window};
 use crate::ui::dialog::delete_body;
@@ -939,6 +941,114 @@ fn row_menu_copy_path_copies_the_right_clicked_row() {
 }
 
 #[test]
+fn row_menu_opens_a_symbolic_link_prompt_for_the_right_clicked_file() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    state.selected.select(dir.join("b.txt"));
+    let mut rt = runtime(state);
+
+    right_click(&mut rt, "entry-a.txt");
+    assert!(rt.find("menu-link-symbolic").is_none());
+    click(&mut rt, "menu-links");
+    assert!(
+        rt.state.menu.is_some(),
+        "opening the submenu keeps the menu"
+    );
+    click(&mut rt, "menu-link-symbolic");
+
+    let prompt = rt.state.prompt.as_ref().expect("a link prompt");
+    let Prompt::Link { kind, source, edit } = prompt else {
+        panic!("a link prompt")
+    };
+    assert_eq!(*kind, LinkKind::Symbolic);
+    assert_eq!(source, &dir.join("a.txt"));
+    assert_eq!(edit.text, "a.txt symlink");
+    assert_eq!((edit.anchor, edit.focus), (0, edit.text.len()));
+    assert!(edit.focused);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts.iter().any(|text| text == "New symbolic link"),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn row_menu_opens_a_hard_link_prompt_for_the_right_clicked_file() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    state.selected.select(dir.join("b.txt"));
+    let mut rt = runtime(state);
+
+    right_click(&mut rt, "entry-a.txt");
+    click(&mut rt, "menu-links");
+    click(&mut rt, "menu-link-hard");
+
+    let prompt = rt.state.prompt.as_ref().expect("a link prompt");
+    let Prompt::Link { kind, source, edit } = prompt else {
+        panic!("a link prompt")
+    };
+    assert_eq!(*kind, LinkKind::Hard);
+    assert_eq!(source, &dir.join("a.txt"));
+    assert_eq!(edit.text, "a.txt hardlink");
+    assert_eq!((edit.anchor, edit.focus), (0, edit.text.len()));
+    assert!(edit.focused);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts.iter().any(|text| text == "New hard link"),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn folder_menu_disables_the_hard_link_but_keeps_the_symbolic_link() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![
+            entry(&dir, "a.txt"),
+            Entry {
+                dir: true,
+                ..entry(&dir, "sub")
+            },
+        ],
+    );
+    state.selected.select(dir.join("sub"));
+    let mut rt = runtime(state);
+
+    right_click(&mut rt, "entry-sub");
+    click(&mut rt, "menu-links");
+    assert!(rt.find("menu-link-symbolic").is_some());
+    assert!(rt.find("menu-link-hard").is_some());
+    assert!(!a11y_disabled(&rt, "menu-link-symbolic"));
+    assert!(a11y_disabled(&rt, "menu-link-hard"));
+
+    click(&mut rt, "menu-link-hard");
+    assert!(
+        rt.state.menu.is_some(),
+        "a disabled item keeps the menu open"
+    );
+    assert!(rt.state.prompt.is_none());
+
+    click(&mut rt, "menu-link-symbolic");
+    assert!(rt.state.menu.is_none());
+    let prompt = rt.state.prompt.as_ref().expect("a link prompt");
+    assert!(matches!(
+        prompt,
+        Prompt::Link {
+            kind: LinkKind::Symbolic,
+            source,
+            ..
+        } if source == &dir.join("sub")
+    ));
+}
+
+#[test]
 fn row_menu_copy_and_cut_fill_the_clipboard() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(
@@ -1019,6 +1129,7 @@ fn the_row_menu_groups_actions_in_order() {
         "menu-cut",
         "menu-copy",
         "menu-copy-path",
+        "menu-links",
         "menu-delete",
         "menu-settings",
     ]
@@ -1750,6 +1861,50 @@ fn invalid_rename_keeps_the_prompt_open() {
     assert_eq!(edit.text, "a/b");
     assert!(s.error.is_some());
     assert!(!s.op_pending);
+}
+
+#[test]
+fn invalid_link_name_keeps_the_prompt_open() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    create_link(&mut s, &dir.join("a.txt"), LinkKind::Hard);
+    let Prompt::Link { edit, .. } = s.prompt.as_mut().expect("a link prompt") else {
+        panic!("a link prompt")
+    };
+    edit.text = "a/b".into();
+    edit.anchor = 1;
+    edit.focus = 3;
+    submit_prompt(&mut s);
+
+    let prompt = s.prompt.as_ref().expect("the prompt stays open");
+    let Prompt::Link { kind, source, edit } = prompt else {
+        panic!("the prompt stays open")
+    };
+    assert_eq!(*kind, LinkKind::Hard);
+    assert_eq!(source, &dir.join("a.txt"));
+    assert_eq!(edit.text, "a/b");
+    assert_eq!((edit.anchor, edit.focus), (1, 3));
+    assert_eq!(
+        s.error.as_deref(),
+        Some("Names can't be empty or contain / or \\")
+    );
+    assert!(!s.op_pending);
+}
+
+#[test]
+fn valid_link_prompt_starts_the_link_operation() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    create_link(&mut s, &dir.join("a.txt"), LinkKind::Symbolic);
+    let Prompt::Link { edit, .. } = s.prompt.as_mut().expect("a link prompt") else {
+        panic!("a link prompt")
+    };
+    edit.text = "a-link".into();
+    submit_prompt(&mut s);
+
+    assert!(s.prompt.is_none());
+    assert!(s.error.is_none());
+    assert!(s.op_pending, "the link operation starts");
 }
 
 #[test]
@@ -3259,6 +3414,24 @@ fn each_prompt_shows_its_own_title_and_actions() {
     let cases = [
         (Prompt::NewFolder(name("")), "New folder", "Create"),
         (Prompt::Rename(name("a.txt")), "Rename", "Rename"),
+        (
+            Prompt::Link {
+                kind: LinkKind::Symbolic,
+                source: target.clone(),
+                edit: name("a.txt symlink"),
+            },
+            "New symbolic link",
+            "Create",
+        ),
+        (
+            Prompt::Link {
+                kind: LinkKind::Hard,
+                source: target.clone(),
+                edit: name("a.txt hardlink"),
+            },
+            "New hard link",
+            "Create",
+        ),
         (
             Prompt::Delete(vec![target.clone()]),
             "Delete permanently?",

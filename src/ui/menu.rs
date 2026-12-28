@@ -7,12 +7,13 @@ use rune::{
 };
 
 use crate::actions::{
-    copy_selected, copy_selected_path, delete_selected, is_pinned, new_folder, open_path,
-    open_settings, open_terminal, paste, rename_selected, toggle_hidden,
+    copy_selected, copy_selected_path, create_link, delete_selected, is_pinned, new_folder,
+    open_path, open_settings, open_terminal, paste, rename_selected, toggle_hidden,
 };
 use crate::app::{
     Fnav, Menu, SortDir, SortKey, refresh, sort_by, toggle_folders_first, toggle_pin,
 };
+use crate::files::LinkKind;
 use crate::keymap::Action;
 use crate::ui::icons;
 use crate::ui::theme::{
@@ -25,6 +26,7 @@ pub(crate) fn open_background(s: &mut Fnav, p: PointerPress, tx: &mut Tx) {
     s.menu = Some(Menu {
         target: None,
         pinned: false,
+        links_open: false,
         x: p.x,
         y: p.y,
     });
@@ -36,6 +38,7 @@ pub(crate) fn open_pin(s: &mut Fnav, path: &Path, p: PointerPress, tx: &mut Tx) 
     s.menu = Some(Menu {
         target: Some(path.to_path_buf()),
         pinned: true,
+        links_open: false,
         x: p.x,
         y: p.y,
     });
@@ -161,6 +164,12 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                     true,
                     |s, tx| copy_selected_path(s, tx),
                 ))
+                .child(submenu_item(
+                    "menu-links",
+                    "Links",
+                    &icons::LINK,
+                    menu.links_open,
+                ))
                 .child(separator())
                 .child(menu_item(
                     "menu-delete",
@@ -274,6 +283,48 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
     Some(panel)
 }
 
+pub(crate) fn links_submenu(s: &Fnav) -> Option<El> {
+    let menu = s.menu.as_ref()?;
+    if !menu.links_open {
+        return None;
+    }
+    let path = menu.target.as_ref()?;
+    let entry = s.rows().iter().find(|entry| &entry.path == path)?;
+    let dir = entry.dir;
+    let target = entry.path.clone();
+    let symbolic_target = target.clone();
+    let panel = col()
+        .key("context-links")
+        .w(220.0)
+        .padding(6.0)
+        .radius(12.0)
+        .fill(MENU_BG)
+        .border(1.0, MENU_BORDER)
+        .shadow(8.0, 24.0, theme().shadow)
+        .role("menu")
+        .label("Links")
+        .anchored("menu-links", Side::Right, Align::Start, 4.0)
+        .on_secondary_press(|_: &mut Fnav, _, _: &mut Tx| {})
+        .transition(Transition::none())
+        .child(menu_item(
+            "menu-link-symbolic",
+            "Create symbolic link",
+            &icons::LINK,
+            None,
+            true,
+            move |s, _| create_link(s, &symbolic_target, LinkKind::Symbolic),
+        ))
+        .child(menu_item(
+            "menu-link-hard",
+            "Create hard link",
+            &icons::LINK_2,
+            None,
+            !dir,
+            move |s, _| create_link(s, &target, LinkKind::Hard),
+        ));
+    Some(panel)
+}
+
 /// The keymap's label for an action as a menu shortcut, when it is bound.
 fn shortcut(s: &Fnav, action: Action) -> Option<String> {
     let label = s.keymap.label(action);
@@ -338,6 +389,50 @@ fn choice_item(
         s.menu = None;
         f(s, tx);
     })
+}
+
+fn submenu_item(key: &'static str, label: &'static str, glyph: &'static Icon, open: bool) -> El {
+    let t = theme();
+    row()
+        .key(key)
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .radius(8.0)
+        .center_y()
+        .fill(if open { MENU_HOVER } else { Color::TRANSPARENT })
+        .hover(MENU_HOVER)
+        .press(t.press)
+        .role("menuitem")
+        .label(label)
+        .child(icon(glyph, 16.0).mr(10.0).color(MENU_ICON))
+        .child(
+            text(label)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
+                .font(MENU)
+                .color(TEXT),
+        )
+        .child(icon(&icons::CHEVRON_RIGHT, 14.0).color(MUTED))
+        .on_hover_change(|s: &mut Fnav, inside, tx: &mut Tx| {
+            if inside {
+                if let Some(menu) = &mut s.menu {
+                    if !menu.links_open {
+                        menu.links_open = true;
+                        tx.instant();
+                    }
+                }
+            }
+        })
+        .on_press_tx(|s: &mut Fnav, tx: &mut Tx| {
+            if let Some(menu) = &mut s.menu {
+                if !menu.links_open {
+                    menu.links_open = true;
+                    tx.instant();
+                }
+            }
+        })
 }
 
 fn menu_item(

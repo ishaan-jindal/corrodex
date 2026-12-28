@@ -14,7 +14,7 @@ use crate::app::{
     Clip, Fnav, Prompt, TypeAhead, absolute, apply_settings, back, cycle_sort, flip_sort, forward,
     home, navigate, refresh, request_find, resort, toggle_folders_first, toggle_pin,
 };
-use crate::files::{self, AddressCandidate, Conflict, Entry, Op, resolve_path};
+use crate::files::{self, AddressCandidate, Conflict, Entry, LinkKind, Op, resolve_path};
 use crate::keymap::{Action, chord_of};
 
 pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
@@ -700,6 +700,27 @@ pub(crate) fn rename_selected(s: &mut Fnav) {
     s.prompt = Some(Prompt::Rename(name_edit(name)));
 }
 
+pub(crate) fn create_link(s: &mut Fnav, source: &Path, kind: LinkKind) {
+    let name = source
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let suffix = match kind {
+        LinkKind::Symbolic => "symlink",
+        LinkKind::Hard => "hardlink",
+    };
+    let initial = if name.is_empty() {
+        suffix.to_owned()
+    } else {
+        format!("{name} {suffix}")
+    };
+    s.prompt = Some(Prompt::Link {
+        kind,
+        source: source.to_path_buf(),
+        edit: name_edit(initial),
+    });
+}
+
 pub(crate) fn delete_selected(s: &mut Fnav) {
     if s.selected.is_empty() {
         return;
@@ -760,6 +781,21 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
             }
             let to = s.dir.join(&name);
             start_op(s, Op::Rename { from, to });
+        }
+        Prompt::Link { kind, source, edit } => {
+            let Some(name) = files::clean_name(&edit.text) else {
+                s.error = Some("Names can't be empty or contain / or \\".into());
+                s.prompt = Some(Prompt::Link { kind, source, edit });
+                return;
+            };
+            start_op(
+                s,
+                Op::Link {
+                    from: source,
+                    to: s.dir.join(name),
+                    kind,
+                },
+            );
         }
         Prompt::ResetSettings => reset_all(s),
     }
