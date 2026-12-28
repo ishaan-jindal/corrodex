@@ -230,6 +230,7 @@ fn sort_select(key: SortKey, open: bool) -> El {
         .press_scale(0.97)
         .role("button")
         .label("Sort key")
+        .help("Sort key")
         .child(text(title(key.label())).font(META).color(TEXT))
         .child(
             icon(
@@ -259,6 +260,7 @@ fn sort_choice(s: &Fnav, key: SortKey) -> El {
         .hover(theme().hover)
         .role("menuitemcheckbox")
         .label(key.label())
+        .help(title(key.label()))
         .child(
             el().w(16.0)
                 .mr(10.0)

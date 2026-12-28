@@ -13,13 +13,15 @@ use crate::actions::{
 #[cfg(unix)]
 use crate::actions::{terminal_cache_key, terminal_entry, terminal_in};
 use crate::app::{
-    absolute, apply_address_completion, apply_listing, apply_op_done, apply_settings, back,
-    ensure_sizes, forward, land_find, land_size, navigate, needs_size, persist_state, places_in,
-    record_visit, refresh, request_find, resort, settings_dirty, sort_by, toggle_folders_first,
-    Clip, Fnav, Prompt, SettingsTab, SettingsView, SidebarTab, SizeState, Sort, SortDir, SortKey,
+    AddressMenu, Clip, Fnav, Prompt, SettingsTab, SettingsView, SidebarTab, SizeState, Sort,
+    SortDir, SortKey, absolute, apply_address_completion, apply_listing, apply_op_done,
+    apply_settings, back, ensure_sizes, forward, land_find, land_size, navigate, needs_size,
+    persist_state, places_in, record_visit, refresh, request_find, resort, settings_dirty, sort_by,
+    toggle_folders_first,
 };
 use crate::files::{
-    complete_address, resolve_path, DirStats, Entry, LinkKind, Listing, OpDone, SortOrder,
+    AddressCandidate, DirStats, Entry, LinkKind, Listing, OpDone, SortOrder, complete_address,
+    resolve_path,
 };
 use crate::keymap::{Action, ActionGroup};
 use crate::settings::{Settings, Window};
@@ -203,6 +205,26 @@ fn texts_under(rt: &Runtime<Fnav>, key: &str) -> Vec<String> {
         .collect()
 }
 
+fn assert_interactive_roles_have_help(rt: &Runtime<Fnav>, view: &str) {
+    for e in rt.elements() {
+        if matches!(
+            e.role,
+            "button" | "switch" | "menuitem" | "menuitemcheckbox" | "option" | "textbox"
+        ) {
+            assert!(
+                e.help
+                    .as_deref()
+                    .is_some_and(|help| !help.trim().is_empty()),
+                "{view}: {:?} key {:?} role {} label {:?} has no help",
+                e.path,
+                e.key,
+                e.role,
+                e.label
+            );
+        }
+    }
+}
+
 #[test]
 fn arrow_keys_move_the_selection_and_wrap_at_the_edges() {
     let dir = PathBuf::from("/corrodex/a");
@@ -283,10 +305,11 @@ fn shift_page_keys_extend_the_selection_to_the_screenful() {
 
     press_shift(&mut rt, Key::PageDown);
     assert_eq!(rt.state.selected.len(), span + 1);
-    assert!(rt
-        .state
-        .selected
-        .contains(&dir.join(format!("item{span:02}.txt"))));
+    assert!(
+        rt.state
+            .selected
+            .contains(&dir.join(format!("item{span:02}.txt")))
+    );
 
     press_shift(&mut rt, Key::PageUp);
     assert_eq!(rt.state.selected.len(), 1);
@@ -1094,11 +1117,12 @@ fn the_empty_space_menu_shows_paste_disabled_without_a_clipboard() {
     press(&mut rt, Key::Escape);
 
     right_click_at(&mut rt, 400.0, 400.0);
-    assert!(rt
-        .state
-        .menu
-        .as_ref()
-        .is_some_and(|menu| menu.target.is_none()));
+    assert!(
+        rt.state
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.target.is_none())
+    );
     assert!(rt.find("menu-paste").is_some());
     assert!(a11y_disabled(&rt, "menu-paste"));
     click(&mut rt, "menu-paste");
@@ -2232,10 +2256,11 @@ fn address_arrows_select_suggestions_and_tab_accepts_a_folder() {
 
     assert_eq!(rt.state.address.text, "alpine/");
     assert!(rt.state.address.focused);
-    assert!(rt
-        .elements()
-        .iter()
-        .any(|e| e.key.as_deref() == Some("address") && e.focused));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("address") && e.focused)
+    );
     assert_eq!(
         (rt.state.address.anchor, rt.state.address.focus),
         (rt.state.address.text.len(), rt.state.address.text.len())
@@ -2257,10 +2282,11 @@ fn clicking_an_address_suggestion_accepts_it_and_keeps_focus() {
 
     assert_eq!(rt.state.address.text, "alpine/");
     assert!(rt.state.address.focused);
-    assert!(rt
-        .elements()
-        .iter()
-        .any(|e| e.key.as_deref() == Some("address") && e.focused));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("address") && e.focused)
+    );
     assert_eq!(
         (rt.state.address.anchor, rt.state.address.focus),
         (rt.state.address.text.len(), rt.state.address.text.len())
@@ -2299,11 +2325,12 @@ fn enter_on_a_selected_file_reports_not_a_folder() {
     press(&mut rt, Key::Command('l'));
     press(&mut rt, Key::Text("alpha.".into()));
     land_address_completion(&mut rt);
-    assert!(rt
-        .state
-        .address_menu
-        .as_ref()
-        .is_some_and(|menu| !menu.candidates[0].dir));
+    assert!(
+        rt.state
+            .address_menu
+            .as_ref()
+            .is_some_and(|menu| !menu.candidates[0].dir)
+    );
 
     press(&mut rt, Key::Enter);
 
@@ -2383,11 +2410,12 @@ fn changing_or_whitespace_address_input_leaves_no_stale_suggestions() {
 
     press(&mut rt, Key::Command('a'));
     press(&mut rt, Key::Text("be".into()));
-    assert!(!rt
-        .state
-        .address_menu
-        .as_ref()
-        .is_some_and(|menu| menu.candidates.iter().any(|c| c.name == "alpha")));
+    assert!(
+        !rt.state
+            .address_menu
+            .as_ref()
+            .is_some_and(|menu| menu.candidates.iter().any(|c| c.name == "alpha"))
+    );
     land_address_completion(&mut rt);
     assert!(rt.find("address-suggestion-beta").is_some());
     assert!(rt.find("address-suggestion-alpha").is_none());
@@ -2531,28 +2559,38 @@ fn the_file_menu_shows_pin_disabled_and_keeps_the_menu_open() {
 }
 
 #[test]
-fn a_truncated_name_offers_its_whole_text_as_a_tooltip() {
+fn rows_offer_their_name_or_path_as_a_tooltip() {
     let dir = PathBuf::from("/corrodex/a");
     let long = "a-very-long-file-name-that-cannot-fit-in-the-name-column-of-the-list.txt";
     let rt = runtime(fnav(
         dir.clone(),
         vec![entry(&dir, long), entry(&dir, "a.txt")],
     ));
-    let helps: Vec<String> = rt.elements().into_iter().filter_map(|e| e.help).collect();
-    assert!(helps.contains(&long.to_owned()), "{helps:?}");
-    // The short name stays quiet.
-    assert!(!helps.iter().any(|help| help == "a.txt"));
+    let elements = rt.elements();
+    let row_help = |name: &str| {
+        elements
+            .iter()
+            .find(|e| e.role == "button" && e.label.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("row {name}"))
+            .help
+            .clone()
+    };
+    assert_eq!(row_help(long).as_deref(), Some(long));
+    assert_eq!(row_help("a.txt").as_deref(), Some("a.txt"));
 
     // A search hit's tooltip carries the path, since its name can repeat across folders.
     let mut state = fnav(dir.clone(), Vec::new());
     state.search.text = "long".into();
     state.hits = vec![entry(&dir, long)];
     let rt = runtime(state);
-    let helps: Vec<String> = rt.elements().into_iter().filter_map(|e| e.help).collect();
-    assert!(
-        helps.contains(&dir.join(long).display().to_string()),
-        "{helps:?}"
-    );
+    let help = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.role == "button" && e.label.as_deref() == Some(long))
+        .expect("the search hit row")
+        .help;
+    let expected = dir.join(long).display().to_string();
+    assert_eq!(help.as_deref(), Some(expected.as_str()));
 }
 
 #[test]
@@ -2982,11 +3020,12 @@ fn a_modifier_alone_is_not_a_shortcut() {
 
     let view = rt.state.settings.as_ref().unwrap();
     assert_eq!(view.capture, Some(Action::Copy));
-    assert!(view
-        .capture_error
-        .as_deref()
-        .unwrap()
-        .contains("modifier alone"));
+    assert!(
+        view.capture_error
+            .as_deref()
+            .unwrap()
+            .contains("modifier alone")
+    );
 }
 
 #[test]
@@ -3603,4 +3642,71 @@ fn typing_question_mark_in_the_search_field_does_not_open_help() {
 
     assert!(!rt.state.help_open);
     assert_eq!(rt.state.search.text, "?");
+}
+
+#[test]
+fn every_interactive_control_has_a_tooltip() {
+    let dir = PathBuf::from("/corrodex/a");
+
+    let mut state = populated(&dir);
+    state.address.focused = true;
+    state.address.text = "al".into();
+    state.address_menu = Some(AddressMenu {
+        replace_from: 0,
+        candidates: vec![AddressCandidate {
+            name: "alpha".into(),
+            path: dir.join("alpha"),
+            dir: true,
+        }],
+        selected: 0,
+    });
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("address-suggestion-alpha").is_some());
+    assert_interactive_roles_have_help(&rt, "main view");
+
+    let mut state = populated(&dir);
+    state.settings = Some(SettingsView {
+        sort_open: true,
+        ..SettingsView::default()
+    });
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("settings-sheet").is_some());
+    assert!(rt.elements().iter().any(|e| e.role == "menuitemcheckbox"));
+    assert_interactive_roles_have_help(&rt, "settings general");
+
+    let mut state = populated(&dir);
+    state.settings = Some(SettingsView {
+        tab: SettingsTab::Keybindings,
+        ..SettingsView::default()
+    });
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("settings-sheet").is_some());
+    assert_interactive_roles_have_help(&rt, "settings keybindings");
+
+    let mut rt = runtime_at(populated(&dir), (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    right_click(&mut rt, "entry-a.txt");
+    click(&mut rt, "menu-links");
+    assert!(rt.find("menu-link-symbolic").is_some());
+    assert_interactive_roles_have_help(&rt, "row context menu links");
+    press(&mut rt, Key::Escape);
+    right_click_at(&mut rt, 400.0, 400.0);
+    click(&mut rt, "menu-sort");
+    assert!(rt.find("menu-sort-name").is_some());
+    assert_interactive_roles_have_help(&rt, "context menu sort");
+
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    state.prompt = Some(Prompt::NewFolder(rune::TextEdit::new(String::new())));
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("prompt-input").is_some());
+    assert_interactive_roles_have_help(&rt, "name prompt");
 }

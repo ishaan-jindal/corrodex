@@ -137,9 +137,10 @@ fn sidebar_row(
         .press(t.press)
         .role("button")
         .label(label.clone())
+        .help(label.clone())
         .child(icon(glyph, 16.0).color(if active { TEXT } else { SECONDARY }));
     item = if rail {
-        item.justify_center().help(label)
+        item.justify_center()
     } else {
         item.px(10.0).child(
             text(label)
@@ -190,6 +191,7 @@ fn tab(label: &'static str, value: SidebarTab, current: SidebarTab) -> El {
         .color(if active { TEXT } else { MUTED })
         .role("button")
         .label(label)
+        .help(label)
         .on_press(move |s: &mut Fnav| s.sidebar_tab = value)
 }
 

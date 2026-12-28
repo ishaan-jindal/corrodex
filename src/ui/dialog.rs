@@ -116,6 +116,7 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
                     .border(1.0, FIELD_BORDER)
                     .color(TEXT)
                     .label("Name")
+                    .help("Name")
                     .placeholder("Name", SECONDARY)
                     .on_edit(prompt_edit)
                     .on_submit(|s: &mut Fnav, _| submit_prompt(s)),
@@ -220,6 +221,7 @@ fn cancel_button() -> El {
         .press_scale(0.97)
         .role("button")
         .label("Cancel")
+        .help("Cancel")
         .child(text("Cancel").font(BUTTON).color(TEXT))
         .on_press(|s: &mut Fnav| s.prompt = None)
 }
@@ -236,7 +238,8 @@ fn confirm_button(confirm: &'static str, delete: bool) -> El {
         .press(oklch(0.8, 0.0, 0.0))
         .press_scale(0.97)
         .role("button")
-        .label(confirm);
+        .label(confirm)
+        .help(confirm);
     if delete {
         button = button
             .default_button()
@@ -258,6 +261,7 @@ fn choice_button(label: &'static str, conflict: Conflict) -> El {
         .press_scale(0.97)
         .role("button")
         .label(label)
+        .help(label)
         .child(text(label).font(BUTTON).color(TEXT))
         .on_press(move |s: &mut Fnav| {
             s.prompt = None;

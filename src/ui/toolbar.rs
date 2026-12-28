@@ -167,6 +167,7 @@ fn address_field(s: &Fnav, width: Width) -> El {
             text_input(&s.address, META)
                 .key("address")
                 .label("Address")
+                .help("Address")
                 .single_line()
                 .grow(1.0)
                 .min_w(0.0)
@@ -259,6 +260,7 @@ fn address_suggestion(candidate: &AddressCandidate, selected: bool) -> El {
         .press(t.press)
         .role("option")
         .label(name.clone())
+        .help(name.clone())
         .child(icon(glyph, 16.0).mr(10.0).color(MENU_ICON))
         .child(
             text(name)
@@ -292,6 +294,7 @@ fn search_field(s: &Fnav, width: Width) -> El {
                 .min_w(0.0)
                 .color(crate::ui::theme::TEXT)
                 .label("Search")
+                .help("Search")
                 .placeholder("Search files…", MUTED)
                 .on_edit(|s: &mut Fnav| &mut s.search)
                 .on_input_change(|s: &mut Fnav, _: &mut Tx| request_find(s))

@@ -67,6 +67,7 @@ fn sort_cell(s: &Fnav, id: &'static str, label: &'static str, key: SortKey) -> E
         .center_y()
         .role("button")
         .label(format!("Sort by {label}"))
+        .help(format!("Sort by {label}"))
         .on_press(move |s: &mut Fnav| sort_by(s, key))
         .child(
             text(label)
@@ -195,13 +196,7 @@ fn entry_row(s: &Fnav, entry: &Entry, width: Width) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .pl(12.0)
-                .child(
-                    text(name)
-                        .truncate()
-                        .help_when_truncated(tip)
-                        .font(LIST_NAME)
-                        .color(TEXT),
-                )
+                .child(text(name).truncate().font(LIST_NAME).color(TEXT))
                 .children(
                     parent.map(|parent| text(parent).pl(10.0).truncate().font(META).color(MUTED)),
                 ),
@@ -237,6 +232,7 @@ fn entry_row(s: &Fnav, entry: &Entry, width: Width) -> El {
         .motion(tok::motion::SNAP)
         .role("button")
         .label(entry.name.clone())
+        .help(tip)
         .child(
             // The selection cue lands at once so keyboard repeat stays legible;
             // the row fill behind it eases on the row's spring.
