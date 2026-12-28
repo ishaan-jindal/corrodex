@@ -9,6 +9,9 @@ description = "A native file manager written in Rust with Rune."
 notify = "9.0.1"
 rune = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
 
+[profile.release]
+strip = true
+
 # `cargo deb` reads this: a Linux package with the binary, the launcher entry and the icon.
 [package.metadata.deb]
 maintainer = "Ishaan <ishaanjindal2006@gmail.com>"
