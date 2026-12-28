@@ -1,6 +1,7 @@
 //! Selection, navigation, clipboard, prompts and the keyboard map.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 #[cfg(all(unix, not(target_os = "macos")))]
 use std::collections::HashMap;
@@ -10,10 +11,10 @@ use std::sync::{Mutex, OnceLock};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::app::{
-    Clip, Fnav, Prompt, PromptKind, absolute, apply_settings, back, cycle_sort, flip_sort, forward,
+    Clip, Fnav, Prompt, TypeAhead, absolute, apply_settings, back, cycle_sort, flip_sort, forward,
     home, navigate, refresh, request_find, resolve_path, resort, toggle_folders_first, toggle_pin,
 };
-use crate::files::{self, Conflict, Op};
+use crate::files::{self, Conflict, Entry, Op};
 use crate::keymap::{Action, chord_of};
 
 pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
@@ -125,6 +126,7 @@ pub(crate) fn select_path(s: &mut Fnav, path: &Path) {
     if !s.rows().iter().any(|e| e.path == path) {
         return;
     }
+    s.typeahead = None;
     if s.held.shift {
         let rows = if s.search.text.is_empty() {
             &s.entries
@@ -144,6 +146,7 @@ pub(crate) fn select_path(s: &mut Fnav, path: &Path) {
 
 /// A secondary press: the row becomes the lead, joining the set only if it wasn't in it.
 pub(crate) fn focus_row(s: &mut Fnav, path: &Path) {
+    s.typeahead = None;
     s.selected.focus(path);
 }
 
@@ -578,20 +581,16 @@ pub(crate) fn copy_current_path(s: &Fnav, tx: &mut Tx) {
 
 // ── Prompts ───────────────────────────────────────────────────────────────────────────────────
 
-fn open_name_prompt(s: &mut Fnav, kind: PromptKind, initial: String) {
+fn name_edit(initial: String) -> TextEdit {
     let mut edit = TextEdit::new(initial);
     edit.anchor = 0;
     edit.focus = edit.text.len();
     edit.focused = true;
-    s.prompt = Some(Prompt {
-        kind,
-        edit,
-        targets: Vec::new(),
-    });
+    edit
 }
 
 pub(crate) fn new_folder(s: &mut Fnav) {
-    open_name_prompt(s, PromptKind::NewFolder, String::new());
+    s.prompt = Some(Prompt::NewFolder(name_edit(String::new())));
 }
 
 pub(crate) fn rename_selected(s: &mut Fnav) {
@@ -599,92 +598,156 @@ pub(crate) fn rename_selected(s: &mut Fnav) {
         return;
     };
     let name = entry.name.clone();
-    open_name_prompt(s, PromptKind::Rename, name);
+    s.prompt = Some(Prompt::Rename(name_edit(name)));
 }
 
 pub(crate) fn delete_selected(s: &mut Fnav) {
     if s.selected.is_empty() {
         return;
     }
-    let mut edit = TextEdit::new("");
-    edit.focused = false;
-    s.prompt = Some(Prompt {
-        kind: PromptKind::Delete,
-        edit,
-        targets: s.selected.paths().to_vec(),
-    });
+    s.prompt = Some(Prompt::Delete(s.selected.paths().to_vec()));
 }
 
 pub(crate) fn submit_prompt(s: &mut Fnav) {
     let Some(prompt) = s.prompt.take() else {
         return;
     };
-    match prompt.kind {
-        PromptKind::Delete => {
-            if prompt.targets.is_empty() {
+    match prompt {
+        Prompt::Delete(targets) => {
+            if targets.is_empty() {
                 return;
             }
             if let Some(clip) = &mut s.clip {
-                clip.paths.retain(|path| !prompt.targets.contains(path));
+                clip.paths.retain(|path| !targets.contains(path));
             }
             if s.clip.as_ref().is_some_and(|clip| clip.paths.is_empty()) {
                 s.clip = None;
             }
+            start_op(s, Op::Delete { paths: targets });
+        }
+        Prompt::Conflict(_) => paste_with(s, Conflict::Overwrite),
+        Prompt::NewFolder(edit) => {
+            let Some(name) = files::clean_name(&edit.text) else {
+                s.error = Some("Names can't be empty or contain / or \\".into());
+                s.prompt = Some(Prompt::NewFolder(edit));
+                return;
+            };
             start_op(
                 s,
-                Op::Delete {
-                    paths: prompt.targets,
+                Op::NewFolder {
+                    dir: s.dir.clone(),
+                    name,
                 },
             );
         }
-        PromptKind::Conflict => paste_with(s, Conflict::Overwrite),
-        PromptKind::NewFolder | PromptKind::Rename => {
-            let Some(name) = files::clean_name(&prompt.edit.text) else {
+        Prompt::Rename(edit) => {
+            let Some(name) = files::clean_name(&edit.text) else {
                 s.error = Some("Names can't be empty or contain / or \\".into());
-                s.prompt = Some(prompt);
+                s.prompt = Some(Prompt::Rename(edit));
                 return;
             };
-            match prompt.kind {
-                PromptKind::NewFolder => {
-                    start_op(
-                        s,
-                        Op::NewFolder {
-                            dir: s.dir.clone(),
-                            name,
-                        },
-                    );
-                }
-                PromptKind::Rename => {
-                    let Some(entry) = s.selected_entry() else {
-                        return;
-                    };
-                    if entry.name == name {
-                        return;
-                    }
-                    let from = entry.path.clone();
-                    if s.clip
-                        .as_ref()
-                        .is_some_and(|clip| clip.paths.contains(&from))
-                    {
-                        s.clip = None;
-                    }
-                    let to = s.dir.join(&name);
-                    start_op(s, Op::Rename { from, to });
-                }
-                PromptKind::Delete | PromptKind::Conflict | PromptKind::ResetSettings => {
-                    unreachable!()
-                }
+            let Some(entry) = s.selected_entry() else {
+                return;
+            };
+            if entry.name == name {
+                return;
             }
+            let from = entry.path.clone();
+            if s.clip
+                .as_ref()
+                .is_some_and(|clip| clip.paths.contains(&from))
+            {
+                s.clip = None;
+            }
+            let to = s.dir.join(&name);
+            start_op(s, Op::Rename { from, to });
         }
-        PromptKind::ResetSettings => reset_all(s),
+        Prompt::ResetSettings => reset_all(s),
     }
 }
 
 // ── Keyboard ─────────────────────────────────────────────────────────────────────────────────
 
+const TYPEAHEAD_TIMEOUT: Duration = Duration::from_secs(1);
+
+fn typeahead_target(
+    rows: &[Entry],
+    current: Option<&Path>,
+    prefix: &str,
+    continuing: bool,
+) -> Option<PathBuf> {
+    if prefix.is_empty() || rows.is_empty() {
+        return None;
+    }
+    let prefix = prefix.to_lowercase();
+    let matches = |entry: &Entry| entry.name.to_lowercase().starts_with(&prefix);
+    let current_index = current.and_then(|path| rows.iter().position(|e| e.path == path));
+    if continuing
+        && let Some(index) = current_index
+        && matches(&rows[index])
+    {
+        return Some(rows[index].path.clone());
+    }
+    let start = current_index.map_or(0, |index| (index + 1) % rows.len());
+    (0..rows.len())
+        .map(|offset| &rows[(start + offset) % rows.len()])
+        .find(|entry| matches(entry))
+        .map(|entry| entry.path.clone())
+}
+
+fn typeahead_active(s: &Fnav, now: Instant) -> bool {
+    s.typeahead
+        .as_ref()
+        .is_some_and(|typeahead| now.saturating_duration_since(typeahead.at) <= TYPEAHEAD_TIMEOUT)
+}
+
+fn typeahead_text(text: &str) -> Option<String> {
+    let cleaned: String = text.chars().filter(|c| !c.is_control()).collect();
+    (!cleaned.is_empty()).then(|| cleaned.to_lowercase())
+}
+
+fn type_ahead(s: &mut Fnav, text: &str, tx: &mut Tx) {
+    let now = Instant::now();
+    let continuing = typeahead_active(s, now);
+    let prefix = match &s.typeahead {
+        Some(typeahead) if continuing => format!("{}{text}", typeahead.prefix),
+        _ => text.to_owned(),
+    };
+    let target = typeahead_target(s.rows(), s.selected.lead(), &prefix, continuing);
+    if let Some(path) = target {
+        s.selected.select(path);
+        reveal_selected(s, tx);
+    }
+    s.typeahead = Some(TypeAhead { prefix, at: now });
+}
+
+fn backspace_type_ahead(s: &mut Fnav, tx: &mut Tx) {
+    let Some(typeahead) = s.typeahead.as_mut() else {
+        return;
+    };
+    typeahead.prefix.pop();
+    if typeahead.prefix.is_empty() {
+        s.typeahead = None;
+        return;
+    }
+    typeahead.at = Instant::now();
+    let prefix = typeahead.prefix.clone();
+    let target = typeahead_target(s.rows(), s.selected.lead(), &prefix, true);
+    if let Some(path) = target {
+        s.selected.select(path);
+        reveal_selected(s, tx);
+    }
+}
+
 pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // A press reads the modifiers the last key event reported.
     s.held = ev.mods;
+    let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.logo;
+    let typeahead_input = plain && matches!(ev.key, Key::Text(_) | Key::Backspace);
+    // A bare modifier press reports a key event but leaves type-ahead alone: Shift types capitals.
+    if !matches!(ev.key, Key::Modifier { .. }) && !typeahead_input {
+        s.typeahead = None;
+    }
     if s.menu.is_some() {
         if ev.key == Key::Escape {
             s.menu = None;
@@ -707,16 +770,34 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // A focused address field keeps its typing: only its own shortcut runs.
     if s.address.focused {
         if action == Some(Action::Address) {
+            s.typeahead = None;
             focus_address(s);
             return true;
         }
         return false;
     }
-    let Some(action) = action else {
-        return false;
-    };
-    action.run(s, tx);
-    true
+    if !s.search.focused && plain && ev.key == Key::Backspace {
+        if typeahead_active(s, Instant::now()) {
+            backspace_type_ahead(s, tx);
+            return true;
+        }
+        s.typeahead = None;
+    }
+    if let Some(action) = action {
+        s.typeahead = None;
+        action.run(s, tx);
+        return true;
+    }
+    if !s.search.focused && plain {
+        if let Key::Text(text) = &ev.key {
+            if let Some(text) = typeahead_text(text) {
+                type_ahead(s, &text, tx);
+                return true;
+            }
+            return false;
+        }
+    }
+    false
 }
 
 /// The keys the settings dialog takes: Escape backs out one level at a time, capture mode

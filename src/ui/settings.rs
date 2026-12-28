@@ -2,12 +2,12 @@
 //! modal. Changes apply as they are made; there is no Save.
 
 use rune::tok;
-use rune::{Color, El, ScrollSpec, TextEdit, Transition, col, el, icon, row, text};
+use rune::{Color, El, ScrollSpec, Transition, col, el, icon, row, text};
 
 use crate::actions::toggle_hidden;
 use crate::actions::{begin_capture, reset_action, reset_scale, scale_by, unbind_action};
 use crate::app::{
-    Fnav, Prompt, PromptKind, SettingsTab, SettingsView, SortDir, SortKey, resort, sort_by,
+    Fnav, Prompt, SettingsTab, SettingsView, SortDir, SortKey, resort, sort_by,
     toggle_folders_first,
 };
 use crate::keymap::Action;
@@ -457,11 +457,5 @@ fn set_sort_dir(s: &mut Fnav, index: usize) {
 
 /// The reset-all confirmation, as the prompt modal so it layers over this dialog.
 fn confirm_reset(s: &mut Fnav) {
-    let mut edit = TextEdit::new("");
-    edit.focused = false;
-    s.prompt = Some(Prompt {
-        kind: PromptKind::ResetSettings,
-        edit,
-        targets: Vec::new(),
-    });
+    s.prompt = Some(Prompt::ResetSettings);
 }

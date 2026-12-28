@@ -1,7 +1,7 @@
 //! Runtime and state tests for the window, its keys, menus and prompts.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use rune::{Chord, Env, Key, KeyEvent, Mods, Runtime};
 
@@ -13,10 +13,10 @@ use crate::actions::{
 #[cfg(unix)]
 use crate::actions::{terminal_cache_key, terminal_entry, terminal_in};
 use crate::app::{
-    Clip, Fnav, PromptKind, SettingsTab, SettingsView, SidebarTab, SizeState, Sort, SortDir,
-    SortKey, absolute, apply_listing, apply_op_done, apply_settings, back, ensure_sizes, forward,
-    land_find, land_size, navigate, needs_size, persist_state, places_in, record_visit, refresh,
-    request_find, resolve_path, resort, settings_dirty, sort_by, toggle_folders_first,
+    Clip, Fnav, Prompt, SettingsTab, SettingsView, SidebarTab, SizeState, Sort, SortDir, SortKey,
+    absolute, apply_listing, apply_op_done, apply_settings, back, ensure_sizes, forward, land_find,
+    land_size, navigate, needs_size, persist_state, places_in, record_visit, refresh, request_find,
+    resolve_path, resort, settings_dirty, sort_by, toggle_folders_first,
 };
 use crate::files::{DirStats, Entry, Listing, OpDone, SortOrder};
 use crate::keymap::Action;
@@ -160,6 +160,16 @@ fn click(rt: &mut Runtime<Fnav>, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.0);
+}
+
+fn a11y_disabled(rt: &Runtime<Fnav>, key: &str) -> bool {
+    let tree = rt.accessibility_tree();
+    let node = tree
+        .nodes
+        .iter()
+        .find_map(|(_, node)| (node.author_id() == Some(key)).then_some(node))
+        .unwrap_or_else(|| panic!("{key} is missing from the accessibility tree"));
+    node.is_disabled()
 }
 
 #[test]
@@ -771,8 +781,11 @@ fn a_multi_selection_copies_and_deletes_together() {
 
     delete_selected(&mut s);
     let prompt = s.prompt.as_ref().expect("a delete prompt");
-    assert_eq!(prompt.targets, vec![dir.join("a.txt"), dir.join("c.txt")]);
-    assert!(delete_body(&s, prompt).contains("2 items"));
+    let Prompt::Delete(targets) = prompt else {
+        panic!("a delete prompt")
+    };
+    assert_eq!(targets, &vec![dir.join("a.txt"), dir.join("c.txt")]);
+    assert!(delete_body(&s, targets).contains("2 items"));
 }
 
 #[test]
@@ -820,8 +833,10 @@ fn f2_prefills_the_rename_prompt_with_the_selected_name() {
 
     press(&mut rt, Key::Function(2));
     let prompt = rt.state.prompt.as_ref().expect("a rename prompt");
-    assert!(matches!(prompt.kind, PromptKind::Rename));
-    assert_eq!(prompt.edit.text, "b.txt");
+    let Prompt::Rename(edit) = prompt else {
+        panic!("a rename prompt")
+    };
+    assert_eq!(edit.text, "b.txt");
 
     press(&mut rt, Key::Escape);
     assert!(rt.state.prompt.is_none());
@@ -844,8 +859,10 @@ fn cmd_shift_n_opens_an_empty_new_folder_prompt() {
     rt.frame(0.0);
 
     let prompt = rt.state.prompt.as_ref().expect("a new folder prompt");
-    assert!(matches!(prompt.kind, PromptKind::NewFolder));
-    assert!(prompt.edit.text.is_empty());
+    let Prompt::NewFolder(edit) = prompt else {
+        panic!("a new folder prompt")
+    };
+    assert!(edit.text.is_empty());
 }
 
 #[test]
@@ -860,8 +877,10 @@ fn delete_asks_to_confirm_the_selected_path_and_escape_cancels() {
 
     press(&mut rt, Key::Delete);
     let prompt = rt.state.prompt.as_ref().expect("a delete prompt");
-    assert!(matches!(prompt.kind, PromptKind::Delete));
-    assert_eq!(prompt.targets, vec![dir.join("a.txt")]);
+    let Prompt::Delete(targets) = prompt else {
+        panic!("a delete prompt")
+    };
+    assert_eq!(targets, &vec![dir.join("a.txt")]);
 
     press(&mut rt, Key::Escape);
     assert!(rt.state.prompt.is_none());
@@ -922,7 +941,7 @@ fn row_menu_copy_and_cut_fill_the_clipboard() {
 }
 
 #[test]
-fn the_empty_space_menu_offers_paste_only_with_a_clipboard() {
+fn the_empty_space_menu_shows_paste_disabled_without_a_clipboard() {
     let dir = PathBuf::from("/corrodex/a");
     let mut rt = runtime(fnav(
         dir.clone(),
@@ -940,8 +959,16 @@ fn the_empty_space_menu_offers_paste_only_with_a_clipboard() {
             .as_ref()
             .is_some_and(|menu| menu.target.is_none())
     );
-    assert!(rt.find("menu-paste").is_none());
+    assert!(rt.find("menu-paste").is_some());
+    assert!(a11y_disabled(&rt, "menu-paste"));
+    click(&mut rt, "menu-paste");
+    assert!(
+        rt.state.menu.is_some(),
+        "a disabled item keeps the menu open"
+    );
+    assert!(!rt.state.op_pending);
     press(&mut rt, Key::Escape);
+    assert!(rt.state.menu.is_none());
 
     rt.update(|s, _| {
         s.clip = Some(Clip {
@@ -952,6 +979,63 @@ fn the_empty_space_menu_offers_paste_only_with_a_clipboard() {
     rt.frame(0.0);
     right_click_at(&mut rt, 400.0, 400.0);
     assert!(rt.find("menu-paste").is_some());
+    assert!(!a11y_disabled(&rt, "menu-paste"));
+    click(&mut rt, "menu-paste");
+    assert!(rt.state.menu.is_none());
+    assert!(rt.state.op_pending, "paste starts an operation");
+}
+
+#[test]
+fn the_row_menu_groups_actions_in_order() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir.clone(), vec![entry(&dir, "a.txt")]));
+
+    right_click(&mut rt, "entry-a.txt");
+    let ys: Vec<f32> = [
+        "menu-open",
+        "menu-pin",
+        "menu-rename",
+        "menu-cut",
+        "menu-copy",
+        "menu-copy-path",
+        "menu-delete",
+        "menu-settings",
+    ]
+    .into_iter()
+    .map(|key| rt.find(key).unwrap_or_else(|| panic!("missing {key}")).1)
+    .collect();
+    assert!(
+        ys.windows(2).all(|pair| pair[0] < pair[1]),
+        "row menu items out of order: {ys:?}"
+    );
+}
+
+#[test]
+fn the_background_menu_groups_actions_in_order() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir, Vec::new()));
+
+    right_click_at(&mut rt, 20.0, 20.0);
+    let ys: Vec<f32> = [
+        "menu-new-folder",
+        "menu-paste",
+        "menu-hidden",
+        "menu-refresh",
+        "menu-terminal",
+        "menu-sort-name",
+        "menu-sort-modified",
+        "menu-sort-size",
+        "menu-sort-created",
+        "menu-sort-folders",
+        "menu-settings",
+    ]
+    .into_iter()
+    .map(|key| rt.find(key).unwrap_or_else(|| panic!("missing {key}")).1)
+    .collect();
+    assert!(
+        ys.windows(2).all(|pair| pair[0] < pair[1]),
+        "background menu items out of order: {ys:?}"
+    );
 }
 
 #[test]
@@ -968,8 +1052,10 @@ fn menu_rename_targets_the_right_clicked_row() {
     click(&mut rt, "menu-rename");
 
     let prompt = rt.state.prompt.as_ref().expect("a rename prompt");
-    assert!(matches!(prompt.kind, PromptKind::Rename));
-    assert_eq!(prompt.edit.text, "a.txt");
+    let Prompt::Rename(edit) = prompt else {
+        panic!("a rename prompt")
+    };
+    assert_eq!(edit.text, "a.txt");
 }
 
 #[test]
@@ -1072,8 +1158,10 @@ fn right_click_on_empty_space_offers_and_creates_a_folder() {
 
     click(&mut rt, "menu-new-folder");
     assert!(rt.state.menu.is_none());
-    let prompt = rt.state.prompt.as_ref().expect("a new folder prompt");
-    assert!(matches!(prompt.kind, PromptKind::NewFolder));
+    assert!(matches!(
+        rt.state.prompt.as_ref(),
+        Some(Prompt::NewFolder(_))
+    ));
 }
 
 #[test]
@@ -1134,6 +1222,202 @@ fn enter_opens_a_folder_and_backspace_returns() {
     press(&mut rt, Key::Backspace);
     assert_eq!(rt.state.dir, dir);
     assert!(rt.state.loading);
+}
+
+#[test]
+fn typing_a_prefix_selects_the_next_matching_row_case_insensitively() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![
+            entry(&dir, "beta.txt"),
+            entry(&dir, "Alpha.txt"),
+            entry(&dir, "apricot"),
+            entry(&dir, "gamma"),
+        ],
+    );
+    state
+        .selected
+        .replace(vec![dir.join("beta.txt"), dir.join("gamma")]);
+    let mut rt = runtime(state);
+    let selected = |rt: &Runtime<Fnav>| rt.state.selected.paths().to_vec();
+
+    press(&mut rt, Key::Text("AL".into()));
+    assert_eq!(selected(&rt), vec![dir.join("Alpha.txt")]);
+
+    press(&mut rt, Key::Text("z".into()));
+    assert_eq!(selected(&rt), vec![dir.join("Alpha.txt")]);
+}
+
+#[test]
+fn extending_a_prefix_keeps_a_matching_row_selected() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![entry(&dir, "alpha"), entry(&dir, "albert")],
+    ));
+
+    press(&mut rt, Key::Text("a".into()));
+    assert_eq!(rt.state.selected.lead(), Some(dir.join("alpha").as_path()));
+    press(&mut rt, Key::Text("l".into()));
+    assert_eq!(
+        rt.state.selected.lead(),
+        Some(dir.join("alpha").as_path()),
+        "a continuing prefix keeps the current match instead of jumping to albert"
+    );
+}
+
+#[test]
+fn backspace_shortens_an_active_prefix_without_going_up() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![entry(&dir, "alpha"), entry(&dir, "apricot")],
+    ));
+
+    press(&mut rt, Key::Text("ap".into()));
+    assert_eq!(
+        rt.state.selected.lead(),
+        Some(dir.join("apricot").as_path())
+    );
+
+    press(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.dir, dir);
+    assert_eq!(
+        rt.state.selected.lead(),
+        Some(dir.join("apricot").as_path())
+    );
+    assert_eq!(rt.state.typeahead.as_ref().unwrap().prefix, "a");
+
+    press(&mut rt, Key::Text("l".into()));
+    assert_eq!(rt.state.selected.lead(), Some(dir.join("alpha").as_path()));
+    assert_eq!(rt.state.typeahead.as_ref().unwrap().prefix, "al");
+
+    press(&mut rt, Key::Backspace);
+    press(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.dir, dir);
+    assert!(rt.state.typeahead.is_none());
+}
+
+#[test]
+fn a_stale_prefix_starts_a_fresh_query() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![
+            entry(&dir, "alpha"),
+            entry(&dir, "apricot"),
+            entry(&dir, "banana"),
+        ],
+    ));
+
+    press(&mut rt, Key::Text("ap".into()));
+    assert_eq!(
+        rt.state.selected.lead(),
+        Some(dir.join("apricot").as_path())
+    );
+
+    rt.update(|s, _| {
+        let typeahead = s.typeahead.as_mut().expect("an active prefix");
+        typeahead.at = Instant::now() - Duration::from_secs(2);
+    });
+    rt.frame(0.0);
+
+    press(&mut rt, Key::Text("a".into()));
+    assert_eq!(rt.state.selected.lead(), Some(dir.join("alpha").as_path()));
+    assert_eq!(rt.state.typeahead.as_ref().unwrap().prefix, "a");
+}
+
+#[test]
+fn an_expired_prefix_does_not_swallow_backspace() {
+    let dir = PathBuf::from("/corrodex/a");
+    let parent = PathBuf::from("/corrodex");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![entry(&dir, "alpha"), entry(&dir, "apricot")],
+    ));
+
+    press(&mut rt, Key::Text("ap".into()));
+    rt.update(|s, _| {
+        let typeahead = s.typeahead.as_mut().expect("an active prefix");
+        typeahead.at = Instant::now() - Duration::from_secs(2);
+    });
+    rt.frame(0.0);
+
+    press(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.dir, parent);
+    assert!(rt.state.typeahead.is_none());
+}
+
+#[test]
+fn typeahead_wraps_and_matches_search_hits() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "other.txt")]);
+    state.search.text = "a".into();
+    state.hits = vec![entry(&dir, "alpha.txt"), entry(&dir, "apricot")];
+    state.selected.select(dir.join("apricot"));
+    let mut rt = runtime(state);
+
+    press(&mut rt, Key::Text("a".into()));
+    assert_eq!(
+        rt.state.selected.lead(),
+        Some(dir.join("alpha.txt").as_path()),
+        "a fresh query wraps from the last row to an earlier hit"
+    );
+
+    press(&mut rt, Key::Text("p".into()));
+    assert_eq!(
+        rt.state.selected.lead(),
+        Some(dir.join("apricot").as_path()),
+        "continuing flow selects among the hits"
+    );
+    assert_eq!(rt.state.search.text, "a");
+}
+
+#[test]
+fn non_text_keys_actions_and_clicks_clear_the_type_ahead_prefix() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(
+        dir.clone(),
+        vec![
+            entry(&dir, "alpha"),
+            entry(&dir, "apricot"),
+            entry(&dir, "banana"),
+        ],
+    ));
+
+    press(&mut rt, Key::Text("a".into()));
+    assert!(rt.state.typeahead.is_some());
+    press(&mut rt, Key::Down);
+    assert!(rt.state.typeahead.is_none());
+
+    press(&mut rt, Key::Text("b".into()));
+    assert!(rt.state.typeahead.is_some());
+    press(&mut rt, Key::Command('a'));
+    assert!(rt.state.typeahead.is_none());
+
+    press(&mut rt, Key::Text("a".into()));
+    assert!(rt.state.typeahead.is_some());
+    click(&mut rt, "entry-banana");
+    assert!(rt.state.typeahead.is_none());
+
+    press(&mut rt, Key::Text("a".into()));
+    right_click(&mut rt, "entry-alpha");
+    assert!(rt.state.typeahead.is_none());
+    press(&mut rt, Key::Escape);
+}
+
+#[test]
+fn typing_in_the_focused_search_field_does_not_start_type_ahead() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "alpha"), entry(&dir, "beta")]);
+    state.search.focused = true;
+    let mut rt = runtime(state);
+
+    press(&mut rt, Key::Text("be".into()));
+    assert_eq!(rt.state.search.text, "be");
+    assert!(rt.state.typeahead.is_none());
+    assert!(rt.state.selected.is_empty());
 }
 
 #[test]
@@ -1373,8 +1657,10 @@ fn paste_conflicts_open_a_prompt_and_keep_the_clipboard() {
     apply_op_done(&mut s, done);
 
     let prompt = s.prompt.as_ref().expect("a conflict prompt");
-    assert!(matches!(prompt.kind, PromptKind::Conflict));
-    assert_eq!(prompt.targets, vec![dir.join("a.txt"), dir.join("b.txt")]);
+    let Prompt::Conflict(targets) = prompt else {
+        panic!("a conflict prompt")
+    };
+    assert_eq!(targets, &vec![dir.join("a.txt"), dir.join("b.txt")]);
     assert!(s.clip.is_some());
     assert!(s.error.is_none());
     assert!(!s.op_pending);
@@ -1430,12 +1716,17 @@ fn invalid_rename_keeps_the_prompt_open() {
     s.selected.select(dir.join("a.txt"));
 
     rename_selected(&mut s);
-    let prompt = s.prompt.as_mut().expect("a rename prompt");
-    prompt.edit.text = "a/b".into();
+    let Prompt::Rename(edit) = s.prompt.as_mut().expect("a rename prompt") else {
+        panic!("a rename prompt")
+    };
+    edit.text = "a/b".into();
     submit_prompt(&mut s);
 
     let prompt = s.prompt.as_ref().expect("the prompt stays open");
-    assert!(matches!(prompt.kind, PromptKind::Rename));
+    let Prompt::Rename(edit) = prompt else {
+        panic!("the prompt stays open")
+    };
+    assert_eq!(edit.text, "a/b");
     assert!(s.error.is_some());
     assert!(!s.op_pending);
 }
@@ -1450,8 +1741,10 @@ fn delete_prompt_targets_the_selected_path() {
     delete_selected(&mut s);
 
     let prompt = s.prompt.as_ref().expect("a delete prompt");
-    assert!(matches!(prompt.kind, PromptKind::Delete));
-    assert_eq!(prompt.targets, vec![target]);
+    let Prompt::Delete(targets) = prompt else {
+        panic!("a delete prompt")
+    };
+    assert_eq!(targets, &vec![target]);
 }
 
 #[test]
@@ -1760,14 +2053,45 @@ fn the_folder_menu_pins_and_unpins_the_folder() {
             ..entry(&dir, "sub")
         }],
     ));
+    let pin_label = |rt: &Runtime<Fnav>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("menu-pin"))
+            .and_then(|e| e.label)
+    };
 
     right_click(&mut rt, "entry-sub");
+    assert_eq!(pin_label(&rt).as_deref(), Some("Pin to sidebar"));
+    assert!(!a11y_disabled(&rt, "menu-pin"));
     click(&mut rt, "menu-pin");
     assert_eq!(rt.state.pinned, vec![sub.clone()]);
 
     right_click(&mut rt, "entry-sub");
+    assert_eq!(pin_label(&rt).as_deref(), Some("Unpin from sidebar"));
     click(&mut rt, "menu-pin");
     assert!(rt.state.pinned.is_empty());
+}
+
+#[test]
+fn the_file_menu_shows_pin_disabled_and_keeps_the_menu_open() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir.clone(), vec![entry(&dir, "a.txt")]));
+
+    right_click(&mut rt, "entry-a.txt");
+    let pin = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("menu-pin"))
+        .expect("the pin item");
+    assert_eq!(pin.label.as_deref(), Some("Pin to sidebar"));
+    assert!(a11y_disabled(&rt, "menu-pin"));
+
+    click(&mut rt, "menu-pin");
+    assert!(rt.state.pinned.is_empty());
+    assert!(
+        rt.state.menu.is_some(),
+        "a disabled item keeps the menu open"
+    );
 }
 
 #[test]
@@ -1890,8 +2214,11 @@ fn the_delete_copy_names_what_goes_and_how_much() {
     select_path(&mut s, &sub);
     delete_selected(&mut s);
     let prompt = s.prompt.as_ref().expect("a delete prompt");
+    let Prompt::Delete(targets) = prompt else {
+        panic!("a delete prompt")
+    };
     assert_eq!(
-        delete_body(&s, prompt),
+        delete_body(&s, targets),
         "This permanently removes the folder and its 14 items. It can't be undone."
     );
     s.prompt = None;
@@ -1899,8 +2226,11 @@ fn the_delete_copy_names_what_goes_and_how_much() {
     select_path(&mut s, &dir.join("a.txt"));
     delete_selected(&mut s);
     let prompt = s.prompt.as_ref().expect("a file delete prompt");
+    let Prompt::Delete(targets) = prompt else {
+        panic!("a file delete prompt")
+    };
     assert_eq!(
-        delete_body(&s, prompt),
+        delete_body(&s, targets),
         "This permanently removes the file. It can't be undone."
     );
 }
@@ -2469,11 +2799,7 @@ fn the_prompt_fits_a_narrow_window() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(dir, Vec::new());
     state.ui_percent = 200;
-    state.prompt = Some(crate::app::Prompt {
-        kind: PromptKind::NewFolder,
-        edit: rune::TextEdit::new(""),
-        targets: Vec::new(),
-    });
+    state.prompt = Some(Prompt::NewFolder(rune::TextEdit::new("")));
     let mut rt = runtime_at(state, (520.0, 400.0));
     rt.settle_all();
     rt.frame(0.0);
@@ -2525,11 +2851,7 @@ fn the_conflict_prompt_stays_reachable_at_the_zoomed_minimum_window() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(dir.clone(), Vec::new());
     state.ui_percent = 200;
-    state.prompt = Some(crate::app::Prompt {
-        kind: PromptKind::Conflict,
-        edit: rune::TextEdit::new(""),
-        targets: vec![dir.join("a.txt")],
-    });
+    state.prompt = Some(Prompt::Conflict(vec![dir.join("a.txt")]));
     let mut rt = runtime_at(state, (520.0, 400.0));
     rt.settle_all();
     rt.frame(0.0);
@@ -2663,11 +2985,7 @@ fn the_reset_confirm_takes_escape_before_the_dialog() {
     let dir = PathBuf::from("/corrodex/a");
     let mut rt = runtime(fnav(dir, Vec::new()));
     open_settings(&mut rt.state);
-    rt.state.prompt = Some(crate::app::Prompt {
-        kind: PromptKind::ResetSettings,
-        edit: rune::TextEdit::new(""),
-        targets: Vec::new(),
-    });
+    rt.state.prompt = Some(Prompt::ResetSettings);
     rt.frame(0.0);
     // A key turn lets the focus machine register the new modal.
     press(&mut rt, Key::Tab);
@@ -2676,4 +2994,51 @@ fn the_reset_confirm_takes_escape_before_the_dialog() {
 
     assert!(rt.state.prompt.is_none());
     assert!(rt.state.settings.is_some());
+}
+
+#[test]
+fn each_prompt_shows_its_own_title_and_actions() {
+    let dir = PathBuf::from("/corrodex/a");
+    let target = dir.join("a.txt");
+    let name = |text: &str| {
+        let mut edit = rune::TextEdit::new(text);
+        edit.focused = true;
+        edit
+    };
+    let cases = [
+        (Prompt::NewFolder(name("")), "New folder", "Create"),
+        (Prompt::Rename(name("a.txt")), "Rename", "Rename"),
+        (
+            Prompt::Delete(vec![target.clone()]),
+            "Delete permanently?",
+            "Delete",
+        ),
+        (
+            Prompt::Conflict(vec![target.clone()]),
+            "Replace existing items?",
+            "Overwrite",
+        ),
+        (Prompt::ResetSettings, "Reset all settings?", "Reset"),
+    ];
+
+    for (prompt, title, confirm) in cases {
+        let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+        state.prompt = Some(prompt);
+        let rt = runtime(state);
+
+        let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(texts.iter().any(|text| text == title), "{title}: {texts:?}");
+
+        let buttons: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.role == "button")
+            .filter_map(|e| e.label)
+            .collect();
+        assert!(
+            buttons.iter().any(|label| label == confirm),
+            "{confirm}: {buttons:?}"
+        );
+        assert!(buttons.iter().any(|label| label == "Cancel"), "{buttons:?}");
+    }
 }

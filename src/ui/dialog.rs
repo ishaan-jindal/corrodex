@@ -1,10 +1,14 @@
 //! The modal: a name prompt or a permanent delete to confirm.
 
+use std::path::PathBuf;
+
 use rune::tok;
-use rune::{Color, El, ScrollSpec, Transition, col, el, icon, oklch, row, text, text_input};
+use rune::{
+    Color, El, ScrollSpec, TextEdit, Transition, col, el, icon, oklch, row, text, text_input,
+};
 
 use crate::actions::{paste_with, submit_prompt};
-use crate::app::{Fnav, Prompt, PromptKind};
+use crate::app::{Fnav, Prompt};
 use crate::files::Conflict;
 use crate::ui::icons;
 use crate::ui::theme::{
@@ -26,23 +30,23 @@ pub(crate) fn prompt_scrim(s: &Fnav) -> Option<El> {
 
 pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
     let prompt = s.prompt.as_ref()?;
-    let (label, title, confirm) = match prompt.kind {
-        PromptKind::NewFolder => ("New folder".to_owned(), "New folder".to_owned(), "Create"),
-        PromptKind::Rename => ("Rename".to_owned(), "Rename".to_owned(), "Rename"),
-        PromptKind::Delete => (
-            match prompt.targets.len() {
-                1 => format!("Delete permanently: {}", target_name(prompt)),
+    let (label, title, confirm) = match prompt {
+        Prompt::NewFolder(_) => ("New folder".to_owned(), "New folder".to_owned(), "Create"),
+        Prompt::Rename(_) => ("Rename".to_owned(), "Rename".to_owned(), "Rename"),
+        Prompt::Delete(targets) => (
+            match targets.len() {
+                1 => format!("Delete permanently: {}", target_name(targets)),
                 count => format!("Delete permanently: {count} items"),
             },
             "Delete permanently?".to_owned(),
             "Delete",
         ),
-        PromptKind::Conflict => (
+        Prompt::Conflict(_) => (
             "Paste conflicts".to_owned(),
             "Replace existing items?".to_owned(),
             "Overwrite",
         ),
-        PromptKind::ResetSettings => (
+        Prompt::ResetSettings => (
             "Reset all settings".to_owned(),
             "Reset all settings?".to_owned(),
             "Reset",
@@ -63,17 +67,17 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
         .transition(Transition::scale(0.96).springs(tok::motion::pair::GLIDE))
         .child(text(title).font(DIALOG_TITLE).color(TEXT));
 
-    match prompt.kind {
-        PromptKind::Delete => {
+    match prompt {
+        Prompt::Delete(targets) => {
             sheet = sheet.child(
-                text(delete_body(s, prompt))
+                text(delete_body(s, targets))
                     .wrap()
                     .font(DIALOG_BODY)
                     .color(SECONDARY)
                     .mt(8.0),
             );
         }
-        PromptKind::ResetSettings => {
+        Prompt::ResetSettings => {
             sheet = sheet.child(
                 text("This restores defaults, including keybindings. Pins and recents are kept.")
                     .wrap()
@@ -82,18 +86,18 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
                     .mt(8.0),
             );
         }
-        PromptKind::Conflict => {
+        Prompt::Conflict(targets) => {
             sheet = sheet.child(
-                text(conflict_body(prompt))
+                text(conflict_body(targets))
                     .wrap()
                     .font(DIALOG_BODY)
                     .color(SECONDARY)
                     .mt(8.0),
             );
         }
-        PromptKind::NewFolder | PromptKind::Rename => {
+        Prompt::NewFolder(edit) | Prompt::Rename(edit) => {
             sheet = sheet.child(
-                text_input(&prompt.edit, DIALOG_BODY)
+                text_input(edit, DIALOG_BODY)
                     .key("prompt-input")
                     .single_line()
                     .w_full()
@@ -106,7 +110,7 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
                     .color(TEXT)
                     .label("Name")
                     .placeholder("Name", SECONDARY)
-                    .on_edit(|s: &mut Fnav| &mut s.prompt.as_mut().unwrap().edit)
+                    .on_edit(prompt_edit)
                     .on_submit(|s: &mut Fnav, _| submit_prompt(s)),
             );
         }
@@ -119,12 +123,13 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
         .mt(18.0)
         .flex_wrap()
         .child(cancel_button());
-    if prompt.kind == PromptKind::Conflict {
+    if matches!(prompt, Prompt::Conflict(_)) {
         buttons = buttons
             .child(choice_button("Skip", Conflict::Skip))
             .child(choice_button("Keep both", Conflict::KeepBoth));
     }
-    sheet = sheet.child(buttons.child(confirm_button(confirm, prompt.kind)));
+    let delete = matches!(prompt, Prompt::Delete(_));
+    sheet = sheet.child(buttons.child(confirm_button(confirm, delete)));
     if width == Width::Tiny {
         sheet = sheet.h_full().scroll(ScrollSpec {
             stick_bottom: false,
@@ -145,10 +150,16 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
     Some(layer.child(sheet))
 }
 
+fn prompt_edit(s: &mut Fnav) -> &mut TextEdit {
+    match s.prompt.as_mut().expect("the name prompt") {
+        Prompt::NewFolder(edit) | Prompt::Rename(edit) => edit,
+        _ => unreachable!("only name prompts have an input"),
+    }
+}
+
 /// The delete target's file name, for the prompt's label.
-fn target_name(prompt: &Prompt) -> String {
-    prompt
-        .targets
+fn target_name(targets: &[PathBuf]) -> String {
+    targets
         .first()
         .and_then(|target| target.file_name())
         .map(|name| name.to_string_lossy().into_owned())
@@ -156,14 +167,14 @@ fn target_name(prompt: &Prompt) -> String {
 }
 
 /// The delete copy: what goes, how much of it, and that it can't be undone.
-pub(crate) fn delete_body(s: &Fnav, prompt: &Prompt) -> String {
-    if prompt.targets.len() > 1 {
+pub(crate) fn delete_body(s: &Fnav, targets: &[PathBuf]) -> String {
+    if targets.len() > 1 {
         return format!(
             "This permanently removes {} items. It can't be undone.",
-            prompt.targets.len()
+            targets.len()
         );
     }
-    let target = prompt.targets.first().map(|target| target.as_path());
+    let target = targets.first().map(|target| target.as_path());
     let folder = target
         .and_then(|target| s.rows().iter().find(|entry| entry.path == target))
         .is_some_and(|entry| entry.dir);
@@ -182,8 +193,8 @@ pub(crate) fn delete_body(s: &Fnav, prompt: &Prompt) -> String {
     }
 }
 
-fn conflict_body(prompt: &Prompt) -> String {
-    match prompt.targets.len() {
+fn conflict_body(targets: &[PathBuf]) -> String {
+    match targets.len() {
         1 => "1 item already exists here. Overwrite it, skip it, or keep both.".to_owned(),
         count => {
             format!("{count} items already exist here. Overwrite them, skip them, or keep both.")
@@ -207,8 +218,7 @@ fn cancel_button() -> El {
 }
 
 /// The one solid control in the app: inverted white, so the default action reads at a glance.
-fn confirm_button(confirm: &'static str, kind: PromptKind) -> El {
-    let delete = kind == PromptKind::Delete;
+fn confirm_button(confirm: &'static str, delete: bool) -> El {
     let mut button = el()
         .h(36.0)
         .px(16.0)
