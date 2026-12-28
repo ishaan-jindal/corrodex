@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
 ### Added
 
 - Type-ahead selection in the listing: type a name prefix to jump to the
@@ -16,11 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Context menu actions are grouped by intent with icons, and unavailable
   actions stay visible but disabled so the menu no longer changes shape
   between targets.
+- Stable releases now publish to the Arch User Repository.
 
 ### Changed
 
 - Prompt state is modeled as one typed enum, so each prompt carries only the
   edit or targets it acts on.
+- Release binaries are stripped, cutting about 22% off the Linux binary size.
 
 ## [0.3.0] - 2026-12-23
 
