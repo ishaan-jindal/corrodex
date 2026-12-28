@@ -6,19 +6,21 @@ use std::time::{Duration, Instant, SystemTime};
 use rune::{Chord, Env, Key, KeyEvent, Mods, Runtime};
 
 use crate::actions::{
-    begin_capture, copy_selected, delete_selected, focus_address, last_open_failure, on_key,
-    open_plan, open_settings, pin_selected, rename_selected, reset_all, reset_scale, scale_by,
-    select_path, submit_address, submit_prompt,
+    begin_capture, copy_selected, create_link, delete_selected, focus_address, last_open_failure,
+    on_key, open_plan, open_settings, pin_selected, rename_selected, reset_all, reset_scale,
+    scale_by, select_path, submit_address, submit_prompt,
 };
 #[cfg(unix)]
 use crate::actions::{terminal_cache_key, terminal_entry, terminal_in};
 use crate::app::{
     Clip, Fnav, Prompt, SettingsTab, SettingsView, SidebarTab, SizeState, Sort, SortDir, SortKey,
-    absolute, apply_listing, apply_op_done, apply_settings, back, ensure_sizes, forward, land_find,
-    land_size, navigate, needs_size, persist_state, places_in, record_visit, refresh, request_find,
-    resolve_path, resort, settings_dirty, sort_by, toggle_folders_first,
+    absolute, apply_address_completion, apply_listing, apply_op_done, apply_settings, back,
+    ensure_sizes, forward, land_find, land_size, navigate, needs_size, persist_state, places_in,
+    record_visit, refresh, request_find, resort, settings_dirty, sort_by, toggle_folders_first,
 };
-use crate::files::{DirStats, Entry, Listing, OpDone, SortOrder};
+use crate::files::{
+    DirStats, Entry, LinkKind, Listing, OpDone, SortOrder, complete_address, resolve_path,
+};
 use crate::keymap::Action;
 use crate::settings::{Settings, Window};
 use crate::ui::dialog::delete_body;
@@ -159,6 +161,27 @@ fn click(rt: &mut Runtime<Fnav>, key: &str) {
     let (x, y) = rt.find(key).expect(key);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    rt.frame(0.0);
+}
+
+fn address_fixture(tag: &str) -> PathBuf {
+    let base = std::env::temp_dir().join(format!("corrodex-address-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("alpha")).unwrap();
+    std::fs::create_dir_all(base.join("alpine")).unwrap();
+    std::fs::write(base.join("alpha.txt"), b"x").unwrap();
+    std::fs::create_dir_all(base.join("beta")).unwrap();
+    base
+}
+
+fn land_address_completion(rt: &mut Runtime<Fnav>) {
+    let completion = complete_address(&rt.state.address.text, &rt.state.dir, &crate::app::home());
+    rt.update(|s, _| {
+        s.address_complete.cancel();
+        apply_address_completion(s, completion);
+    });
+    rt.settle_all();
+    rt.frame(0.0);
     rt.frame(0.0);
 }
 
@@ -540,6 +563,7 @@ fn the_background_menu_sorts_and_flips_the_direction() {
 
     // Near the top, so the whole menu (it grew with terminal and settings) is on the window.
     right_click_at(&mut rt, 20.0, 20.0);
+    click(&mut rt, "menu-sort");
     click(&mut rt, "menu-sort-size");
     assert_eq!(rt.state.sort.key, SortKey::Size);
     assert_eq!(rt.state.sort.dir, SortDir::Desc);
@@ -548,11 +572,13 @@ fn the_background_menu_sorts_and_flips_the_direction() {
 
     // Choosing the active key again flips it back.
     right_click_at(&mut rt, 20.0, 20.0);
+    click(&mut rt, "menu-sort");
     click(&mut rt, "menu-sort-size");
     assert_eq!(rt.state.sort.dir, SortDir::Asc);
     assert_eq!(rt.state.entries[0].name, "a.txt");
 
     right_click_at(&mut rt, 20.0, 20.0);
+    click(&mut rt, "menu-sort");
     click(&mut rt, "menu-sort-folders");
     assert!(!rt.state.sort.folders_first);
 }
@@ -918,6 +944,114 @@ fn row_menu_copy_path_copies_the_right_clicked_row() {
 }
 
 #[test]
+fn row_menu_opens_a_symbolic_link_prompt_for_the_right_clicked_file() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    state.selected.select(dir.join("b.txt"));
+    let mut rt = runtime(state);
+
+    right_click(&mut rt, "entry-a.txt");
+    assert!(rt.find("menu-link-symbolic").is_none());
+    click(&mut rt, "menu-links");
+    assert!(
+        rt.state.menu.is_some(),
+        "opening the submenu keeps the menu"
+    );
+    click(&mut rt, "menu-link-symbolic");
+
+    let prompt = rt.state.prompt.as_ref().expect("a link prompt");
+    let Prompt::Link { kind, source, edit } = prompt else {
+        panic!("a link prompt")
+    };
+    assert_eq!(*kind, LinkKind::Symbolic);
+    assert_eq!(source, &dir.join("a.txt"));
+    assert_eq!(edit.text, "a.txt symlink");
+    assert_eq!((edit.anchor, edit.focus), (0, edit.text.len()));
+    assert!(edit.focused);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts.iter().any(|text| text == "New symbolic link"),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn row_menu_opens_a_hard_link_prompt_for_the_right_clicked_file() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    state.selected.select(dir.join("b.txt"));
+    let mut rt = runtime(state);
+
+    right_click(&mut rt, "entry-a.txt");
+    click(&mut rt, "menu-links");
+    click(&mut rt, "menu-link-hard");
+
+    let prompt = rt.state.prompt.as_ref().expect("a link prompt");
+    let Prompt::Link { kind, source, edit } = prompt else {
+        panic!("a link prompt")
+    };
+    assert_eq!(*kind, LinkKind::Hard);
+    assert_eq!(source, &dir.join("a.txt"));
+    assert_eq!(edit.text, "a.txt hardlink");
+    assert_eq!((edit.anchor, edit.focus), (0, edit.text.len()));
+    assert!(edit.focused);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts.iter().any(|text| text == "New hard link"),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn folder_menu_disables_the_hard_link_but_keeps_the_symbolic_link() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![
+            entry(&dir, "a.txt"),
+            Entry {
+                dir: true,
+                ..entry(&dir, "sub")
+            },
+        ],
+    );
+    state.selected.select(dir.join("sub"));
+    let mut rt = runtime(state);
+
+    right_click(&mut rt, "entry-sub");
+    click(&mut rt, "menu-links");
+    assert!(rt.find("menu-link-symbolic").is_some());
+    assert!(rt.find("menu-link-hard").is_some());
+    assert!(!a11y_disabled(&rt, "menu-link-symbolic"));
+    assert!(a11y_disabled(&rt, "menu-link-hard"));
+
+    click(&mut rt, "menu-link-hard");
+    assert!(
+        rt.state.menu.is_some(),
+        "a disabled item keeps the menu open"
+    );
+    assert!(rt.state.prompt.is_none());
+
+    click(&mut rt, "menu-link-symbolic");
+    assert!(rt.state.menu.is_none());
+    let prompt = rt.state.prompt.as_ref().expect("a link prompt");
+    assert!(matches!(
+        prompt,
+        Prompt::Link {
+            kind: LinkKind::Symbolic,
+            source,
+            ..
+        } if source == &dir.join("sub")
+    ));
+}
+
+#[test]
 fn row_menu_copy_and_cut_fill_the_clipboard() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(
@@ -998,6 +1132,7 @@ fn the_row_menu_groups_actions_in_order() {
         "menu-cut",
         "menu-copy",
         "menu-copy-path",
+        "menu-links",
         "menu-delete",
         "menu-settings",
     ]
@@ -1022,11 +1157,7 @@ fn the_background_menu_groups_actions_in_order() {
         "menu-hidden",
         "menu-refresh",
         "menu-terminal",
-        "menu-sort-name",
-        "menu-sort-modified",
-        "menu-sort-size",
-        "menu-sort-created",
-        "menu-sort-folders",
+        "menu-sort",
         "menu-settings",
     ]
     .into_iter()
@@ -1035,6 +1166,35 @@ fn the_background_menu_groups_actions_in_order() {
     assert!(
         ys.windows(2).all(|pair| pair[0] < pair[1]),
         "background menu items out of order: {ys:?}"
+    );
+}
+
+#[test]
+fn the_sort_submenu_holds_the_sort_options_in_order() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(fnav(dir, Vec::new()));
+
+    right_click_at(&mut rt, 20.0, 20.0);
+    assert!(rt.find("menu-sort-name").is_none());
+    click(&mut rt, "menu-sort");
+    assert!(
+        rt.state.menu.is_some(),
+        "opening the submenu keeps the menu"
+    );
+    assert!(rt.find("context-sort").is_some());
+    let ys: Vec<f32> = [
+        "menu-sort-name",
+        "menu-sort-modified",
+        "menu-sort-size",
+        "menu-sort-created",
+        "menu-sort-folders",
+    ]
+    .into_iter()
+    .map(|key| rt.find(key).unwrap_or_else(|| panic!("missing {key}")).1)
+    .collect();
+    assert!(
+        ys.windows(2).all(|pair| pair[0] < pair[1]),
+        "sort submenu items out of order: {ys:?}"
     );
 }
 
@@ -1732,6 +1892,50 @@ fn invalid_rename_keeps_the_prompt_open() {
 }
 
 #[test]
+fn invalid_link_name_keeps_the_prompt_open() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    create_link(&mut s, &dir.join("a.txt"), LinkKind::Hard);
+    let Prompt::Link { edit, .. } = s.prompt.as_mut().expect("a link prompt") else {
+        panic!("a link prompt")
+    };
+    edit.text = "a/b".into();
+    edit.anchor = 1;
+    edit.focus = 3;
+    submit_prompt(&mut s);
+
+    let prompt = s.prompt.as_ref().expect("the prompt stays open");
+    let Prompt::Link { kind, source, edit } = prompt else {
+        panic!("the prompt stays open")
+    };
+    assert_eq!(*kind, LinkKind::Hard);
+    assert_eq!(source, &dir.join("a.txt"));
+    assert_eq!(edit.text, "a/b");
+    assert_eq!((edit.anchor, edit.focus), (1, 3));
+    assert_eq!(
+        s.error.as_deref(),
+        Some("Names can't be empty or contain / or \\")
+    );
+    assert!(!s.op_pending);
+}
+
+#[test]
+fn valid_link_prompt_starts_the_link_operation() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    create_link(&mut s, &dir.join("a.txt"), LinkKind::Symbolic);
+    let Prompt::Link { edit, .. } = s.prompt.as_mut().expect("a link prompt") else {
+        panic!("a link prompt")
+    };
+    edit.text = "a-link".into();
+    submit_prompt(&mut s);
+
+    assert!(s.prompt.is_none());
+    assert!(s.error.is_none());
+    assert!(s.op_pending, "the link operation starts");
+}
+
+#[test]
 fn delete_prompt_targets_the_selected_path() {
     let dir = PathBuf::from("/corrodex/a");
     let target = dir.join("a.txt");
@@ -1961,6 +2165,236 @@ fn address_enter_navigates_and_escape_cancels() {
     // Escape puts the folder back in the field.
     assert_eq!(rt.state.address.text, rt.state.dir.display().to_string());
 
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn typing_in_a_focused_address_field_shows_matching_suggestions() {
+    let base = address_fixture("complete-typing");
+    let mut rt = runtime(fnav(base.clone(), Vec::new()));
+    press(&mut rt, Key::Command('l'));
+    assert!(rt.state.address.focused);
+
+    press(&mut rt, Key::Text("al".into()));
+    assert_eq!(rt.state.address.text, "al");
+    land_address_completion(&mut rt);
+
+    assert!(rt.find("address-suggestions").is_some());
+    let (field, _) = rt.presented("address-field").expect("address field");
+    let (panel, _) = rt.presented("address-suggestions").expect("suggestions");
+    assert!((panel[2] - field[2]).abs() <= 0.5, "{panel:?} vs {field:?}");
+    assert!(panel[1] >= field[1] + field[3], "{panel:?} vs {field:?}");
+    let alpha = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("address-suggestion-alpha"))
+        .expect("alpha suggestion");
+    assert_eq!(alpha.label.as_deref(), Some("alpha"));
+    assert_eq!(alpha.role, "option");
+    assert!(rt.find("address-suggestion-alpine").is_some());
+    assert!(rt.find("address-suggestion-alpha.txt").is_some());
+    let menu = rt.state.address_menu.as_ref().expect("address menu");
+    let names: Vec<&str> = menu.candidates.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["alpha", "alpine", "alpha.txt"]);
+    assert!(menu.candidates[0].dir);
+    assert!(menu.candidates[1].dir);
+    assert!(!menu.candidates[2].dir);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn address_arrows_select_suggestions_and_tab_accepts_a_folder() {
+    let base = address_fixture("complete-keys");
+    let mut rt = runtime(fnav(base.clone(), Vec::new()));
+    press(&mut rt, Key::Command('l'));
+    press(&mut rt, Key::Text("al".into()));
+    land_address_completion(&mut rt);
+    let selected = |rt: &Runtime<Fnav>| rt.state.address_menu.as_ref().map(|menu| menu.selected);
+    assert_eq!(selected(&rt), Some(0));
+
+    press(&mut rt, Key::Down);
+    assert_eq!(selected(&rt), Some(1));
+    press(&mut rt, Key::Up);
+    assert_eq!(selected(&rt), Some(0));
+    press(&mut rt, Key::Up);
+    assert_eq!(selected(&rt), Some(2));
+    press(&mut rt, Key::Down);
+    assert_eq!(selected(&rt), Some(0));
+    press(&mut rt, Key::Down);
+    assert_eq!(selected(&rt), Some(1));
+    press(&mut rt, Key::Tab);
+
+    assert_eq!(rt.state.address.text, "alpine/");
+    assert!(rt.state.address.focused);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("address") && e.focused)
+    );
+    assert_eq!(
+        (rt.state.address.anchor, rt.state.address.focus),
+        (rt.state.address.text.len(), rt.state.address.text.len())
+    );
+    assert!(rt.state.address_menu.is_none());
+    assert!(rt.find("address-suggestions").is_none());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn clicking_an_address_suggestion_accepts_it_and_keeps_focus() {
+    let base = address_fixture("complete-click");
+    let mut rt = runtime(fnav(base.clone(), Vec::new()));
+    press(&mut rt, Key::Command('l'));
+    press(&mut rt, Key::Text("al".into()));
+    land_address_completion(&mut rt);
+
+    click(&mut rt, "address-suggestion-alpine");
+
+    assert_eq!(rt.state.address.text, "alpine/");
+    assert!(rt.state.address.focused);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("address") && e.focused)
+    );
+    assert_eq!(
+        (rt.state.address.anchor, rt.state.address.focus),
+        (rt.state.address.text.len(), rt.state.address.text.len())
+    );
+    assert!(rt.state.address_menu.is_none());
+    assert!(rt.find("address-suggestions").is_none());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn enter_on_a_half_typed_address_opens_the_selected_folder() {
+    let base = address_fixture("complete-enter");
+    let mut rt = runtime(fnav(base.clone(), Vec::new()));
+    press(&mut rt, Key::Command('l'));
+    press(&mut rt, Key::Text("al".into()));
+    land_address_completion(&mut rt);
+
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Enter);
+
+    assert_eq!(
+        rt.state.dir,
+        std::fs::canonicalize(base.join("alpine")).unwrap()
+    );
+    assert!(!rt.state.address.focused);
+    assert!(rt.state.address_menu.is_none());
+    assert!(rt.state.error.is_none());
+    assert_eq!(rt.state.address.text, rt.state.dir.display().to_string());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn enter_on_a_selected_file_reports_not_a_folder() {
+    let base = address_fixture("complete-file");
+    let mut rt = runtime(fnav(base.clone(), Vec::new()));
+    press(&mut rt, Key::Command('l'));
+    press(&mut rt, Key::Text("alpha.".into()));
+    land_address_completion(&mut rt);
+    assert!(
+        rt.state
+            .address_menu
+            .as_ref()
+            .is_some_and(|menu| !menu.candidates[0].dir)
+    );
+
+    press(&mut rt, Key::Enter);
+
+    assert_eq!(rt.state.dir, base);
+    let error = rt.state.error.as_deref().expect("the error");
+    assert!(error.contains("not a folder"), "{error}");
+    assert!(
+        error.contains(&base.join("alpha.txt").display().to_string()),
+        "{error}"
+    );
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn entering_an_exact_folder_path_still_navigates() {
+    let base = address_fixture("complete-exact");
+    let mut rt = runtime(fnav(base.clone(), Vec::new()));
+    press(&mut rt, Key::Command('l'));
+    press(&mut rt, Key::Text("beta".into()));
+    land_address_completion(&mut rt);
+    assert!(rt.state.address_menu.is_some());
+
+    press(&mut rt, Key::Enter);
+
+    assert_eq!(
+        rt.state.dir,
+        std::fs::canonicalize(base.join("beta")).unwrap()
+    );
+    assert!(!rt.state.address.focused);
+    assert_eq!(rt.state.address.text, rt.state.dir.display().to_string());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn escape_restores_the_folder_path_and_clears_address_suggestions() {
+    let base = address_fixture("complete-escape");
+    let mut rt = runtime(fnav(base.clone(), Vec::new()));
+    press(&mut rt, Key::Command('l'));
+    press(&mut rt, Key::Text("al".into()));
+    land_address_completion(&mut rt);
+    assert!(rt.find("address-suggestions").is_some());
+
+    press(&mut rt, Key::Escape);
+
+    assert!(!rt.state.address.focused);
+    assert_eq!(rt.state.address.text, base.display().to_string());
+    assert!(rt.state.address_menu.is_none());
+    assert!(rt.find("address-suggestions").is_none());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn unfocusing_the_address_field_clears_suggestions() {
+    let base = address_fixture("complete-unfocused");
+    let mut rt = runtime(fnav(base.clone(), Vec::new()));
+    press(&mut rt, Key::Command('l'));
+    press(&mut rt, Key::Text("al".into()));
+    land_address_completion(&mut rt);
+    assert!(rt.find("address-suggestions").is_some());
+
+    rt.update(|s, _| s.address.focused = false);
+    rt.frame(0.0);
+
+    assert!(rt.state.address_menu.is_none());
+    assert!(rt.find("address-suggestions").is_none());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn changing_or_whitespace_address_input_leaves_no_stale_suggestions() {
+    let base = address_fixture("complete-stale");
+    let mut rt = runtime(fnav(base.clone(), Vec::new()));
+    press(&mut rt, Key::Command('l'));
+    press(&mut rt, Key::Text("al".into()));
+    land_address_completion(&mut rt);
+    assert!(rt.find("address-suggestion-alpha").is_some());
+
+    press(&mut rt, Key::Command('a'));
+    press(&mut rt, Key::Text("be".into()));
+    assert!(
+        !rt.state
+            .address_menu
+            .as_ref()
+            .is_some_and(|menu| menu.candidates.iter().any(|c| c.name == "alpha"))
+    );
+    land_address_completion(&mut rt);
+    assert!(rt.find("address-suggestion-beta").is_some());
+    assert!(rt.find("address-suggestion-alpha").is_none());
+
+    press(&mut rt, Key::Command('a'));
+    press(&mut rt, Key::Text("   ".into()));
+    land_address_completion(&mut rt);
+    assert!(rt.state.address_menu.is_none());
+    assert!(rt.find("address-suggestions").is_none());
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -3008,6 +3442,24 @@ fn each_prompt_shows_its_own_title_and_actions() {
     let cases = [
         (Prompt::NewFolder(name("")), "New folder", "Create"),
         (Prompt::Rename(name("a.txt")), "Rename", "Rename"),
+        (
+            Prompt::Link {
+                kind: LinkKind::Symbolic,
+                source: target.clone(),
+                edit: name("a.txt symlink"),
+            },
+            "New symbolic link",
+            "Create",
+        ),
+        (
+            Prompt::Link {
+                kind: LinkKind::Hard,
+                source: target.clone(),
+                edit: name("a.txt hardlink"),
+            },
+            "New hard link",
+            "Create",
+        ),
         (
             Prompt::Delete(vec![target.clone()]),
             "Delete permanently?",

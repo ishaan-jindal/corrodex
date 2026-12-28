@@ -399,6 +399,159 @@ pub fn find(root: PathBuf, query: &str, show_hidden: bool) -> Vec<Entry> {
     hits.into_iter().map(|(_, entry)| entry).collect()
 }
 
+/// A typed address as a path: `~` and `~/…` (or `~\…`) expand against `home`, and a relative
+/// path resolves against `base`, the folder it was typed in.
+pub fn resolve_path(raw: &str, base: &Path, home: &Path) -> PathBuf {
+    let raw = raw.trim();
+    let path = match raw.strip_prefix('~') {
+        Some("") => home.to_path_buf(),
+        Some(rest) if rest.starts_with('/') || rest.starts_with('\\') => {
+            home.join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(raw),
+    };
+    if path.is_absolute() {
+        path
+    } else {
+        base.join(path)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddressCandidate {
+    pub name: String,
+    pub path: PathBuf,
+    pub dir: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddressCompletion {
+    pub typed: String,
+    pub replace_from: usize,
+    pub candidates: Vec<AddressCandidate>,
+}
+
+const ADDRESS_LIMIT: usize = 50;
+
+fn is_separator(c: char) -> bool {
+    c == std::path::MAIN_SEPARATOR || (cfg!(windows) && c == '/')
+}
+
+/// Lists the matching children of the deepest existing directory named by `typed`, keeping the
+/// typed style (`~/…`, relative, absolute) through `replace_from`.
+pub fn complete_address(typed: &str, base: &Path, home: &Path) -> AddressCompletion {
+    let mut root = base.to_path_buf();
+    let mut body_start = 0usize;
+    if let Some(rest) = typed.strip_prefix('~') {
+        if rest.is_empty() || rest.chars().next().is_some_and(is_separator) {
+            root = home.to_path_buf();
+            body_start = 1;
+        }
+    } else if typed.starts_with(is_separator) {
+        root = PathBuf::from(std::path::MAIN_SEPARATOR.to_string());
+    }
+
+    let mut segments: Vec<(usize, &str)> = Vec::new();
+    let mut trailing_sep = false;
+    let mut i = body_start;
+    while i < typed.len() {
+        let c = typed[i..].chars().next().expect("char boundary");
+        if is_separator(c) {
+            i += c.len_utf8();
+            trailing_sep = true;
+            continue;
+        }
+        trailing_sep = false;
+        let start = i;
+        while i < typed.len() {
+            let c = typed[i..].chars().next().expect("char boundary");
+            if is_separator(c) {
+                break;
+            }
+            i += c.len_utf8();
+        }
+        segments.push((start, &typed[start..i]));
+    }
+
+    let (directory, partial, replace_from) = if typed.is_empty() {
+        (root, "", 0)
+    } else if typed == "~" {
+        (root, "", 1)
+    } else if trailing_sep {
+        let mut dir = root;
+        let mut missing = None;
+        for &(start, segment) in &segments {
+            let next = dir.join(segment);
+            if next.is_dir() {
+                dir = next;
+            } else {
+                missing = Some((segment, start));
+                break;
+            }
+        }
+        match missing {
+            Some((segment, start)) => (dir, segment, start),
+            None => (dir, "", typed.len()),
+        }
+    } else if let Some(&(last_start, last)) = segments.last() {
+        let mut dir = root;
+        let mut missing = None;
+        for &(start, segment) in &segments[..segments.len() - 1] {
+            let next = dir.join(segment);
+            if next.is_dir() {
+                dir = next;
+            } else {
+                missing = Some((segment, start));
+                break;
+            }
+        }
+        match missing {
+            Some((segment, start)) => (dir, segment, start),
+            None => (dir, last, last_start),
+        }
+    } else {
+        (root, "", typed.len())
+    };
+
+    let mut scored: Vec<(i32, AddressCandidate)> = Vec::new();
+    if let Ok(read) = fs::read_dir(&directory) {
+        for item in read.flatten() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') && !partial.starts_with('.') {
+                continue;
+            }
+            let Some(score) = fuzzy::score(partial, &name) else {
+                continue;
+            };
+            let path = item.path();
+            let meta = match item.file_type() {
+                Ok(kind) if kind.is_symlink() => fs::metadata(&path).ok(),
+                Ok(_) => item.metadata().ok(),
+                Err(_) => fs::metadata(&path).ok(),
+            };
+            scored.push((
+                score,
+                AddressCandidate {
+                    name,
+                    path,
+                    dir: meta.as_ref().is_some_and(|m| m.is_dir()),
+                },
+            ));
+        }
+    }
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| name_cmp(&a.1.name, &b.1.name))
+            .then_with(|| a.1.path.cmp(&b.1.path))
+    });
+    scored.truncate(ADDRESS_LIMIT);
+    AddressCompletion {
+        typed: typed.to_owned(),
+        replace_from,
+        candidates: scored.into_iter().map(|(_, candidate)| candidate).collect(),
+    }
+}
+
 /// A name typed for a new or renamed item, or `None` when it can't be a file name.
 pub fn clean_name(raw: &str) -> Option<String> {
     let name = raw.trim();
@@ -477,6 +630,12 @@ pub fn watch(dir: PathBuf, wake: impl Fn() + Send + 'static) -> notify::Result<W
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkKind {
+    Symbolic,
+    Hard,
+}
+
 /// One file operation, run off the UI thread.
 pub enum Op {
     NewFolder {
@@ -486,6 +645,11 @@ pub enum Op {
     Rename {
         from: PathBuf,
         to: PathBuf,
+    },
+    Link {
+        from: PathBuf,
+        to: PathBuf,
+        kind: LinkKind,
     },
     Delete {
         paths: Vec<PathBuf>,
@@ -536,6 +700,28 @@ pub fn run_op(op: Op) -> OpDone {
                     Err(e) => done(
                         Vec::new(),
                         Some(format!("Can't rename {}: {e}", from.display())),
+                    ),
+                }
+            }
+        }
+        Op::Link { from, to, kind } => {
+            if exists(&to) {
+                done(Vec::new(), Some(format!("{} already exists", to.display())))
+            } else if let Err(e) = fs::symlink_metadata(&from) {
+                done(
+                    Vec::new(),
+                    Some(format!("Can't create link {}: {e}", from.display())),
+                )
+            } else {
+                let result = match kind {
+                    LinkKind::Symbolic => symbolic_link(&from, &to),
+                    LinkKind::Hard => fs::hard_link(&from, &to),
+                };
+                match result {
+                    Ok(()) => done(vec![to], None),
+                    Err(e) => done(
+                        Vec::new(),
+                        Some(format!("Can't create link {}: {e}", to.display())),
                     ),
                 }
             }
@@ -691,6 +877,20 @@ fn free_name(path: &Path, folder: bool) -> PathBuf {
 
 fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
+}
+
+#[cfg(unix)]
+fn symbolic_link(from: &Path, to: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(from, to)
+}
+
+#[cfg(windows)]
+fn symbolic_link(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::metadata(from).is_ok_and(|meta| meta.is_dir()) {
+        std::os::windows::fs::symlink_dir(from, to)
+    } else {
+        std::os::windows::fs::symlink_file(from, to)
+    }
 }
 
 fn remove(path: &Path) -> io::Result<()> {
@@ -1014,6 +1214,126 @@ mod tests {
         });
         assert!(done.error.is_some());
         assert!(dir.join("alpha").is_dir());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symbolic_link_points_at_the_source_and_leaves_it_intact() {
+        let dir = temp_tree("link-symbolic");
+        let source = dir.join("b.txt");
+        let link = dir.join("b-link");
+
+        let done = run_op(Op::Link {
+            from: source.clone(),
+            to: link.clone(),
+            kind: LinkKind::Symbolic,
+        });
+
+        assert!(done.error.is_none(), "{:?}", done.error);
+        assert_eq!(done.select, vec![link.clone()]);
+        assert_eq!(fs::read_link(&link).unwrap(), source);
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&link).unwrap(), b"hello");
+        assert_eq!(fs::read(&source).unwrap(), b"hello");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hard_link_shares_the_source_file_contents() {
+        let dir = temp_tree("link-hard");
+        let source = dir.join("b.txt");
+        let link = dir.join("b-hard");
+
+        let done = run_op(Op::Link {
+            from: source.clone(),
+            to: link.clone(),
+            kind: LinkKind::Hard,
+        });
+
+        assert!(done.error.is_none(), "{:?}", done.error);
+        assert_eq!(done.select, vec![link.clone()]);
+        assert_eq!(fs::read(&link).unwrap(), b"hello");
+        fs::write(&link, b"changed").unwrap();
+        assert_eq!(fs::read(&source).unwrap(), b"changed");
+        assert!(
+            !fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn link_refuses_an_existing_target_for_both_kinds() {
+        let dir = temp_tree("link-exists");
+        let source = dir.join("b.txt");
+        for (kind, name) in [(LinkKind::Symbolic, "symbolic"), (LinkKind::Hard, "hard")] {
+            let target = dir.join(format!("taken-{name}.txt"));
+            let content = format!("keep-{name}");
+            fs::write(&target, &content).unwrap();
+
+            let done = run_op(Op::Link {
+                from: source.clone(),
+                to: target.clone(),
+                kind,
+            });
+
+            assert!(
+                done.error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("already exists")),
+                "{kind:?}: {:?}",
+                done.error
+            );
+            assert!(done.select.is_empty());
+            assert_eq!(fs::read(&target).unwrap(), content.as_bytes());
+            assert_eq!(fs::read(&source).unwrap(), b"hello");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn link_reports_a_missing_source_and_creates_nothing() {
+        let dir = temp_tree("link-missing");
+        let source = dir.join("gone.txt");
+        for (kind, name) in [(LinkKind::Symbolic, "symbolic"), (LinkKind::Hard, "hard")] {
+            let target = dir.join(format!("{name}-link"));
+
+            let done = run_op(Op::Link {
+                from: source.clone(),
+                to: target.clone(),
+                kind,
+            });
+
+            assert!(done.error.is_some(), "{kind:?}");
+            assert!(done.select.is_empty());
+            assert!(fs::symlink_metadata(&target).is_err(), "{kind:?}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hard_link_to_a_folder_reports_an_error_and_creates_nothing() {
+        let dir = temp_tree("link-hard-folder");
+        let target = dir.join("alpha-hard");
+
+        let done = run_op(Op::Link {
+            from: dir.join("alpha"),
+            to: target.clone(),
+            kind: LinkKind::Hard,
+        });
+
+        assert!(done.error.is_some());
+        assert!(done.select.is_empty());
+        assert!(fs::symlink_metadata(&target).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1416,6 +1736,211 @@ mod tests {
         assert!(done.error.is_none());
         assert!(fs::symlink_metadata(&link).is_err());
         assert_eq!(fs::read(dir.join("target.txt")).unwrap(), b"keep");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn complete_address_matches_names_fuzzily_with_folder_and_file_flags() {
+        let dir = temp_tree("complete-match");
+        let home = PathBuf::from("/home/none");
+
+        let done = complete_address("al", &dir, &home);
+        assert_eq!(done.typed, "al");
+        assert_eq!(done.replace_from, 0);
+        assert_eq!(done.candidates.len(), 1);
+        assert_eq!(done.candidates[0].name, "alpha");
+        assert!(done.candidates[0].dir);
+        assert_eq!(done.candidates[0].path, dir.join("alpha"));
+
+        let done = complete_address("txt", &dir, &home);
+        assert_eq!(done.candidates.len(), 1);
+        assert_eq!(done.candidates[0].name, "b.txt");
+        assert!(!done.candidates[0].dir);
+        assert_eq!(done.candidates[0].path, dir.join("b.txt"));
+
+        let done = complete_address("lph", &dir, &home);
+        assert_eq!(done.candidates[0].name, "alpha");
+
+        let done = complete_address("a", &dir, &home);
+        let names: Vec<&str> = done.candidates.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["alpha", "Beta"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn complete_address_preserves_relative_and_absolute_typed_styles() {
+        let base = temp_tree("complete-style");
+        fs::create_dir(base.join("alpha/apple")).unwrap();
+        fs::write(base.join("alpha/apple.txt"), b"x").unwrap();
+        let home = PathBuf::from("/home/none");
+
+        let typed = "alpha/ap";
+        let done = complete_address(typed, &base, &home);
+        assert_eq!(done.typed, typed);
+        assert_eq!(done.replace_from, "alpha/".len());
+        let names: Vec<&str> = done.candidates.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["apple", "apple.txt"]);
+        assert_eq!(
+            format!("{}{}", &typed[..done.replace_from], done.candidates[0].name),
+            "alpha/apple"
+        );
+
+        let typed = format!("{}/alpha/ap", base.display());
+        let done = complete_address(&typed, &base, &home);
+        assert_eq!(done.typed, typed);
+        assert_eq!(
+            &typed[..done.replace_from],
+            format!("{}/alpha/", base.display())
+        );
+        assert_eq!(done.candidates[0].path, base.join("alpha/apple"));
+        assert_eq!(
+            format!("{}{}", &typed[..done.replace_from], done.candidates[0].name),
+            format!("{}/alpha/apple", base.display())
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn complete_address_walks_to_the_deepest_existing_directory() {
+        let base = temp_tree("complete-walk");
+        let existing = base.join("existing");
+        fs::create_dir_all(existing.join("alpine/inner")).unwrap();
+        let home = PathBuf::from("/home/none");
+
+        let typed = format!("{}/existing/alpine", base.display());
+        let done = complete_address(&typed, &base, &home);
+        assert_eq!(&typed[done.replace_from..], "alpine");
+        assert_eq!(done.candidates[0].name, "alpine");
+        assert_eq!(done.candidates[0].path, existing.join("alpine"));
+
+        let typed = format!("{}/existing/alpine/", base.display());
+        let done = complete_address(&typed, &base, &home);
+        assert_eq!(done.replace_from, typed.len());
+        assert_eq!(done.candidates[0].name, "inner");
+
+        let typed = format!("{}/existing/al/foo", base.display());
+        let done = complete_address(&typed, &base, &home);
+        let start = typed.find("al/foo").unwrap();
+        assert_eq!(done.replace_from, start);
+        assert_eq!(&typed[done.replace_from..], "al/foo");
+        assert_eq!(done.candidates.len(), 1);
+        assert_eq!(done.candidates[0].name, "alpine");
+        assert_eq!(done.candidates[0].path, existing.join("alpine"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn complete_address_expands_tilde_against_home() {
+        let home = temp_tree("complete-home");
+        fs::create_dir_all(home.join("Dev")).unwrap();
+        let base = PathBuf::from("/elsewhere");
+
+        let done = complete_address("~/De", &base, &home);
+        assert_eq!(done.typed, "~/De");
+        assert_eq!(done.replace_from, 2);
+        assert_eq!(&"~/De"[..done.replace_from], "~/");
+        let candidate = done
+            .candidates
+            .iter()
+            .find(|candidate| candidate.name == "Dev")
+            .expect("Dev");
+        assert!(candidate.dir);
+        assert_eq!(candidate.path, home.join("Dev"));
+        assert_eq!(
+            format!("{}{}/", &"~/De"[..done.replace_from], candidate.name),
+            "~/Dev/"
+        );
+
+        let done = complete_address("~", &base, &home);
+        assert_eq!(done.replace_from, 1);
+        assert!(
+            done.candidates
+                .iter()
+                .any(|candidate| candidate.name == "Dev")
+        );
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn complete_address_lists_the_base_and_a_trailing_separator_directory() {
+        let base = temp_tree("complete-trail");
+        fs::create_dir_all(base.join("alpha/inner")).unwrap();
+        let home = PathBuf::from("/home/none");
+
+        let done = complete_address("", &base, &home);
+        assert_eq!(done.typed, "");
+        assert_eq!(done.replace_from, 0);
+        let names: Vec<&str> = done.candidates.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["alpha", "b.txt", "Beta"]);
+
+        let typed = format!("{}/alpha/", base.display());
+        let done = complete_address(&typed, &base, &home);
+        assert_eq!(done.replace_from, typed.len());
+        assert_eq!(done.candidates.len(), 1);
+        assert_eq!(done.candidates[0].name, "inner");
+        assert!(done.candidates[0].dir);
+        assert_eq!(done.candidates[0].path, base.join("alpha/inner"));
+
+        let typed = "alpha/";
+        let done = complete_address(typed, &base, &home);
+        assert_eq!(done.replace_from, typed.len());
+        assert_eq!(done.candidates[0].name, "inner");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn complete_address_hides_dotfiles_until_the_segment_starts_with_a_dot() {
+        let dir = temp_tree("complete-hidden");
+        let home = PathBuf::from("/home/none");
+
+        assert!(
+            !complete_address("", &dir, &home)
+                .candidates
+                .iter()
+                .any(|candidate| candidate.name == ".hidden")
+        );
+        let done = complete_address(".", &dir, &home);
+        assert!(
+            done.candidates
+                .iter()
+                .any(|candidate| candidate.name == ".hidden")
+        );
+        let done = complete_address(".h", &dir, &home);
+        assert_eq!(done.replace_from, 0);
+        assert_eq!(done.candidates[0].name, ".hidden");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn complete_address_flags_a_symlinked_folder_as_a_folder() {
+        let dir = temp_tree("complete-link");
+        std::os::unix::fs::symlink(dir.join("alpha"), dir.join("link")).unwrap();
+
+        let done = complete_address("li", &dir, &PathBuf::from("/home/none"));
+        let link = done
+            .candidates
+            .iter()
+            .find(|candidate| candidate.name == "link")
+            .expect("link");
+        assert!(link.dir);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn complete_address_returns_no_candidates_when_nothing_matches_or_the_folder_is_unreadable() {
+        let dir = temp_tree("complete-empty");
+        let home = PathBuf::from("/home/none");
+        assert!(complete_address("zzzzz", &dir, &home).candidates.is_empty());
+
+        let missing =
+            std::env::temp_dir().join(format!("corrodex-complete-missing-{}", std::process::id()));
+        assert!(complete_address("", &missing, &home).candidates.is_empty());
+        assert!(
+            complete_address("", &dir.join("b.txt"), &home)
+                .candidates
+                .is_empty()
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 }

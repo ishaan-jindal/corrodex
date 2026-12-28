@@ -28,6 +28,9 @@ pub(crate) fn view(s: &Fnav, cx: &mut Cx<Fnav>) -> El {
     let points = cx
         .layout_with("root", |rect| rect[2])
         .unwrap_or(theme::SIDEBAR_BREAKPOINT);
+    let address_width = cx
+        .layout_with("address-field", |rect| rect[2])
+        .unwrap_or(240.0);
     let width = theme::Width::of(points);
     let mode = sidebar::sidebar_mode(s.sidebar_prefers_full, points);
     let mut main = row().w_full().grow(1.0).min_h(0.0);
@@ -52,9 +55,12 @@ pub(crate) fn view(s: &Fnav, cx: &mut Cx<Fnav>) -> El {
         .child(main.child(list::body(s, width)))
         .child(el().h(1.0).w_full().fill(theme::SEPARATOR))
         .child(status::status_bar(s, width))
+        .children(toolbar::address_suggestions(s, address_width))
         .children(menu::menu_anchor(s))
         .children(menu::menu_scrim(s))
         .children(menu::context_menu(s))
+        .children(menu::links_submenu(s))
+        .children(menu::sort_submenu(s))
         .children(settings::settings_scrim(s))
         .children(settings::settings_sheet(s))
         .children(dialog::prompt_scrim(s))

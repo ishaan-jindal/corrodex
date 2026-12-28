@@ -9,7 +9,7 @@ use rune::{
 
 use crate::actions::{paste_with, submit_prompt};
 use crate::app::{Fnav, Prompt};
-use crate::files::Conflict;
+use crate::files::{Conflict, LinkKind};
 use crate::ui::icons;
 use crate::ui::theme::{
     BUTTON, CANCEL_BORDER, DIALOG_BODY, DIALOG_TITLE, FIELD_BG, FIELD_BORDER, MENU_BG, MENU_BORDER,
@@ -33,6 +33,13 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
     let (label, title, confirm) = match prompt {
         Prompt::NewFolder(_) => ("New folder".to_owned(), "New folder".to_owned(), "Create"),
         Prompt::Rename(_) => ("Rename".to_owned(), "Rename".to_owned(), "Rename"),
+        Prompt::Link { kind, .. } => {
+            let title = match kind {
+                LinkKind::Symbolic => "New symbolic link",
+                LinkKind::Hard => "New hard link",
+            };
+            (title.to_owned(), title.to_owned(), "Create")
+        }
         Prompt::Delete(targets) => (
             match targets.len() {
                 1 => format!("Delete permanently: {}", target_name(targets)),
@@ -95,7 +102,7 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
                     .mt(8.0),
             );
         }
-        Prompt::NewFolder(edit) | Prompt::Rename(edit) => {
+        Prompt::NewFolder(edit) | Prompt::Rename(edit) | Prompt::Link { edit, .. } => {
             sheet = sheet.child(
                 text_input(edit, DIALOG_BODY)
                     .key("prompt-input")
@@ -152,7 +159,7 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
 
 fn prompt_edit(s: &mut Fnav) -> &mut TextEdit {
     match s.prompt.as_mut().expect("the name prompt") {
-        Prompt::NewFolder(edit) | Prompt::Rename(edit) => edit,
+        Prompt::NewFolder(edit) | Prompt::Rename(edit) | Prompt::Link { edit, .. } => edit,
         _ => unreachable!("only name prompts have an input"),
     }
 }

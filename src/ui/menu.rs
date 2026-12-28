@@ -7,17 +7,17 @@ use rune::{
 };
 
 use crate::actions::{
-    copy_selected, copy_selected_path, delete_selected, is_pinned, new_folder, open_path,
-    open_settings, open_terminal, paste, rename_selected, toggle_hidden,
+    copy_selected, copy_selected_path, create_link, delete_selected, is_pinned, new_folder,
+    open_path, open_settings, open_terminal, paste, rename_selected, toggle_hidden,
 };
 use crate::app::{
-    Fnav, Menu, SortDir, SortKey, refresh, sort_by, toggle_folders_first, toggle_pin,
+    Fnav, Menu, MenuSubmenu, SortDir, SortKey, refresh, sort_by, toggle_folders_first, toggle_pin,
 };
+use crate::files::LinkKind;
 use crate::keymap::Action;
 use crate::ui::icons;
 use crate::ui::theme::{
-    FIELD_BORDER, MENU, MENU_BG, MENU_BORDER, MENU_HOVER, MENU_ICON, MUTED, SECTION, SHORTCUT,
-    TEXT, theme,
+    FIELD_BORDER, MENU, MENU_BG, MENU_BORDER, MENU_HOVER, MENU_ICON, MUTED, SHORTCUT, TEXT, theme,
 };
 
 /// Open the menu for a secondary press that no row or control claimed.
@@ -25,6 +25,7 @@ pub(crate) fn open_background(s: &mut Fnav, p: PointerPress, tx: &mut Tx) {
     s.menu = Some(Menu {
         target: None,
         pinned: false,
+        submenu: MenuSubmenu::None,
         x: p.x,
         y: p.y,
     });
@@ -36,6 +37,7 @@ pub(crate) fn open_pin(s: &mut Fnav, path: &Path, p: PointerPress, tx: &mut Tx) 
     s.menu = Some(Menu {
         target: Some(path.to_path_buf()),
         pinned: true,
+        submenu: MenuSubmenu::None,
         x: p.x,
         y: p.y,
     });
@@ -161,6 +163,13 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                     true,
                     |s, tx| copy_selected_path(s, tx),
                 ))
+                .child(submenu_item(
+                    "menu-links",
+                    "Links",
+                    &icons::LINK,
+                    menu.submenu == MenuSubmenu::Links,
+                    MenuSubmenu::Links,
+                ))
                 .child(separator())
                 .child(menu_item(
                     "menu-delete",
@@ -223,41 +232,12 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                     |s, _| open_terminal(s),
                 ))
                 .child(separator())
-                .child(section_label("Sort by"))
-                .child(choice_item(
-                    "menu-sort-name",
-                    "Name",
-                    s.sort.key == SortKey::Name,
-                    sort_state(s, SortKey::Name),
-                    |s, _| sort_by(s, SortKey::Name),
-                ))
-                .child(choice_item(
-                    "menu-sort-modified",
-                    "Modified",
-                    s.sort.key == SortKey::Modified,
-                    sort_state(s, SortKey::Modified),
-                    |s, _| sort_by(s, SortKey::Modified),
-                ))
-                .child(choice_item(
-                    "menu-sort-size",
-                    "Size",
-                    s.sort.key == SortKey::Size,
-                    sort_state(s, SortKey::Size),
-                    |s, _| sort_by(s, SortKey::Size),
-                ))
-                .child(choice_item(
-                    "menu-sort-created",
-                    "Created",
-                    s.sort.key == SortKey::Created,
-                    sort_state(s, SortKey::Created),
-                    |s, _| sort_by(s, SortKey::Created),
-                ))
-                .child(choice_item(
-                    "menu-sort-folders",
-                    "Folders first",
-                    s.sort.folders_first,
-                    Some(if s.sort.folders_first { "On" } else { "Off" }),
-                    |s, _| toggle_folders_first(s),
+                .child(submenu_item(
+                    "menu-sort",
+                    "Sort by",
+                    &icons::SORT,
+                    menu.submenu == MenuSubmenu::Sort,
+                    MenuSubmenu::Sort,
                 ));
         }
     }
@@ -274,6 +254,104 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
     Some(panel)
 }
 
+pub(crate) fn links_submenu(s: &Fnav) -> Option<El> {
+    let menu = s.menu.as_ref()?;
+    if menu.submenu != MenuSubmenu::Links {
+        return None;
+    }
+    let path = menu.target.as_ref()?;
+    let entry = s.rows().iter().find(|entry| &entry.path == path)?;
+    let dir = entry.dir;
+    let target = entry.path.clone();
+    let symbolic_target = target.clone();
+    let panel = col()
+        .key("context-links")
+        .w(220.0)
+        .padding(6.0)
+        .radius(12.0)
+        .fill(MENU_BG)
+        .border(1.0, MENU_BORDER)
+        .shadow(8.0, 24.0, theme().shadow)
+        .role("menu")
+        .label("Links")
+        .anchored("menu-links", Side::Right, Align::Start, 4.0)
+        .on_secondary_press(|_: &mut Fnav, _, _: &mut Tx| {})
+        .transition(Transition::none())
+        .child(menu_item(
+            "menu-link-symbolic",
+            "Create symbolic link",
+            &icons::LINK,
+            None,
+            true,
+            move |s, _| create_link(s, &symbolic_target, LinkKind::Symbolic),
+        ))
+        .child(menu_item(
+            "menu-link-hard",
+            "Create hard link",
+            &icons::LINK_2,
+            None,
+            !dir,
+            move |s, _| create_link(s, &target, LinkKind::Hard),
+        ));
+    Some(panel)
+}
+
+pub(crate) fn sort_submenu(s: &Fnav) -> Option<El> {
+    let menu = s.menu.as_ref()?;
+    if menu.submenu != MenuSubmenu::Sort || menu.target.is_some() {
+        return None;
+    }
+    let panel = col()
+        .key("context-sort")
+        .w(220.0)
+        .padding(6.0)
+        .radius(12.0)
+        .fill(MENU_BG)
+        .border(1.0, MENU_BORDER)
+        .shadow(8.0, 24.0, theme().shadow)
+        .role("menu")
+        .label("Sort by")
+        .anchored("menu-sort", Side::Right, Align::Start, 4.0)
+        .on_secondary_press(|_: &mut Fnav, _, _: &mut Tx| {})
+        .transition(Transition::none())
+        .child(choice_item(
+            "menu-sort-name",
+            "Name",
+            s.sort.key == SortKey::Name,
+            sort_state(s, SortKey::Name),
+            |s, _| sort_by(s, SortKey::Name),
+        ))
+        .child(choice_item(
+            "menu-sort-modified",
+            "Modified",
+            s.sort.key == SortKey::Modified,
+            sort_state(s, SortKey::Modified),
+            |s, _| sort_by(s, SortKey::Modified),
+        ))
+        .child(choice_item(
+            "menu-sort-size",
+            "Size",
+            s.sort.key == SortKey::Size,
+            sort_state(s, SortKey::Size),
+            |s, _| sort_by(s, SortKey::Size),
+        ))
+        .child(choice_item(
+            "menu-sort-created",
+            "Created",
+            s.sort.key == SortKey::Created,
+            sort_state(s, SortKey::Created),
+            |s, _| sort_by(s, SortKey::Created),
+        ))
+        .child(choice_item(
+            "menu-sort-folders",
+            "Folders first",
+            s.sort.folders_first,
+            Some(if s.sort.folders_first { "On" } else { "Off" }),
+            |s, _| toggle_folders_first(s),
+        ));
+    Some(panel)
+}
+
 /// The keymap's label for an action as a menu shortcut, when it is bound.
 fn shortcut(s: &Fnav, action: Action) -> Option<String> {
     let label = s.keymap.label(action);
@@ -282,10 +360,6 @@ fn shortcut(s: &Fnav, action: Action) -> Option<String> {
 
 fn separator() -> El {
     el().h(1.0).w_full().my(6.0).fill(FIELD_BORDER)
-}
-
-fn section_label(label: &'static str) -> El {
-    text(label).px(10.0).my(4.0).font(SECTION).color(MUTED)
 }
 
 /// The direction shown beside the active sort key, if it is the active one.
@@ -338,6 +412,53 @@ fn choice_item(
         s.menu = None;
         f(s, tx);
     })
+}
+
+fn submenu_item(
+    key: &'static str,
+    label: &'static str,
+    glyph: &'static Icon,
+    open: bool,
+    target: MenuSubmenu,
+) -> El {
+    let t = theme();
+    row()
+        .key(key)
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .radius(8.0)
+        .center_y()
+        .fill(if open { MENU_HOVER } else { Color::TRANSPARENT })
+        .hover(MENU_HOVER)
+        .press(t.press)
+        .role("menuitem")
+        .label(label)
+        .child(icon(glyph, 16.0).mr(10.0).color(MENU_ICON))
+        .child(
+            text(label)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
+                .font(MENU)
+                .color(TEXT),
+        )
+        .child(icon(&icons::CHEVRON_RIGHT, 14.0).color(MUTED))
+        .on_hover_change(move |s: &mut Fnav, inside, tx: &mut Tx| {
+            if inside {
+                open_submenu(s, target, tx);
+            }
+        })
+        .on_press_tx(move |s: &mut Fnav, tx: &mut Tx| open_submenu(s, target, tx))
+}
+
+fn open_submenu(s: &mut Fnav, target: MenuSubmenu, tx: &mut Tx) {
+    if let Some(menu) = &mut s.menu
+        && menu.submenu != target
+    {
+        menu.submenu = target;
+        tx.instant();
+    }
 }
 
 fn menu_item(
