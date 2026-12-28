@@ -36,6 +36,7 @@ pub(crate) fn icon_button(
         .press_scale(0.94)
         .role("button")
         .label(label)
+        .help(label)
         .child(icon(glyph, size).color(color))
         .on_press_tx(f)
 }
@@ -53,6 +54,7 @@ pub(crate) fn outline_button(label: &'static str, glyph: &'static Icon, f: fn(&m
         .press_scale(0.94)
         .role("button")
         .label(label)
+        .help(label)
         .child(icon(glyph, 14.0).color(SECONDARY))
         .on_press(f)
 }
@@ -67,6 +69,7 @@ pub(crate) fn text_button(label: &'static str, enabled: bool, f: fn(&mut Fnav)) 
         .press_scale(0.97)
         .role("button")
         .label(label)
+        .help(label)
         .child(
             text(label)
                 .font(META)
@@ -87,6 +90,7 @@ pub(crate) fn toggle(label: &'static str, on: bool, f: fn(&mut Fnav)) -> El {
         .press_scale(0.96)
         .role("switch")
         .label(label)
+        .help(label)
         .checked(on)
         .on_press(f);
     if on {
@@ -115,6 +119,7 @@ pub(crate) fn segmented(active: usize, options: &[&'static str], f: fn(&mut Fnav
                 .press_scale(0.97)
                 .role("button")
                 .label(*label)
+                .help(*label)
                 .child(
                     text(*label)
                         .font(META)

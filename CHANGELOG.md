@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Path completion in the address bar suggests matching folders and files as
+  you type. Arrow keys pick a suggestion, Tab completes it, and Enter opens
+  the folder.
+- The file context menu creates symbolic and hard links. Sort options move
+  under a **Sort by** submenu.
+- Press `?` to open a keyboard shortcut sheet generated from the live keymap
+  and grouped by area. Every control now has a short tooltip, with configured
+  shortcuts on toolbar and status actions.
+
 ## [0.4.0] - 2026-12-28
 
 ### Added

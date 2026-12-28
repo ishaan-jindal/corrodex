@@ -13,15 +13,17 @@ use crate::actions::{
 #[cfg(unix)]
 use crate::actions::{terminal_cache_key, terminal_entry, terminal_in};
 use crate::app::{
-    Clip, Fnav, Prompt, SettingsTab, SettingsView, SidebarTab, SizeState, Sort, SortDir, SortKey,
-    absolute, apply_address_completion, apply_listing, apply_op_done, apply_settings, back,
-    ensure_sizes, forward, land_find, land_size, navigate, needs_size, persist_state, places_in,
-    record_visit, refresh, request_find, resort, settings_dirty, sort_by, toggle_folders_first,
+    AddressMenu, Clip, Fnav, Prompt, SettingsTab, SettingsView, SidebarTab, SizeState, Sort,
+    SortDir, SortKey, absolute, apply_address_completion, apply_listing, apply_op_done,
+    apply_settings, back, ensure_sizes, forward, land_find, land_size, navigate, needs_size,
+    persist_state, places_in, record_visit, refresh, request_find, resort, settings_dirty, sort_by,
+    toggle_folders_first,
 };
 use crate::files::{
-    DirStats, Entry, LinkKind, Listing, OpDone, SortOrder, complete_address, resolve_path,
+    AddressCandidate, DirStats, Entry, LinkKind, Listing, OpDone, SortOrder, complete_address,
+    resolve_path,
 };
-use crate::keymap::Action;
+use crate::keymap::{Action, ActionGroup};
 use crate::settings::{Settings, Window};
 use crate::ui::dialog::delete_body;
 use crate::ui::icons;
@@ -193,6 +195,34 @@ fn a11y_disabled(rt: &Runtime<Fnav>, key: &str) -> bool {
         .find_map(|(_, node)| (node.author_id() == Some(key)).then_some(node))
         .unwrap_or_else(|| panic!("{key} is missing from the accessibility tree"));
     node.is_disabled()
+}
+
+fn texts_under(rt: &Runtime<Fnav>, key: &str) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|e| e.path.split('/').any(|segment| segment == key))
+        .filter_map(|e| e.text)
+        .collect()
+}
+
+fn assert_interactive_roles_have_help(rt: &Runtime<Fnav>, view: &str) {
+    for e in rt.elements() {
+        if matches!(
+            e.role,
+            "button" | "switch" | "menuitem" | "menuitemcheckbox" | "option" | "textbox"
+        ) {
+            assert!(
+                e.help
+                    .as_deref()
+                    .is_some_and(|help| !help.trim().is_empty()),
+                "{view}: {:?} key {:?} role {} label {:?} has no help",
+                e.path,
+                e.key,
+                e.role,
+                e.label
+            );
+        }
+    }
 }
 
 #[test]
@@ -2529,28 +2559,38 @@ fn the_file_menu_shows_pin_disabled_and_keeps_the_menu_open() {
 }
 
 #[test]
-fn a_truncated_name_offers_its_whole_text_as_a_tooltip() {
+fn rows_offer_their_name_or_path_as_a_tooltip() {
     let dir = PathBuf::from("/corrodex/a");
     let long = "a-very-long-file-name-that-cannot-fit-in-the-name-column-of-the-list.txt";
     let rt = runtime(fnav(
         dir.clone(),
         vec![entry(&dir, long), entry(&dir, "a.txt")],
     ));
-    let helps: Vec<String> = rt.elements().into_iter().filter_map(|e| e.help).collect();
-    assert!(helps.contains(&long.to_owned()), "{helps:?}");
-    // The short name stays quiet.
-    assert!(!helps.iter().any(|help| help == "a.txt"));
+    let elements = rt.elements();
+    let row_help = |name: &str| {
+        elements
+            .iter()
+            .find(|e| e.role == "button" && e.label.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("row {name}"))
+            .help
+            .clone()
+    };
+    assert_eq!(row_help(long).as_deref(), Some(long));
+    assert_eq!(row_help("a.txt").as_deref(), Some("a.txt"));
 
     // A search hit's tooltip carries the path, since its name can repeat across folders.
     let mut state = fnav(dir.clone(), Vec::new());
     state.search.text = "long".into();
     state.hits = vec![entry(&dir, long)];
     let rt = runtime(state);
-    let helps: Vec<String> = rt.elements().into_iter().filter_map(|e| e.help).collect();
-    assert!(
-        helps.contains(&dir.join(long).display().to_string()),
-        "{helps:?}"
-    );
+    let help = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.role == "button" && e.label.as_deref() == Some(long))
+        .expect("the search hit row")
+        .help;
+    let expected = dir.join(long).display().to_string();
+    assert_eq!(help.as_deref(), Some(expected.as_str()));
 }
 
 #[test]
@@ -3493,4 +3533,180 @@ fn each_prompt_shows_its_own_title_and_actions() {
         );
         assert!(buttons.iter().any(|label| label == "Cancel"), "{buttons:?}");
     }
+}
+
+#[test]
+fn question_mark_toggles_help_and_swallows_background_keys() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut rt = runtime(populated(&dir));
+    let selected = rt.state.selected.lead().map(Path::to_path_buf);
+    assert!(!rt.state.help_open);
+
+    press_shift(&mut rt, Key::Text("?".into()));
+    assert!(rt.state.help_open);
+    assert!(rt.find("help-sheet").is_some());
+
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Function(2));
+    press(&mut rt, Key::Delete);
+    assert_eq!(rt.state.selected.lead().map(Path::to_path_buf), selected);
+    assert!(rt.state.prompt.is_none());
+    assert!(rt.state.help_open);
+
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.help_open);
+    assert!(rt.find("help-sheet").is_none());
+
+    press_shift(&mut rt, Key::Text("?".into()));
+    assert!(rt.state.help_open);
+    press_shift(&mut rt, Key::Text("?".into()));
+    assert!(!rt.state.help_open);
+}
+
+#[test]
+fn the_help_sheet_lists_live_bindings_by_group() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = populated(&dir);
+    state.help_open = true;
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+
+    let texts = texts_under(&rt, "help-sheet");
+    for group in ActionGroup::ALL {
+        assert!(
+            texts.iter().any(|text| text == group.label()),
+            "missing group {} in {texts:?}",
+            group.label()
+        );
+    }
+    for action in Action::ALL {
+        let bound = !rt.state.keymap.chords(*action).is_empty();
+        let row = texts_under(&rt, &format!("help-action-{}", action.id()));
+        assert_eq!(!row.is_empty(), bound, "{}: {row:?}", action.label());
+        if bound {
+            assert!(
+                row.iter().any(|text| text == action.label()),
+                "{}: {row:?}",
+                action.label()
+            );
+        }
+    }
+    assert!(rt.state.keymap.chords(Action::Pin).is_empty());
+    assert!(texts_under(&rt, "help-action-pin").is_empty());
+
+    rt.update(|s, _| {
+        s.keymap
+            .set(Action::Copy, vec![Chord::parse("mod+k").unwrap()]);
+        s.keymap
+            .set(Action::Pin, vec![Chord::parse("mod+p").unwrap()]);
+    });
+    rt.frame(0.0);
+
+    let platform = rune::KeyPlatform::current();
+    let copy_row = texts_under(&rt, "help-action-copy");
+    let new_caps = Chord::parse("mod+k").unwrap().keycaps_on(platform);
+    let old_caps = Chord::parse("mod+c").unwrap().keycaps_on(platform);
+    for cap in &new_caps {
+        assert!(
+            copy_row.iter().any(|text| text == cap),
+            "missing keycap {cap} in {copy_row:?}"
+        );
+    }
+    for cap in old_caps.iter().filter(|cap| !new_caps.contains(cap)) {
+        assert!(
+            !copy_row.iter().any(|text| text == cap),
+            "old keycap {cap} still in {copy_row:?}"
+        );
+    }
+
+    let pin_row = texts_under(&rt, "help-action-pin");
+    assert!(
+        pin_row.iter().any(|text| text == Action::Pin.label()),
+        "{pin_row:?}"
+    );
+    for cap in Chord::parse("mod+p").unwrap().keycaps_on(platform) {
+        assert!(
+            pin_row.iter().any(|text| text == &cap),
+            "missing keycap {cap} in {pin_row:?}"
+        );
+    }
+}
+
+#[test]
+fn typing_question_mark_in_the_search_field_does_not_open_help() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "alpha.txt")]);
+    state.search.focused = true;
+    let mut rt = runtime(state);
+
+    press_shift(&mut rt, Key::Text("?".into()));
+
+    assert!(!rt.state.help_open);
+    assert_eq!(rt.state.search.text, "?");
+}
+
+#[test]
+fn every_interactive_control_has_a_tooltip() {
+    let dir = PathBuf::from("/corrodex/a");
+
+    let mut state = populated(&dir);
+    state.address.focused = true;
+    state.address.text = "al".into();
+    state.address_menu = Some(AddressMenu {
+        replace_from: 0,
+        candidates: vec![AddressCandidate {
+            name: "alpha".into(),
+            path: dir.join("alpha"),
+            dir: true,
+        }],
+        selected: 0,
+    });
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("address-suggestion-alpha").is_some());
+    assert_interactive_roles_have_help(&rt, "main view");
+
+    let mut state = populated(&dir);
+    state.settings = Some(SettingsView {
+        sort_open: true,
+        ..SettingsView::default()
+    });
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("settings-sheet").is_some());
+    assert!(rt.elements().iter().any(|e| e.role == "menuitemcheckbox"));
+    assert_interactive_roles_have_help(&rt, "settings general");
+
+    let mut state = populated(&dir);
+    state.settings = Some(SettingsView {
+        tab: SettingsTab::Keybindings,
+        ..SettingsView::default()
+    });
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("settings-sheet").is_some());
+    assert_interactive_roles_have_help(&rt, "settings keybindings");
+
+    let mut rt = runtime_at(populated(&dir), (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    right_click(&mut rt, "entry-a.txt");
+    click(&mut rt, "menu-links");
+    assert!(rt.find("menu-link-symbolic").is_some());
+    assert_interactive_roles_have_help(&rt, "row context menu links");
+    press(&mut rt, Key::Escape);
+    right_click_at(&mut rt, 400.0, 400.0);
+    click(&mut rt, "menu-sort");
+    assert!(rt.find("menu-sort-name").is_some());
+    assert_interactive_roles_have_help(&rt, "context menu sort");
+
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    state.prompt = Some(Prompt::NewFolder(rune::TextEdit::new(String::new())));
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("prompt-input").is_some());
+    assert_interactive_roles_have_help(&rt, "name prompt");
 }

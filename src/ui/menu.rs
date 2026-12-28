@@ -63,7 +63,7 @@ pub(crate) fn menu_scrim(s: &Fnav) -> Option<El> {
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .fill(Color::TRANSPARENT)
             .a11y_hidden()
-            .on_press_tx(|s: &mut Fnav, _: &mut Tx| s.menu = None)
+            .on_background_press(|s: &mut Fnav| s.menu = None)
             .on_secondary_press(|s: &mut Fnav, _, _: &mut Tx| s.menu = None),
     )
 }
@@ -391,6 +391,7 @@ fn choice_item(
         .press(t.press)
         .role("menuitemcheckbox")
         .label(label)
+        .help(label)
         .child(
             el().w(16.0)
                 .mr(10.0)
@@ -434,6 +435,7 @@ fn submenu_item(
         .press(t.press)
         .role("menuitem")
         .label(label)
+        .help(label)
         .child(icon(glyph, 16.0).mr(10.0).color(MENU_ICON))
         .child(
             text(label)
@@ -479,6 +481,7 @@ fn menu_item(
         .fill(Color::TRANSPARENT)
         .role("menuitem")
         .label(label)
+        .help(label)
         .child(icon(glyph, 16.0).mr(10.0).color(MENU_ICON))
         .child(
             text(label)

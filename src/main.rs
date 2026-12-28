@@ -43,6 +43,7 @@ fn main() {
     rune::App::new(AppSpec::<Fnav> {
         scenes: &[
             ("files", app::scene_files),
+            ("help", app::scene_help),
             ("settings", app::scene_settings),
             ("keybindings", app::scene_keybindings),
         ],
