@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Recent and Frequent are now full pages backed by visit history. They show
+  changed and new files since the last visit, 14-day visit charts, trend
+  labels, usual-subfolder chips, and page-local 1–6 jumps. The sidebar keeps
+  only navigation to the pages.
 - Path completion in the address bar suggests matching folders and files as
   you type. Arrow keys pick a suggestion, Tab completes it, and Enter opens
   the folder.
