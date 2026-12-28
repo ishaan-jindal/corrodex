@@ -165,7 +165,6 @@ pub(crate) enum Prompt {
     Rename(TextEdit),
     Delete(Vec<PathBuf>),
     Conflict(Vec<PathBuf>),
-    /// The settings dialog's reset-all confirmation; it changes nothing about the file list.
     ResetSettings,
 }
 
