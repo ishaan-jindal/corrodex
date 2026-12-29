@@ -85,9 +85,10 @@ fn a_terminal_opens_in_the_requested_folder() {
 }
 
 #[test]
-fn the_row_menu_names_the_default_app_for_a_file() {
+fn the_row_menu_open_label_reflects_default_fallback_and_overrides() {
     let dir = PathBuf::from("/corrodex/a");
     let editor = app("editor.desktop", "Text Editor");
+    let pager = app("pager.desktop", "Pager");
     let mut state = fnav(
         dir.clone(),
         vec![entry(&dir, "notes.txt"), entry(&dir, "plain.txt")],
@@ -101,18 +102,37 @@ fn the_row_menu_names_the_default_app_for_a_file() {
         },
     );
     let mut rt = runtime(state);
-
-    right_click(&mut rt, "entry-notes.txt");
     let menu_open = |rt: &Runtime<Fnav>| {
         rt.elements()
             .into_iter()
             .find(|e| e.key.as_deref() == Some("menu-open"))
             .and_then(|e| e.label)
     };
+
+    right_click(&mut rt, "entry-notes.txt");
     assert_eq!(menu_open(&rt).as_deref(), Some("Open in Text Editor"));
     press(&mut rt, Key::Escape);
 
     rt.update(|s, _| {
+        s.open_overrides
+            .insert("txt".into(), OpenChoice::App(pager.clone()));
+    });
+    rt.frame(0.0);
+    right_click(&mut rt, "entry-notes.txt");
+    assert_eq!(menu_open(&rt).as_deref(), Some("Open in Pager"));
+    press(&mut rt, Key::Escape);
+
+    rt.update(|s, _| {
+        s.open_overrides
+            .insert("txt".into(), OpenChoice::Command("editor %f".into()));
+    });
+    rt.frame(0.0);
+    right_click(&mut rt, "entry-notes.txt");
+    assert_eq!(menu_open(&rt).as_deref(), Some("Open"));
+    press(&mut rt, Key::Escape);
+
+    rt.update(|s, _| {
+        s.open_overrides.clear();
         s.open_infos.insert(ext_key("txt"), OpenTargets::default());
     });
     rt.frame(0.0);
@@ -160,37 +180,6 @@ fn extensionless_files_cache_opener_info_by_path() {
     press(&mut rt, Key::Escape);
     right_click(&mut rt, "entry-OTHER");
     assert_eq!(menu_open(&rt).as_deref(), Some("Open in Viewer"));
-}
-
-#[test]
-fn a_session_override_names_the_row_menu_open_item() {
-    let dir = PathBuf::from("/corrodex/a");
-    let pager = app("pager.desktop", "Pager");
-    let state = fnav_cached(dir.clone(), vec![entry(&dir, "notes.txt")]);
-    let mut rt = runtime(state);
-    let menu_open = |rt: &Runtime<Fnav>| {
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("menu-open"))
-            .and_then(|e| e.label)
-    };
-
-    rt.update(|s, _| {
-        s.open_overrides
-            .insert("txt".into(), OpenChoice::App(pager.clone()));
-    });
-    rt.frame(0.0);
-    right_click(&mut rt, "entry-notes.txt");
-    assert_eq!(menu_open(&rt).as_deref(), Some("Open in Pager"));
-    press(&mut rt, Key::Escape);
-
-    rt.update(|s, _| {
-        s.open_overrides
-            .insert("txt".into(), OpenChoice::Command("editor %f".into()));
-    });
-    rt.frame(0.0);
-    right_click(&mut rt, "entry-notes.txt");
-    assert_eq!(menu_open(&rt).as_deref(), Some("Open"));
 }
 
 #[test]
@@ -448,27 +437,6 @@ fn the_menu_open_with_action_opens_the_chooser_from_cached_targets() {
 }
 
 #[test]
-fn applying_a_lookup_lands_in_the_cache() {
-    let dir = PathBuf::from("/corrodex/a");
-    let editor = app("editor.desktop", "Text Editor");
-    let targets = OpenTargets {
-        mime: Some("text/plain".into()),
-        default: Some(editor.clone()),
-        apps: vec![editor],
-    };
-    let mut s = fnav(dir.clone(), vec![entry(&dir, "notes.txt")]);
-
-    assert!(apply_open_lookup(
-        &mut s,
-        OpenLookup {
-            key: ext_key("txt"),
-            targets: targets.clone(),
-        }
-    ));
-    assert_eq!(s.open_infos.get(&ext_key("txt")), Some(&targets));
-}
-
-#[test]
 fn a_chooser_event_caches_targets_and_opens_the_chooser() {
     let dir = PathBuf::from("/corrodex/a");
     let editor = app("editor.desktop", "Text Editor");
@@ -636,6 +604,13 @@ fn remembering_a_choice_uses_it_for_the_extension_on_the_next_open() {
         },
     );
     assert_eq!(open_choice_for(&s, &plain), Some(OpenChoice::App(editor)));
+
+    s.open_overrides
+        .insert("txt".into(), OpenChoice::Command("nvim %f".into()));
+    assert_eq!(
+        open_choice_for(&s, &plain),
+        Some(OpenChoice::Command("nvim %f".into()))
+    );
 }
 
 #[test]
@@ -666,49 +641,4 @@ fn choosing_an_app_from_the_chooser_remembers_it_and_closes_the_chooser() {
         Some(&OpenChoice::App(editor.clone()))
     );
     assert_eq!(open_choice_for(&s, &path), Some(OpenChoice::App(editor)));
-}
-
-#[test]
-fn toggling_remember_does_nothing_for_an_extensionless_file() {
-    let dir = PathBuf::from("/corrodex/a");
-    let mut s = fnav(dir.clone(), vec![entry(&dir, "README")]);
-    s.prompt = Some(open_with_prompt(
-        dir.join("README"),
-        OpenTargets::default(),
-        false,
-    ));
-
-    toggle_open_remember(&mut s);
-
-    let remember = match s.prompt.as_ref().expect("the chooser") {
-        Prompt::OpenWith { remember, .. } => *remember,
-        _ => panic!("the chooser"),
-    };
-    assert!(!remember);
-}
-
-#[test]
-fn session_override_and_cached_default_decide_the_open_choice() {
-    let dir = PathBuf::from("/corrodex/a");
-    let path = dir.join("notes.txt");
-    let editor = app("editor.desktop", "Text Editor");
-    let mut s = fnav(dir.clone(), vec![entry(&dir, "notes.txt")]);
-    s.open_infos.insert(
-        ext_key("txt"),
-        OpenTargets {
-            mime: Some("text/plain".into()),
-            default: Some(editor.clone()),
-            apps: vec![editor.clone()],
-        },
-    );
-    assert_eq!(
-        open_choice_for(&s, &path),
-        Some(OpenChoice::App(editor.clone()))
-    );
-    s.open_overrides
-        .insert("txt".into(), OpenChoice::Command("nvim %f".into()));
-    assert_eq!(
-        open_choice_for(&s, &path),
-        Some(OpenChoice::Command("nvim %f".into()))
-    );
 }

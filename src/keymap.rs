@@ -513,14 +513,9 @@ mod tests {
         let map = Keymap::default();
         assert_eq!(map.chords(Action::Copy), [chord("mod+c")]);
         assert_eq!(map.chords(Action::Search), [chord("mod+f"), chord("/")]);
+        assert_eq!(map.chords(Action::ToggleSidebar), [chord("alt+b")]);
         assert!(map.chords(Action::Pin).is_empty());
         assert!(!map.is_modified(Action::Copy));
-    }
-
-    #[test]
-    fn the_sidebar_toggle_is_bound_to_alt_b() {
-        let map = Keymap::default();
-        assert_eq!(map.chords(Action::ToggleSidebar), [chord("alt+b")]);
     }
 
     #[test]
@@ -533,24 +528,16 @@ mod tests {
     }
 
     #[test]
-    fn an_override_replaces_every_default_chord() {
+    fn overrides_unbinds_and_resets_change_the_keymap() {
         let mut map = Keymap::default();
         map.set(Action::Search, vec![chord("mod+k")]);
         assert_eq!(map.chords(Action::Search), [chord("mod+k")]);
         assert!(map.is_modified(Action::Search));
-    }
 
-    #[test]
-    fn an_unbind_leaves_no_chords_and_keeps_the_override() {
-        let mut map = Keymap::default();
         map.unbind(Action::Copy);
         assert!(map.chords(Action::Copy).is_empty());
         assert!(map.is_modified(Action::Copy));
-    }
 
-    #[test]
-    fn a_reset_restores_the_defaults() {
-        let mut map = Keymap::default();
         map.set(Action::Copy, vec![chord("mod+k")]);
         map.reset(Action::Copy);
         assert_eq!(map.chords(Action::Copy), [chord("mod+c")]);

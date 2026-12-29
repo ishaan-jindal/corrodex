@@ -46,61 +46,55 @@ fn the_empty_space_menu_shows_paste_disabled_without_a_clipboard() {
 }
 
 #[test]
-fn the_row_menu_groups_actions_in_order() {
+fn the_menus_group_their_actions_in_order() {
     let dir = PathBuf::from("/corrodex/a");
+    let assert_in_order = |rt: &Runtime<Fnav>, keys: &[&str], menu: &str| {
+        let ys: Vec<f32> = keys
+            .iter()
+            .map(|key| rt.find(*key).unwrap_or_else(|| panic!("missing {key}")).1)
+            .collect();
+        assert!(
+            ys.windows(2).all(|pair| pair[0] < pair[1]),
+            "{menu} items out of order: {ys:?}"
+        );
+    };
+
     let mut rt = runtime(fnav_cached(dir.clone(), vec![entry(&dir, "a.txt")]));
-
     right_click(&mut rt, "entry-a.txt");
-    let ys: Vec<f32> = [
-        "menu-open",
-        "menu-open-with",
-        "menu-pin",
-        "menu-rename",
-        "menu-cut",
-        "menu-copy",
-        "menu-copy-path",
-        "menu-links",
-        "menu-delete",
-        "menu-settings",
-    ]
-    .into_iter()
-    .map(|key| rt.find(key).unwrap_or_else(|| panic!("missing {key}")).1)
-    .collect();
-    assert!(
-        ys.windows(2).all(|pair| pair[0] < pair[1]),
-        "row menu items out of order: {ys:?}"
+    assert_in_order(
+        &rt,
+        &[
+            "menu-open",
+            "menu-open-with",
+            "menu-pin",
+            "menu-rename",
+            "menu-cut",
+            "menu-copy",
+            "menu-copy-path",
+            "menu-links",
+            "menu-delete",
+            "menu-settings",
+        ],
+        "row menu",
     );
-}
 
-#[test]
-fn the_background_menu_groups_actions_in_order() {
-    let dir = PathBuf::from("/corrodex/a");
-    let mut rt = runtime(fnav(dir, Vec::new()));
-
+    let mut rt = runtime(fnav(dir.clone(), Vec::new()));
     right_click_at(&mut rt, 20.0, 20.0);
-    let ys: Vec<f32> = [
-        "menu-new-folder",
-        "menu-paste",
-        "menu-hidden",
-        "menu-refresh",
-        "menu-terminal",
-        "menu-sort",
-        "menu-settings",
-    ]
-    .into_iter()
-    .map(|key| rt.find(key).unwrap_or_else(|| panic!("missing {key}")).1)
-    .collect();
-    assert!(
-        ys.windows(2).all(|pair| pair[0] < pair[1]),
-        "background menu items out of order: {ys:?}"
+    assert_in_order(
+        &rt,
+        &[
+            "menu-new-folder",
+            "menu-paste",
+            "menu-hidden",
+            "menu-refresh",
+            "menu-terminal",
+            "menu-sort",
+            "menu-settings",
+        ],
+        "background menu",
     );
-}
 
-#[test]
-fn the_sort_submenu_holds_the_sort_options_in_order() {
-    let dir = PathBuf::from("/corrodex/a");
     let mut rt = runtime(fnav(dir, Vec::new()));
-
     right_click_at(&mut rt, 20.0, 20.0);
     assert!(rt.find("menu-sort-name").is_none());
     click(&mut rt, "menu-sort");
@@ -109,19 +103,16 @@ fn the_sort_submenu_holds_the_sort_options_in_order() {
         "opening the submenu keeps the menu"
     );
     assert!(rt.find("context-sort").is_some());
-    let ys: Vec<f32> = [
-        "menu-sort-name",
-        "menu-sort-modified",
-        "menu-sort-size",
-        "menu-sort-created",
-        "menu-sort-folders",
-    ]
-    .into_iter()
-    .map(|key| rt.find(key).unwrap_or_else(|| panic!("missing {key}")).1)
-    .collect();
-    assert!(
-        ys.windows(2).all(|pair| pair[0] < pair[1]),
-        "sort submenu items out of order: {ys:?}"
+    assert_in_order(
+        &rt,
+        &[
+            "menu-sort-name",
+            "menu-sort-modified",
+            "menu-sort-size",
+            "menu-sort-created",
+            "menu-sort-folders",
+        ],
+        "sort submenu",
     );
 }
 
@@ -143,17 +134,6 @@ fn menu_rename_targets_the_right_clicked_row() {
         panic!("a rename prompt")
     };
     assert_eq!(edit.text, "a.txt");
-}
-
-#[test]
-fn the_background_menu_opens_a_terminal_here() {
-    let dir = PathBuf::from("/corrodex/a");
-    let mut rt = runtime(fnav(dir, Vec::new()));
-
-    right_click_at(&mut rt, 400.0, 400.0);
-
-    // Offered, not pressed: pressing would spawn a real terminal.
-    assert!(rt.find("menu-terminal").is_some());
 }
 
 #[test]

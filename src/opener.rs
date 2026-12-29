@@ -986,6 +986,21 @@ Exec=editor --new
         assert_eq!(entry.app.icon.as_deref(), Some("editor"));
         assert_eq!(entry.app.path.as_deref(), Some(path));
         assert_eq!(entry.mimes, ["text/plain", "text/markdown"]);
+
+        let plain = parse_desktop_entry(
+            "[Desktop Entry]\nType=Application\nName=Viewer\nExec=mpv %F\nTerminal=false\n",
+            "viewer.desktop",
+            path,
+        )
+        .expect("a non-terminal entry");
+        assert!(!plain.app.terminal);
+        let missing = parse_desktop_entry(
+            "[Desktop Entry]\nType=Application\nName=Viewer\nExec=mpv %F\n",
+            "viewer.desktop",
+            path,
+        )
+        .expect("an entry without Terminal");
+        assert!(!missing.app.terminal);
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -1015,24 +1030,6 @@ Exec=editor --new
         let with_try_exec =
             "[Desktop Entry]\nType=Application\nName=App\nExec=app %f\nTryExec=/bin/sh\n";
         assert!(parse_desktop_entry(with_try_exec, "x.desktop", path).is_some());
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    #[test]
-    fn a_desktop_entry_says_when_it_wants_a_terminal() {
-        let path = Path::new("/usr/share/applications/x.desktop");
-        let parse = |body: &str| {
-            parse_desktop_entry(
-                &format!("[Desktop Entry]\nType=Application\nName=App\n{body}"),
-                "x.desktop",
-                path,
-            )
-        };
-        assert!(parse("Exec=nvim %F\nTerminal=true\n").is_some_and(|entry| entry.app.terminal));
-        assert!(
-            !parse("Exec=zathura %F\nTerminal=false\n").is_some_and(|entry| entry.app.terminal)
-        );
-        assert!(!parse("Exec=mpv %F\n").is_some_and(|entry| entry.app.terminal));
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -1209,6 +1206,16 @@ Exec=editor --new
         )
         .unwrap();
         std::fs::write(system.join("applications/viewer.desktop"), body("Viewer")).unwrap();
+        std::fs::write(
+            local.join("applications/hidden.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Hidden\nExec=hidden %f\nHidden=true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            system.join("applications/hidden.desktop"),
+            "[Desktop Entry]\nType=Application\nName=System Hidden\nExec=hidden %f\n",
+        )
+        .unwrap();
 
         let entries = desktop_entries_in(&[local, system]);
         let names: Vec<&str> = entries
@@ -1216,26 +1223,7 @@ Exec=editor --new
             .map(|entry| entry.app.name.as_str())
             .collect();
         assert_eq!(names, ["Local Editor", "Viewer"]);
-        std::fs::remove_dir_all(base).unwrap();
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    #[test]
-    fn a_hidden_local_entry_hides_the_system_copy() {
-        let base = temp_dir("hidden");
-        let local = base.join("local");
-        let system = base.join("system");
-        std::fs::create_dir_all(local.join("applications")).unwrap();
-        std::fs::create_dir_all(system.join("applications")).unwrap();
-        let body = |hidden: bool| {
-            format!(
-                "[Desktop Entry]\nType=Application\nName=Editor\nExec=editor %f\nHidden={hidden}\n"
-            )
-        };
-        std::fs::write(local.join("applications/editor.desktop"), body(true)).unwrap();
-        std::fs::write(system.join("applications/editor.desktop"), body(false)).unwrap();
-
-        assert!(desktop_entries_in(&[local, system]).is_empty());
+        assert!(!entries.iter().any(|entry| entry.app.id == "hidden.desktop"));
         std::fs::remove_dir_all(base).unwrap();
     }
 

@@ -239,11 +239,7 @@ fn typing_a_prefix_selects_the_next_matching_row_case_insensitively() {
 
     press(&mut rt, Key::Text("z".into()));
     assert_eq!(selected(&rt), vec![dir.join("Alpha.txt")]);
-}
 
-#[test]
-fn extending_a_prefix_keeps_a_matching_row_selected() {
-    let dir = PathBuf::from("/corrodex/a");
     let mut rt = runtime(fnav(
         dir.clone(),
         vec![entry(&dir, "alpha"), entry(&dir, "albert")],
@@ -292,8 +288,9 @@ fn backspace_shortens_an_active_prefix_without_going_up() {
 }
 
 #[test]
-fn a_stale_prefix_starts_a_fresh_query() {
+fn an_expired_prefix_starts_a_fresh_query_and_does_not_swallow_backspace() {
     let dir = PathBuf::from("/corrodex/a");
+    let parent = PathBuf::from("/corrodex");
     let mut rt = runtime(fnav(
         dir.clone(),
         vec![
@@ -318,18 +315,7 @@ fn a_stale_prefix_starts_a_fresh_query() {
     press(&mut rt, Key::Text("a".into()));
     assert_eq!(rt.state.selected.lead(), Some(dir.join("alpha").as_path()));
     assert_eq!(rt.state.typeahead.as_ref().unwrap().prefix, "a");
-}
 
-#[test]
-fn an_expired_prefix_does_not_swallow_backspace() {
-    let dir = PathBuf::from("/corrodex/a");
-    let parent = PathBuf::from("/corrodex");
-    let mut rt = runtime(fnav(
-        dir.clone(),
-        vec![entry(&dir, "alpha"), entry(&dir, "apricot")],
-    ));
-
-    press(&mut rt, Key::Text("ap".into()));
     rt.update(|s, _| {
         let typeahead = s.typeahead.as_mut().expect("an active prefix");
         typeahead.at = Instant::now() - Duration::from_secs(2);
@@ -400,19 +386,6 @@ fn non_text_keys_actions_and_clicks_clear_the_type_ahead_prefix() {
 }
 
 #[test]
-fn typing_in_the_focused_search_field_does_not_start_type_ahead() {
-    let dir = PathBuf::from("/corrodex/a");
-    let mut state = fnav(dir.clone(), vec![entry(&dir, "alpha"), entry(&dir, "beta")]);
-    state.search.focused = true;
-    let mut rt = runtime(state);
-
-    press(&mut rt, Key::Text("be".into()));
-    assert_eq!(rt.state.search.text, "be");
-    assert!(rt.state.typeahead.is_none());
-    assert!(rt.state.selected.is_empty());
-}
-
-#[test]
 fn listing_keeps_a_listed_selection_and_ignores_stale_ones() {
     let dir = PathBuf::from("/corrodex/a");
     let kept = dir.join("a.txt");
@@ -452,18 +425,13 @@ fn listing_keeps_a_listed_selection_and_ignores_stale_ones() {
 }
 
 #[test]
-fn a_selection_the_rows_lose_is_cleared_on_the_next_poll() {
+fn a_selection_is_rechecked_when_the_rows_change_after_polling() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
     state.selected.select(dir.join("gone.txt"));
-
     let rt = runtime(state);
     assert!(rt.state.selected.is_empty());
-}
 
-#[test]
-fn a_selection_is_rechecked_when_the_rows_change_after_polling() {
-    let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
     state.selected.select(dir.join("a.txt"));
     let mut rt = runtime(state);

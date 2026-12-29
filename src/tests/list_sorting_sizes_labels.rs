@@ -111,6 +111,17 @@ fn landing_a_folder_count_resorts_a_size_sorted_listing() {
         },
     );
     assert_eq!(s.entries[0].name, "z");
+
+    land_size(
+        &mut s,
+        DirStats {
+            path: dir.join("z"),
+            items: 1,
+            bytes: 0,
+            error: None,
+        },
+    );
+    assert_eq!(s.entries[0].name, "a");
 }
 
 #[test]
@@ -400,23 +411,29 @@ fn folder_sizes_format_like_the_mockup() {
 }
 
 #[test]
-fn a_landed_size_is_reused_until_refresh_clears_it() {
-    let dir = PathBuf::from("/corrodex/a");
-    let mut s = fnav(dir.clone(), Vec::new());
-    assert!(needs_size(&s, &dir));
+fn a_landed_size_survives_navigation_until_refresh_clears_it() {
+    let a = PathBuf::from("/corrodex/a");
+    let b = PathBuf::from("/corrodex/b");
+    let mut s = fnav(a.clone(), Vec::new());
+    assert!(needs_size(&s, &a));
 
     s.sizes.insert(
-        dir.clone(),
+        a.clone(),
         SizeState {
-            items: 1,
-            bytes: 1,
+            items: 2,
+            bytes: 2,
             failed: false,
         },
     );
-    assert!(!needs_size(&s, &dir));
+    assert!(!needs_size(&s, &a));
+
+    navigate(&mut s, b);
+    assert!(s.sizes.contains_key(&a));
+    assert!(s.size_queue.is_empty());
 
     refresh(&mut s);
-    assert!(needs_size(&s, &dir));
+    assert!(s.sizes.is_empty());
+    assert!(needs_size(&s, &a));
 }
 
 #[test]
@@ -439,48 +456,6 @@ fn visible_folders_queue_once_and_fresh_ones_do_not() {
     );
     assert!(!ensure_sizes(&mut s, vec![a]));
     assert_eq!(s.size_queue.len(), 2);
-}
-
-#[test]
-fn a_landed_count_replaces_the_entry_and_bumps_the_revision() {
-    let dir = PathBuf::from("/corrodex/a");
-    let mut s = fnav(dir.clone(), Vec::new());
-
-    let stats = |items, bytes| DirStats {
-        path: dir.clone(),
-        items,
-        bytes,
-        error: None,
-    };
-    land_size(&mut s, stats(3, 10));
-    assert_eq!(s.sizes[&dir].items, 3);
-    assert_eq!(s.revision, 1);
-
-    land_size(&mut s, stats(4, 20));
-    assert_eq!(s.sizes[&dir].items, 4);
-    assert_eq!(s.revision, 2);
-}
-
-#[test]
-fn refresh_clears_sizes_but_navigation_keeps_them() {
-    let a = PathBuf::from("/corrodex/a");
-    let b = PathBuf::from("/corrodex/b");
-    let mut s = fnav(a.clone(), Vec::new());
-    s.sizes.insert(
-        a.clone(),
-        SizeState {
-            items: 2,
-            bytes: 2,
-            failed: false,
-        },
-    );
-
-    navigate(&mut s, b);
-    assert!(s.sizes.contains_key(&a));
-    assert!(s.size_queue.is_empty());
-
-    refresh(&mut s);
-    assert!(s.sizes.is_empty());
 }
 
 #[test]

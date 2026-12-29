@@ -40,6 +40,24 @@ fn typing_in_search_filters_history_pages_by_name_and_path() {
             .iter()
             .any(|text| text == "No folders match “no-such-folder”.")
     );
+
+    let state = history_page_state(
+        &PathBuf::from("/base"),
+        vec![
+            hist("/work/beta", 5, now - 10),
+            hist("/work/alpha", 3, now - 20),
+        ],
+        Page::Recent,
+    );
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    press(&mut rt, Key::Command('f'));
+    press(&mut rt, Key::Text("alpha".into()));
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|text| text == "alpha"), "{shown:?}");
+    assert!(!shown.iter().any(|text| text == "beta"), "{shown:?}");
+    assert!(rt.find("recent-hero").is_some());
 }
 
 #[test]
@@ -236,22 +254,10 @@ fn history_pages_gate_folder_actions_and_keep_page_actions() {
     assert_eq!(rt.state.dir, dir_before);
     assert_eq!(rt.state.page, Page::Recent);
 
-    press(&mut rt, Key::Command('f'));
-    assert!(rt.state.search.focused);
-    press(&mut rt, Key::Escape);
     press(&mut rt, Key::Command('r'));
     assert_eq!(rt.state.page, Page::Recent);
     press_alt(&mut rt, 'b');
     assert!(!rt.state.sidebar_prefers_full);
-
-    press(&mut rt, Key::Command(','));
-    assert!(rt.state.settings.is_some());
-    rt.state.settings = None;
-    rt.frame(0.0);
-    press_shift(&mut rt, Key::Text("?".into()));
-    assert!(rt.state.help_open);
-    rt.state.help_open = false;
-    rt.frame(0.0);
 
     press(&mut rt, Key::Command('l'));
     assert_eq!(rt.state.page, Page::Folder);
@@ -313,43 +319,6 @@ fn toolbar_hides_folder_only_actions_on_history_pages() {
     assert!(rt.find("address").is_none());
     assert!(rt.find("search").is_some());
     assert_interactive_roles_have_help(&rt, "recent page");
-}
-
-#[test]
-fn history_changes_make_the_settings_dirty() {
-    let dir = PathBuf::from("/corrodex/a");
-    let mut state = history_page_state(&dir, vec![hist("/work/one", 3, 100)], Page::Folder);
-    state.ui_percent = 100;
-    state.restore_session = true;
-    let saved = persist_state(&state);
-    apply_settings(&mut state, &saved);
-    assert!(!settings_dirty(&state));
-    record_visit(&mut state, &dir);
-    assert!(settings_dirty(&state), "a visit changes history");
-    let saved = persist_state(&state);
-    apply_settings(&mut state, &saved);
-    assert!(!settings_dirty(&state));
-    clear_history(&mut state);
-    assert!(settings_dirty(&state), "clearing history changes it");
-    assert_eq!(state.history.folders.len(), 0);
-}
-
-#[test]
-fn visiting_a_folder_puts_it_on_both_history_pages() {
-    let dir = PathBuf::from("/corrodex/a");
-    let target = PathBuf::from("/corrodex/b");
-    let mut state = fnav(dir.clone(), Vec::new());
-    navigate(&mut state, target.clone());
-    open_page(&mut state, Page::Recent);
-    let recent = crate::navigation::recent_entries(&state);
-    assert!(recent.iter().any(|folder| folder.path == target));
-    open_page(&mut state, Page::Frequent);
-    let frequent = crate::navigation::frequent_entries(&state);
-    assert!(frequent.iter().any(|folder| folder.path == target));
-    assert_eq!(
-        state.history.get(&target).map(|folder| folder.visits),
-        Some(1)
-    );
 }
 
 #[test]

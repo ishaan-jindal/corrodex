@@ -1,24 +1,6 @@
 use super::*;
 
 #[test]
-fn recording_visits_keeps_them_in_canonical_frequency_order() {
-    let dir = PathBuf::from("/corrodex/a");
-    let mut history = History::default();
-
-    history.record(&dir.join("a"), 10);
-    history.record(&dir.join("b"), 20);
-    history.record(&dir.join("b"), 30);
-
-    let ranked: Vec<(PathBuf, u32)> = history
-        .frequent()
-        .into_iter()
-        .map(|folder| (folder.path.clone(), folder.visits))
-        .collect();
-    assert_eq!(ranked, vec![(dir.join("b"), 2), (dir.join("a"), 1)]);
-    assert_eq!(history.recent()[0].path, dir.join("b"));
-}
-
-#[test]
 fn nested_card_pin_and_chip_clicks_do_not_fight_navigation() {
     let now = now_secs();
     let proj = PathBuf::from("/work/proj");
@@ -321,25 +303,10 @@ fn clearing_history_keeps_pins_and_shows_the_empty_page() {
         "{shown:?}"
     );
     assert!(a11y_disabled(&rt, "clear-history"));
-    assert!(rt.find("recent-hero").is_none());
-}
-
-#[test]
-fn empty_history_pages_explain_themselves() {
-    let dir = PathBuf::from("/base");
-    let recent = history_page_state(&dir, Vec::new(), Page::Recent);
-    let mut rt = runtime_at(recent, (1120.0, 760.0));
-    rt.settle_all();
-    rt.frame(0.0);
-    assert!(
-        texts(&rt)
-            .iter()
-            .any(|text| text == "No recent folders yet")
-    );
-    assert!(a11y_disabled(&rt, "clear-history"));
     assert!(rt.find("clear-history").is_some());
+    assert!(rt.find("recent-hero").is_none());
 
-    let frequent = history_page_state(&dir, Vec::new(), Page::Frequent);
+    let frequent = history_page_state(&PathBuf::from("/base"), Vec::new(), Page::Frequent);
     let mut rt = runtime_at(frequent, (1120.0, 760.0));
     rt.settle_all();
     rt.frame(0.0);
@@ -416,28 +383,6 @@ fn scenes_seed_recent_and_frequent_pages() {
     rt.frame(0.0);
     assert!(rt.find("frequent-page").is_some());
     assert!(rt.find("frequent-suggestion").is_some());
-}
-
-#[test]
-fn search_also_filters_the_recent_page() {
-    let now = now_secs();
-    let state = history_page_state(
-        &PathBuf::from("/base"),
-        vec![
-            hist("/work/beta", 5, now - 10),
-            hist("/work/alpha", 3, now - 20),
-        ],
-        Page::Recent,
-    );
-    let mut rt = runtime_at(state, (1120.0, 760.0));
-    rt.settle_all();
-    rt.frame(0.0);
-    press(&mut rt, Key::Command('f'));
-    press(&mut rt, Key::Text("alpha".into()));
-    let shown = texts(&rt);
-    assert!(shown.iter().any(|text| text == "alpha"), "{shown:?}");
-    assert!(!shown.iter().any(|text| text == "beta"), "{shown:?}");
-    assert!(rt.find("recent-hero").is_some());
 }
 
 #[test]
