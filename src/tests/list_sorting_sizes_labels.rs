@@ -311,6 +311,13 @@ fn files_get_an_icon_by_extension() {
 }
 
 #[test]
+fn folder_icons_are_solid_monochrome_while_files_stay_outlined() {
+    assert!(icons::FOLDER.body.contains(r#"fill="currentColor""#));
+    assert!(!icons::FOLDER.body.contains("stroke="));
+    assert!(icons::FILE.body.contains(r#"fill="none""#));
+}
+
+#[test]
 fn modified_times_are_relative_and_short() {
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let at = |secs| Some(now - Duration::from_secs(secs));

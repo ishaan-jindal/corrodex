@@ -189,7 +189,7 @@ fn entry_row(s: &Fnav, entry: &Entry, width: Width) -> El {
         .pr(25.5)
         .pt(2.0)
         .center_y()
-        .child(icon(glyph, 16.0).color(SECONDARY))
+        .child(icon(glyph, 16.0).color(if entry.dir { TEXT } else { SECONDARY }))
         .child(
             row()
                 .grow(1.0)

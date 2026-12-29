@@ -113,7 +113,7 @@ fn frequent_card(
                 .gap(9.0)
                 .items_center()
                 .child(rank_box(rank))
-                .child(icon(&icons::FOLDER, 16.0).color(SECONDARY))
+                .child(icon(&icons::FOLDER, 16.0).color(TEXT))
                 .child(
                     text(name.clone())
                         .grow(1.0)

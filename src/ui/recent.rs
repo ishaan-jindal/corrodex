@@ -101,7 +101,7 @@ fn hero_card(
             .min_w(0.0)
             .gap(9.0)
             .items_center()
-            .child(icon(&icons::FOLDER, 18.0).color(SECONDARY))
+            .child(icon(&icons::FOLDER, 18.0).color(TEXT))
             .child(text(name.clone()).truncate().font(DIALOG_TITLE).color(TEXT))
             .child(
                 text(display_path(&path))
@@ -196,7 +196,7 @@ fn recent_row(
         .min_w(0.0)
         .gap(9.0)
         .items_center()
-        .child(icon(&icons::FOLDER, 16.0).color(SECONDARY))
+        .child(icon(&icons::FOLDER, 16.0).color(TEXT))
         .child(
             text(name.clone())
                 .truncate()
