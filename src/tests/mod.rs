@@ -9,18 +9,18 @@ use crate::actions::{
     OpenEvent, OpenFailure, begin_capture, choose_open_app, copy_selected, create_link,
     delete_selected, focus_address, last_open_failure, on_key, open_choice_for, open_label,
     open_plan, open_settings, pin_selected, remember_open_choice, rename_selected, reset_all,
-    reset_scale, scale_by, select_path, submit_address, submit_prompt,
+    reset_scale, scale_by, select_path, start_op, submit_address, submit_prompt,
 };
 use crate::activity::{ActivityBatch, activity_requests, apply_activity};
 use crate::app::{
-    AddressMenu, Clip, Fnav, Prompt, SettingsTab, SettingsView, SizeState, absolute,
-    apply_address_completion, apply_listing, apply_op_done, apply_open_event, apply_settings,
-    ensure_sizes, land_find, land_size, needs_size, persist_state, places_in, refresh,
-    request_find, resort, settings_dirty, sort_by, toggle_folders_first,
+    AddressMenu, Clip, Fnav, OP_LOG_LIMIT, Prompt, SettingsTab, SettingsView, SizeState, absolute,
+    apply_address_completion, apply_listing, apply_op_done, apply_op_progress, apply_open_event,
+    apply_settings, cancel_op, ensure_sizes, land_find, land_size, needs_size, persist_state,
+    places_in, refresh, request_find, resort, settings_dirty, sort_by, toggle_folders_first,
 };
 use crate::files::{
-    AddressCandidate, DirStats, Entry, FolderActivity, LinkKind, Listing, OpDone, Sort, SortDir,
-    SortKey, SortOrder, complete_address, resolve_path,
+    AddressCandidate, DirStats, Entry, FolderActivity, LinkKind, Listing, Op, OpDone, OpIssue,
+    OpKind, OpProgress, Sort, SortDir, SortKey, SortOrder, complete_address, resolve_path,
 };
 use crate::history::{FolderHistory, History, now_secs};
 use crate::keymap::{Action, ActionGroup};
@@ -307,6 +307,7 @@ fn assert_interactive_roles_have_help(rt: &Runtime<Fnav>, view: &str) {
 }
 
 mod address_bar;
+mod clipboard_badges;
 mod file_operations;
 mod history_pages;
 mod layout_sidebar_tooltips;

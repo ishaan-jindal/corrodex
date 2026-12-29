@@ -15,6 +15,7 @@ use crate::ui::theme::{
     HEADER, HEADER_HEIGHT, LIST_NAME, META, MUTED, ROW_HEIGHT, ROW_SELECTED, SECONDARY, SEPARATOR,
     TEXT, Width,
 };
+use crate::ui::widgets::clipboard_pill;
 
 pub(crate) fn body(s: &Fnav, width: Width) -> El {
     col()
@@ -89,17 +90,26 @@ fn sort_cell(s: &Fnav, id: &'static str, label: &'static str, key: SortKey) -> E
 }
 
 fn empty(s: &Fnav) -> El {
-    col().grow(1.0).min_w(0.0).min_h(0.0).center().child(
-        text(empty_message(s))
-            .font(META)
-            .color(if s.error.is_some() { TEXT } else { SECONDARY }),
-    )
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .center()
+        .child(
+            text(empty_message(s))
+                .font(META)
+                .color(if s.active_error().is_some() {
+                    TEXT
+                } else {
+                    SECONDARY
+                }),
+        )
 }
 
 /// What the list says when it has no rows to draw.
 pub(crate) fn empty_message(s: &Fnav) -> String {
-    if let Some(error) = &s.error {
-        return error.clone();
+    if let Some(error) = s.active_error() {
+        return error.to_owned();
     }
     if !s.search.text.is_empty() {
         return if s.find.is_pending() {
@@ -148,6 +158,8 @@ fn rows(s: &Fnav, width: Width) -> El {
 fn entry_row(s: &Fnav, entry: &Entry, width: Width) -> El {
     let t = theme();
     let selected = s.selected.contains(&entry.path);
+    let clipped = s.clip.as_ref().filter(|clip| clip.contains(&entry.path));
+    let cut = clipped.is_some_and(|clip| clip.cut);
     let name = entry.name.clone();
     // A cut-off name still reads in full on hover; a search hit also says where it lives.
     let tip = if s.search.text.is_empty() {
@@ -181,6 +193,45 @@ fn entry_row(s: &Fnav, entry: &Entry, width: Width) -> El {
     } else {
         icons::file(&entry.name)
     };
+    let icon_color = if cut {
+        MUTED
+    } else if entry.dir {
+        TEXT
+    } else {
+        SECONDARY
+    };
+    let name_color = if cut { SECONDARY } else { TEXT };
+    let meta_color = if cut { MUTED } else { SECONDARY };
+    let detail_color = if cut {
+        MUTED
+    } else if selected && entry.dir {
+        TEXT
+    } else {
+        SECONDARY
+    };
+    let mut label = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .pl(12.0)
+        .center_y()
+        .child(text(name).truncate().font(LIST_NAME).color(name_color));
+    if let Some(clip) = clipped {
+        label = label.child(
+            clipboard_pill(
+                if clip.cut {
+                    &icons::SCISSORS
+                } else {
+                    &icons::COPY
+                },
+                clip.row_label(),
+            )
+            .ml(8.0),
+        );
+    }
+    if let Some(parent) = parent {
+        let parent = text(parent).pl(10.0).truncate().font(META).color(MUTED);
+        label = label.child(if cut { parent.dim(0.6) } else { parent });
+    }
     let mut columns = row()
         .grow(1.0)
         .min_w(0.0)
@@ -189,33 +240,20 @@ fn entry_row(s: &Fnav, entry: &Entry, width: Width) -> El {
         .pr(25.5)
         .pt(2.0)
         .center_y()
-        .child(icon(glyph, 16.0).color(if entry.dir { TEXT } else { SECONDARY }))
-        .child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .pl(12.0)
-                .child(text(name).truncate().font(LIST_NAME).color(TEXT))
-                .children(
-                    parent.map(|parent| text(parent).pl(10.0).truncate().font(META).color(MUTED)),
-                ),
-        );
+        .child(icon(glyph, 16.0).color(icon_color))
+        .child(label);
     if width >= Width::Medium {
         columns = columns
             .child(
                 row()
                     .w(120.5)
-                    .child(text(modified).font(META).color(SECONDARY)),
+                    .child(text(modified).font(META).color(meta_color)),
             )
             .child(
                 row()
                     .w(108.0)
                     .justify_end()
-                    .child(text(detail).font(META).color(if selected && entry.dir {
-                        TEXT
-                    } else {
-                        SECONDARY
-                    })),
+                    .child(text(detail).font(META).color(detail_color)),
             );
     }
     row()

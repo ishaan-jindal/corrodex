@@ -405,7 +405,8 @@ fn listing_keeps_a_listed_selection_and_ignores_stale_ones() {
     assert!(apply_listing(&mut s, listing));
     assert_eq!(s.selected.lead(), Some(kept.as_path()));
     assert!(!s.loading);
-    assert_eq!(s.error.as_deref(), Some("nope"));
+    assert_eq!(s.scan_error.as_deref(), Some("nope"));
+    assert_eq!(s.active_error(), Some("nope"));
 
     // A listing for another folder changes nothing.
     s.selected.select(kept.clone());
@@ -421,7 +422,7 @@ fn listing_keeps_a_listed_selection_and_ignores_stale_ones() {
     assert_eq!(s.entries[0].name, "a.txt");
     assert_eq!(s.selected.lead(), Some(kept.as_path()));
     assert!(s.loading);
-    assert_eq!(s.error.as_deref(), Some("nope"));
+    assert_eq!(s.scan_error.as_deref(), Some("nope"));
 }
 
 #[test]

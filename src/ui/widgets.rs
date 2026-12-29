@@ -131,6 +131,19 @@ pub(crate) fn segmented(active: usize, options: &[&'static str], f: fn(&mut Fnav
     group
 }
 
+pub(crate) fn clipboard_pill(glyph: &'static Icon, label: impl Into<String>) -> El {
+    row()
+        .h(20.0)
+        .px(6.0)
+        .gap(4.0)
+        .radius(10.0)
+        .center_y()
+        .fill(CONTROL_BG)
+        .border(1.0, FIELD_BORDER)
+        .child(icon(glyph, 11.0).color(SECONDARY))
+        .child(text(label).font(KEYCAP).color(SECONDARY))
+}
+
 /// One shortcut key as a cap: "Ctrl", "Shift", "C".
 pub(crate) fn keycap(label: String) -> El {
     row()
