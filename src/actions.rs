@@ -258,7 +258,10 @@ enum OpenJob {
 }
 
 enum OpenStep {
-    Choose { path: PathBuf, targets: OpenTargets },
+    Choose {
+        path: PathBuf,
+        targets: Box<OpenTargets>,
+    },
     Failed(OpenFailure),
 }
 
@@ -440,20 +443,31 @@ fn run_open_job(job: OpenJob) -> Option<OpenEvent> {
                 "Can't set default app: {error}"
             ))),
         },
-        OpenJob::Open(requests) => {
-            let mut failure = None;
-            for request in requests {
-                match open_request(request) {
-                    Ok(()) => {}
-                    Err(OpenStep::Choose { path, targets }) => {
-                        return Some(OpenEvent::Choose { path, targets });
-                    }
-                    Err(OpenStep::Failed(failed)) => failure = Some(OpenEvent::Failure(failed)),
+        OpenJob::Open(requests) => run_open_steps(requests, open_request),
+    }
+}
+
+fn run_open_steps(
+    requests: impl IntoIterator<Item = OpenRequest>,
+    mut step: impl FnMut(OpenRequest) -> Result<(), OpenStep>,
+) -> Option<OpenEvent> {
+    let mut failure = None;
+    let mut choose = None;
+    for request in requests {
+        match step(request) {
+            Ok(()) => {}
+            Err(OpenStep::Choose { path, targets }) => {
+                if choose.is_none() {
+                    choose = Some((path, *targets));
                 }
             }
-            failure
+            Err(OpenStep::Failed(failed)) => failure = Some(OpenEvent::Failure(failed)),
         }
     }
+    if let Some((path, targets)) = choose {
+        return Some(OpenEvent::Choose { path, targets });
+    }
+    failure
 }
 
 fn open_request(request: OpenRequest) -> Result<(), OpenStep> {
@@ -476,7 +490,10 @@ fn open_request(request: OpenRequest) -> Result<(), OpenStep> {
             })
             .map_or(Ok(()), |failure| Err(OpenStep::Failed(failure)));
         }
-        Err(OpenStep::Choose { path, targets })
+        Err(OpenStep::Choose {
+            path,
+            targets: Box::new(targets),
+        })
     }
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     {
@@ -1236,5 +1253,53 @@ impl Action {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_a_batch_keeps_going_after_one_missing_handler() {
+        let dir = PathBuf::from("/corrodex/a");
+        let requests = vec![
+            OpenRequest {
+                path: dir.join("missing.bin"),
+                choice: None,
+            },
+            OpenRequest {
+                path: dir.join("a.txt"),
+                choice: None,
+            },
+            OpenRequest {
+                path: dir.join("b.txt"),
+                choice: None,
+            },
+        ];
+        let mut attempted = Vec::new();
+        let event = run_open_steps(requests, |request| {
+            attempted.push(request.path.clone());
+            if request.path.extension().and_then(|ext| ext.to_str()) == Some("bin") {
+                Err(OpenStep::Choose {
+                    path: request.path,
+                    targets: Box::new(OpenTargets::default()),
+                })
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(
+            attempted,
+            [
+                dir.join("missing.bin"),
+                dir.join("a.txt"),
+                dir.join("b.txt")
+            ]
+        );
+        assert!(matches!(
+            event,
+            Some(OpenEvent::Choose { path, .. }) if path == dir.join("missing.bin")
+        ));
     }
 }
