@@ -8,7 +8,8 @@ use rune::{
 
 use crate::actions::{
     copy_selected, copy_selected_path, create_link, delete_selected, is_pinned, new_folder,
-    open_path, open_settings, open_terminal, paste, rename_selected, toggle_hidden,
+    open_label, open_path, open_settings, open_terminal, open_with, paste, rename_selected,
+    toggle_hidden,
 };
 use crate::app::{Fnav, Menu, MenuSubmenu, refresh, sort_by, toggle_folders_first, toggle_pin};
 use crate::files::{LinkKind, SortDir, SortKey};
@@ -108,17 +109,33 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
             let entry = s.rows().iter().find(|e| &e.path == path)?;
             let dir = entry.dir;
             let target = entry.path.clone();
+            let open_with_target = target.clone();
+            let open_text = if dir {
+                "Open".to_owned()
+            } else {
+                open_label(s, &target)
+            };
             let pinned = is_pinned(s, &target);
             let pin_target = target.clone();
             panel = panel
                 .child(menu_item(
                     "menu-open",
-                    "Open",
+                    open_text,
                     &icons::FOLDER,
                     shortcut(s, Action::Open),
                     true,
                     move |s, _| open_path(s, &target),
                 ))
+                .children((!dir).then(|| {
+                    menu_item(
+                        "menu-open-with",
+                        "Open with…",
+                        &icons::APP_WINDOW,
+                        None,
+                        true,
+                        move |s, _| open_with(s, &open_with_target),
+                    )
+                }))
                 .child(menu_item(
                     "menu-pin",
                     if pinned {
@@ -467,12 +484,13 @@ fn open_submenu(s: &mut Fnav, target: MenuSubmenu, tx: &mut Tx) {
 
 fn menu_item(
     key: &'static str,
-    label: &'static str,
+    label: impl Into<String>,
     glyph: &'static Icon,
     shortcut: Option<String>,
     enabled: bool,
     f: impl Fn(&mut Fnav, &mut Tx) + 'static,
 ) -> El {
+    let label = label.into();
     let mut item = row()
         .key(key)
         .w_full()
@@ -482,8 +500,8 @@ fn menu_item(
         .center_y()
         .fill(Color::TRANSPARENT)
         .role("menuitem")
-        .label(label)
-        .help(label)
+        .label(label.clone())
+        .help(label.clone())
         .child(icon(glyph, 16.0).mr(10.0).color(MENU_ICON))
         .child(
             text(label)

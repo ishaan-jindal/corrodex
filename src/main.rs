@@ -17,6 +17,7 @@ mod fuzzy;
 mod history;
 mod keymap;
 mod navigation;
+mod opener;
 mod scenes;
 mod settings;
 mod ui;
