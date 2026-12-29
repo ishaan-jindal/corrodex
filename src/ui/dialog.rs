@@ -57,6 +57,11 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
             "Replace existing items?".to_owned(),
             "Overwrite",
         ),
+        Prompt::OpLog => (
+            "Operation log".to_owned(),
+            "Operation log".to_owned(),
+            "Close",
+        ),
         Prompt::ResetSettings => (
             "Reset all settings".to_owned(),
             "Reset all settings?".to_owned(),
@@ -111,6 +116,9 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
                     .mt(8.0),
             );
         }
+        Prompt::OpLog => {
+            sheet = sheet.child(op_log_body(s));
+        }
         Prompt::NewFolder(edit) | Prompt::Rename(edit) | Prompt::Link { edit, .. } => {
             sheet = sheet.child(
                 text_input(edit, DIALOG_BODY)
@@ -141,23 +149,22 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
         }
     }
 
-    let mut buttons = row()
-        .w_full()
-        .justify_end()
-        .gap(8.0)
-        .mt(18.0)
-        .flex_wrap()
-        .child(cancel_button());
-    if matches!(prompt, Prompt::Conflict(_)) {
-        buttons = buttons
-            .child(choice_button("Skip", Conflict::Skip))
-            .child(choice_button("Keep both", Conflict::KeepBoth));
-    }
-    if let Prompt::OpenWith { edit, .. } = prompt {
-        sheet = sheet.child(buttons.child(run_command_button(!edit.text.trim().is_empty())));
+    let mut buttons = row().w_full().justify_end().gap(8.0).mt(18.0).flex_wrap();
+    if matches!(prompt, Prompt::OpLog) {
+        sheet = sheet.child(buttons.child(close_button()));
     } else {
-        let delete = matches!(prompt, Prompt::Delete(_));
-        sheet = sheet.child(buttons.child(confirm_button(confirm, delete)));
+        buttons = buttons.child(cancel_button());
+        if matches!(prompt, Prompt::Conflict(_)) {
+            buttons = buttons
+                .child(choice_button("Skip", Conflict::Skip))
+                .child(choice_button("Keep both", Conflict::KeepBoth));
+        }
+        if let Prompt::OpenWith { edit, .. } = prompt {
+            sheet = sheet.child(buttons.child(run_command_button(!edit.text.trim().is_empty())));
+        } else {
+            let delete = matches!(prompt, Prompt::Delete(_));
+            sheet = sheet.child(buttons.child(confirm_button(confirm, delete)));
+        }
     }
     if width == Width::Tiny {
         sheet = sheet.h_full().scroll(ScrollSpec {
@@ -419,7 +426,40 @@ fn conflict_body(targets: &[PathBuf]) -> String {
     }
 }
 
-fn cancel_button() -> El {
+fn op_log_body(s: &Fnav) -> El {
+    let mut list = col()
+        .key("op-log-list")
+        .w_full()
+        .max_h(220.0)
+        .mt(12.0)
+        .gap(8.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    for (index, issue) in s.op_log.iter().rev().enumerate() {
+        list = list.child(
+            col()
+                .key(format!("op-log-issue-{index}"))
+                .w_full()
+                .gap(2.0)
+                .child(
+                    text(issue.path.display().to_string())
+                        .font(DIALOG_BODY)
+                        .color(TEXT)
+                        .truncate(),
+                )
+                .child(
+                    text(issue.reason.clone())
+                        .font(META)
+                        .color(SECONDARY)
+                        .wrap(),
+                ),
+        );
+    }
+    list
+}
+
+fn dialog_outline_button(label: &'static str) -> El {
     el().h(36.0)
         .px(16.0)
         .radius(8.0)
@@ -429,9 +469,18 @@ fn cancel_button() -> El {
         .press(oklch(1.0, 0.0, 0.0).alpha(0.07))
         .press_scale(0.97)
         .role("button")
-        .label("Cancel")
-        .help("Cancel")
-        .child(text("Cancel").font(BUTTON).color(TEXT))
+        .label(label)
+        .help(label)
+        .child(text(label).font(BUTTON).color(TEXT))
+}
+
+fn cancel_button() -> El {
+    dialog_outline_button("Cancel").on_press(|s: &mut Fnav| s.prompt = None)
+}
+
+fn close_button() -> El {
+    dialog_outline_button("Close")
+        .key("op-log-close")
         .on_press(|s: &mut Fnav| s.prompt = None)
 }
 

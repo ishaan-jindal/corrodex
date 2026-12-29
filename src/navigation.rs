@@ -26,6 +26,7 @@ pub(crate) enum Location {
 /// Opens a folder without touching the history, as a history move or a landing scene does.
 fn set_dir(s: &mut Fnav, dir: PathBuf) {
     s.dir = dir;
+    s.error = None;
     s.page = Page::Folder;
     s.address.text = s.dir.display().to_string();
     s.address_menu = None;

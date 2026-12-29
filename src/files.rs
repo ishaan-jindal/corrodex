@@ -2,10 +2,11 @@
 
 use std::cmp::Ordering;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use notify::Watcher;
 
@@ -760,6 +761,39 @@ pub enum Op {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpKind {
+    Copy,
+    Move,
+    Delete,
+}
+
+impl OpKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            OpKind::Copy => "Copying",
+            OpKind::Move => "Moving",
+            OpKind::Delete => "Deleting",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpProgress {
+    pub kind: OpKind,
+    pub items_done: u64,
+    pub items_total: u64,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub elapsed: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpIssue {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
 /// What an operation left behind: what to select, or why it failed.
 pub struct OpDone {
     pub select: Vec<PathBuf>,
@@ -768,107 +802,448 @@ pub struct OpDone {
     pub cut: bool,
     /// Destinations an asking paste found already taken; it pasted nothing.
     pub conflicts: Vec<PathBuf>,
+    pub cancelled: bool,
+    pub issues: Vec<OpIssue>,
 }
 
-pub fn run_op(op: Op) -> OpDone {
-    let cut = matches!(&op, Op::Paste { cut: true, .. });
-    let done = |select, error| OpDone {
-        select,
-        error,
+#[cfg(test)]
+fn run_op(op: Op) -> OpDone {
+    static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
+    run_op_with(op, |_| {}, &NEVER_CANCELLED)
+}
+
+const PROGRESS_ITEM_BATCH: u64 = 8;
+const PROGRESS_BYTE_BATCH: u64 = 1024 * 1024;
+const COPY_CHUNK: usize = 64 * 1024;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Measure {
+    items: u64,
+    bytes: u64,
+}
+
+impl Measure {
+    fn add(&mut self, other: Measure) {
+        self.items += other.items;
+        self.bytes += other.bytes;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flow {
+    Done,
+    Cancelled,
+}
+
+struct OpError {
+    issue: OpIssue,
+    message: String,
+}
+
+impl OpError {
+    fn simple(path: &Path, reason: &str) -> Self {
+        OpError {
+            issue: OpIssue {
+                path: path.to_path_buf(),
+                reason: reason.to_owned(),
+            },
+            message: reason.to_owned(),
+        }
+    }
+}
+
+fn io_failure(path: &Path, error: &io::Error) -> OpError {
+    OpError {
+        issue: OpIssue {
+            path: path.to_path_buf(),
+            reason: error.to_string(),
+        },
+        message: error.to_string(),
+    }
+}
+
+fn delete_failure(top: &Path, path: &Path, error: &io::Error) -> OpError {
+    OpError {
+        issue: OpIssue {
+            path: path.to_path_buf(),
+            reason: error.to_string(),
+        },
+        message: format!("Can't delete {}: {error}", top.display()),
+    }
+}
+
+struct Reporter<'a> {
+    kind: OpKind,
+    items_done: u64,
+    items_total: u64,
+    bytes_done: u64,
+    bytes_total: u64,
+    emitted_items: u64,
+    emitted_bytes: u64,
+    started: Instant,
+    emit: &'a mut dyn FnMut(OpProgress),
+}
+
+impl<'a> Reporter<'a> {
+    fn new(kind: OpKind, total: Measure, emit: &'a mut dyn FnMut(OpProgress)) -> Self {
+        let mut reporter = Reporter {
+            kind,
+            items_done: 0,
+            items_total: total.items,
+            bytes_done: 0,
+            bytes_total: total.bytes,
+            emitted_items: 0,
+            emitted_bytes: 0,
+            started: Instant::now(),
+            emit,
+        };
+        reporter.emit_snapshot(Duration::ZERO);
+        reporter
+    }
+
+    fn snapshot(&self, elapsed: Duration) -> OpProgress {
+        OpProgress {
+            kind: self.kind,
+            items_done: self.items_done,
+            items_total: self.items_total,
+            bytes_done: self.bytes_done,
+            bytes_total: self.bytes_total,
+            elapsed,
+        }
+    }
+
+    fn emit_snapshot(&mut self, elapsed: Duration) {
+        let snapshot = self.snapshot(elapsed);
+        self.emitted_items = self.items_done;
+        self.emitted_bytes = self.bytes_done;
+        (self.emit)(snapshot);
+    }
+
+    fn maybe_emit(&mut self) {
+        if self.items_done.saturating_sub(self.emitted_items) >= PROGRESS_ITEM_BATCH
+            || self.bytes_done.saturating_sub(self.emitted_bytes) >= PROGRESS_BYTE_BATCH
+        {
+            self.emit_snapshot(self.started.elapsed());
+        }
+    }
+
+    fn complete(&mut self, items: u64, bytes: u64) {
+        self.items_done += items;
+        self.bytes_done += bytes;
+        self.maybe_emit();
+    }
+
+    fn add_bytes(&mut self, bytes: u64) {
+        self.bytes_done += bytes;
+        self.maybe_emit();
+    }
+
+    fn item_done(&mut self) {
+        self.complete(1, 0);
+    }
+
+    fn finish(&mut self) {
+        self.emit_snapshot(self.started.elapsed());
+    }
+}
+
+fn op_done(cut: bool) -> OpDone {
+    OpDone {
+        select: Vec::new(),
+        error: None,
         cut,
         conflicts: Vec::new(),
-    };
+        cancelled: false,
+        issues: Vec::new(),
+    }
+}
+
+pub fn run_op_with(op: Op, mut progress: impl FnMut(OpProgress), cancel: &AtomicBool) -> OpDone {
+    let cut = matches!(&op, Op::Paste { cut: true, .. });
     match op {
         Op::NewFolder { dir, name } => {
             let path = dir.join(&name);
             match fs::create_dir(&path) {
-                Ok(()) => done(vec![path], None),
-                Err(e) => done(
-                    Vec::new(),
-                    Some(format!("Can't create {}: {e}", path.display())),
-                ),
+                Ok(()) => OpDone {
+                    select: vec![path],
+                    ..op_done(cut)
+                },
+                Err(e) => OpDone {
+                    error: Some(format!("Can't create {}: {e}", path.display())),
+                    issues: vec![OpIssue {
+                        path: path.clone(),
+                        reason: e.to_string(),
+                    }],
+                    ..op_done(cut)
+                },
             }
         }
         Op::Rename { from, to } => {
             if exists(&to) {
-                done(Vec::new(), Some(format!("{} already exists", to.display())))
+                OpDone {
+                    error: Some(format!("{} already exists", to.display())),
+                    issues: vec![OpIssue {
+                        path: to.clone(),
+                        reason: "already exists".into(),
+                    }],
+                    ..op_done(cut)
+                }
             } else {
                 match fs::rename(&from, &to) {
-                    Ok(()) => done(vec![to], None),
-                    Err(e) => done(
-                        Vec::new(),
-                        Some(format!("Can't rename {}: {e}", from.display())),
-                    ),
+                    Ok(()) => OpDone {
+                        select: vec![to],
+                        ..op_done(cut)
+                    },
+                    Err(e) => OpDone {
+                        error: Some(format!("Can't rename {}: {e}", from.display())),
+                        issues: vec![OpIssue {
+                            path: from.clone(),
+                            reason: e.to_string(),
+                        }],
+                        ..op_done(cut)
+                    },
                 }
             }
         }
         Op::Link { from, to, kind } => {
             if exists(&to) {
-                done(Vec::new(), Some(format!("{} already exists", to.display())))
+                OpDone {
+                    error: Some(format!("{} already exists", to.display())),
+                    issues: vec![OpIssue {
+                        path: to.clone(),
+                        reason: "already exists".into(),
+                    }],
+                    ..op_done(cut)
+                }
             } else if let Err(e) = fs::symlink_metadata(&from) {
-                done(
-                    Vec::new(),
-                    Some(format!("Can't create link {}: {e}", from.display())),
-                )
+                OpDone {
+                    error: Some(format!("Can't create link {}: {e}", from.display())),
+                    issues: vec![OpIssue {
+                        path: from.clone(),
+                        reason: e.to_string(),
+                    }],
+                    ..op_done(cut)
+                }
             } else {
                 let result = match kind {
                     LinkKind::Symbolic => symbolic_link(&from, &to),
                     LinkKind::Hard => fs::hard_link(&from, &to),
                 };
                 match result {
-                    Ok(()) => done(vec![to], None),
-                    Err(e) => done(
-                        Vec::new(),
-                        Some(format!("Can't create link {}: {e}", to.display())),
-                    ),
+                    Ok(()) => OpDone {
+                        select: vec![to],
+                        ..op_done(cut)
+                    },
+                    Err(e) => OpDone {
+                        error: Some(format!("Can't create link {}: {e}", to.display())),
+                        issues: vec![OpIssue {
+                            path: to.clone(),
+                            reason: e.to_string(),
+                        }],
+                        ..op_done(cut)
+                    },
                 }
             }
         }
-        Op::Delete { paths } => {
-            let mut error = None;
-            for path in paths {
-                if let Err(e) = remove(&path) {
-                    error = Some(format!("Can't delete {}: {e}", path.display()));
-                    break;
-                }
-            }
-            done(Vec::new(), error)
-        }
+        Op::Delete { paths } => run_delete(paths, cut, &mut progress, cancel),
         Op::Paste {
             from,
             dir,
             cut,
             on_conflict,
-        } => {
-            // Ask checks every destination first: one clash holds the whole paste back, so
-            // nothing lands until the user has chosen.
-            if on_conflict == Conflict::Ask {
-                let conflicts = taken_destinations(&from, &dir);
-                if !conflicts.is_empty() {
-                    return OpDone {
-                        select: Vec::new(),
-                        error: None,
-                        cut,
-                        conflicts,
-                    };
-                }
+        } => run_paste(from, dir, cut, on_conflict, &mut progress, cancel),
+    }
+}
+
+fn run_delete(
+    paths: Vec<PathBuf>,
+    cut: bool,
+    progress: &mut dyn FnMut(OpProgress),
+    cancel: &AtomicBool,
+) -> OpDone {
+    if cancel.load(AtomicOrdering::Relaxed) {
+        return OpDone {
+            cancelled: true,
+            ..op_done(cut)
+        };
+    }
+    let mut measures = Vec::with_capacity(paths.len());
+    for path in &paths {
+        let Some(measure) = measure_delete(path, cancel) else {
+            return OpDone {
+                cancelled: true,
+                ..op_done(cut)
+            };
+        };
+        measures.push(measure);
+    }
+    let total = measures
+        .iter()
+        .fold(Measure::default(), |mut total, measure| {
+            total.add(*measure);
+            total
+        });
+    let mut reporter = Reporter::new(OpKind::Delete, total, progress);
+    let mut error = None;
+    let mut issues = Vec::new();
+    let mut cancelled = false;
+    for path in paths {
+        if cancel.load(AtomicOrdering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+        match remove_tracked(&path, &path, &mut reporter, cancel) {
+            Ok(Flow::Done) => {}
+            Ok(Flow::Cancelled) => {
+                cancelled = true;
+                break;
             }
-            // Stops at the first failure; what already landed is still selected and refreshed.
-            let mut select = Vec::new();
-            let mut error = None;
-            for path in from {
-                match paste_one(&path, &dir, cut, on_conflict) {
-                    Ok(Some(to)) => select.push(to),
-                    Ok(None) => {}
-                    Err(e) => {
-                        error = Some(e);
-                        break;
-                    }
-                }
+            Err(err) => {
+                issues.push(err.issue);
+                error = Some(err.message);
+                break;
             }
-            done(select, error)
         }
     }
+    reporter.finish();
+    OpDone {
+        error,
+        cancelled,
+        issues,
+        ..op_done(cut)
+    }
+}
+
+fn run_paste(
+    from: Vec<PathBuf>,
+    dir: PathBuf,
+    cut: bool,
+    on_conflict: Conflict,
+    progress: &mut dyn FnMut(OpProgress),
+    cancel: &AtomicBool,
+) -> OpDone {
+    if cancel.load(AtomicOrdering::Relaxed) {
+        return OpDone {
+            cancelled: true,
+            ..op_done(cut)
+        };
+    }
+    if on_conflict == Conflict::Ask {
+        let conflicts = taken_destinations(&from, &dir);
+        if !conflicts.is_empty() {
+            return OpDone {
+                conflicts,
+                ..op_done(cut)
+            };
+        }
+    }
+    let mut measures = Vec::with_capacity(from.len());
+    for path in &from {
+        let Some(measure) = measure_copy(path, cancel) else {
+            return OpDone {
+                cancelled: true,
+                ..op_done(cut)
+            };
+        };
+        measures.push(measure);
+    }
+    let total = measures
+        .iter()
+        .fold(Measure::default(), |mut total, measure| {
+            total.add(*measure);
+            total
+        });
+    let kind = if cut { OpKind::Move } else { OpKind::Copy };
+    let mut reporter = Reporter::new(kind, total, progress);
+    let mut select = Vec::new();
+    let mut error = None;
+    let mut issues = Vec::new();
+    let mut cancelled = false;
+    for (path, measure) in from.into_iter().zip(measures) {
+        if cancel.load(AtomicOrdering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+        match paste_one(
+            &path,
+            &dir,
+            cut,
+            on_conflict,
+            measure,
+            &mut reporter,
+            cancel,
+        ) {
+            Ok(Pasting::Pasted(to)) => select.push(to),
+            Ok(Pasting::Skipped) => reporter.complete(measure.items, measure.bytes),
+            Ok(Pasting::Cancelled) => {
+                cancelled = true;
+                break;
+            }
+            Err(err) => {
+                issues.push(err.issue);
+                error = Some(err.message);
+                break;
+            }
+        }
+    }
+    reporter.finish();
+    OpDone {
+        select,
+        error,
+        cancelled,
+        issues,
+        ..op_done(cut)
+    }
+}
+
+fn measure_copy(path: &Path, cancel: &AtomicBool) -> Option<Measure> {
+    if cancel.load(AtomicOrdering::Relaxed) {
+        return None;
+    }
+    let Ok(meta) = fs::metadata(path) else {
+        return Some(Measure::default());
+    };
+    let mut measure = Measure {
+        items: 1,
+        bytes: if meta.is_dir() { 0 } else { meta.len() },
+    };
+    if meta.is_dir() {
+        let Ok(read) = fs::read_dir(path) else {
+            return Some(measure);
+        };
+        for item in read {
+            let Ok(item) = item else { continue };
+            measure.add(measure_copy(&item.path(), cancel)?);
+        }
+    }
+    Some(measure)
+}
+
+fn measure_delete(path: &Path, cancel: &AtomicBool) -> Option<Measure> {
+    if cancel.load(AtomicOrdering::Relaxed) {
+        return None;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return Some(Measure::default());
+    };
+    let mut measure = Measure {
+        items: 1,
+        bytes: if meta.file_type().is_file() {
+            meta.len()
+        } else {
+            0
+        },
+    };
+    if meta.is_dir() {
+        let Ok(read) = fs::read_dir(path) else {
+            return Some(measure);
+        };
+        for item in read {
+            let Ok(item) = item else { continue };
+            measure.add(measure_delete(&item.path(), cancel)?);
+        }
+    }
+    Some(measure)
 }
 
 fn taken_destinations(from: &[PathBuf], dir: &Path) -> Vec<PathBuf> {
@@ -890,62 +1265,128 @@ fn paste_target(from: &Path, dir: &Path) -> Option<PathBuf> {
     Some(dir.join(from.file_name()?))
 }
 
+enum Pasting {
+    Pasted(PathBuf),
+    Skipped,
+    Cancelled,
+}
+
 fn paste_one(
     from: &Path,
     dir: &Path,
     cut: bool,
     on_conflict: Conflict,
-) -> Result<Option<PathBuf>, String> {
+    measure: Measure,
+    progress: &mut Reporter<'_>,
+    cancel: &AtomicBool,
+) -> Result<Pasting, OpError> {
+    if cancel.load(AtomicOrdering::Relaxed) {
+        return Ok(Pasting::Cancelled);
+    }
     let Some(to) = paste_target(from, dir) else {
-        return Err("This item can't be pasted here".into());
+        return Err(OpError::simple(from, "This item can't be pasted here"));
     };
     if to == from {
-        Err("Already in this folder".into())
+        Err(OpError::simple(from, "Already in this folder"))
     } else if to.starts_with(from) {
-        Err("Can't paste a folder into itself".into())
+        Err(OpError::simple(from, "Can't paste a folder into itself"))
     } else if exists(&to) {
         match on_conflict {
-            Conflict::Ask => Err(format!("{} already exists", to.display())),
-            Conflict::Skip => Ok(None),
+            Conflict::Ask => Err(OpError {
+                issue: OpIssue {
+                    path: to.clone(),
+                    reason: "already exists".into(),
+                },
+                message: format!("{} already exists", to.display()),
+            }),
+            Conflict::Skip => Ok(Pasting::Skipped),
             Conflict::Overwrite => {
                 // Hold the old item aside until its replacement lands: a failed paste must not
                 // lose it. The aside name is a free sibling, so the rename can't clobber anything.
                 let aside = free_name(&to, from.is_dir());
-                fs::rename(&to, &aside)
-                    .map_err(|e| format!("Can't replace {}: {e}", to.display()))?;
-                match paste(from, &to, cut) {
-                    Ok(pasted) => {
+                fs::rename(&to, &aside).map_err(|e| OpError {
+                    issue: OpIssue {
+                        path: to.clone(),
+                        reason: e.to_string(),
+                    },
+                    message: format!("Can't replace {}: {e}", to.display()),
+                })?;
+                match paste(from, &to, cut, measure, progress, cancel) {
+                    Ok(Flow::Done) => {
                         let _ = remove(&aside);
-                        Ok(Some(pasted))
+                        Ok(Pasting::Pasted(to))
                     }
-                    Err(e) => {
+                    Ok(Flow::Cancelled) => {
                         if fs::rename(&aside, &to).is_err() {
-                            return Err(format!("{e}; the old item is at {}", aside.display()));
+                            return Err(OpError {
+                                issue: OpIssue {
+                                    path: aside.clone(),
+                                    reason: "couldn't restore the old item".into(),
+                                },
+                                message: format!(
+                                    "Operation cancelled; the old item is at {}",
+                                    aside.display()
+                                ),
+                            });
                         }
-                        Err(e)
+                        Ok(Pasting::Cancelled)
+                    }
+                    Err(err) => {
+                        if fs::rename(&aside, &to).is_err() {
+                            return Err(OpError {
+                                message: format!(
+                                    "{}; the old item is at {}",
+                                    err.message,
+                                    aside.display()
+                                ),
+                                issue: err.issue,
+                            });
+                        }
+                        Err(err)
                     }
                 }
             }
             Conflict::KeepBoth => {
                 let to = free_name(&to, from.is_dir());
-                paste(from, &to, cut).map(Some)
+                match paste(from, &to, cut, measure, progress, cancel)? {
+                    Flow::Done => Ok(Pasting::Pasted(to)),
+                    Flow::Cancelled => Ok(Pasting::Cancelled),
+                }
             }
         }
     } else {
-        paste(from, &to, cut).map(Some)
+        match paste(from, &to, cut, measure, progress, cancel)? {
+            Flow::Done => Ok(Pasting::Pasted(to)),
+            Flow::Cancelled => Ok(Pasting::Cancelled),
+        }
     }
 }
 
-fn paste(from: &Path, to: &Path, cut: bool) -> Result<PathBuf, String> {
-    if cut {
-        move_path(from, to)
-            .map(|_| to.to_path_buf())
-            .map_err(|e| format!("Can't move {}: {e}", from.display()))
+fn paste(
+    from: &Path,
+    to: &Path,
+    cut: bool,
+    measure: Measure,
+    progress: &mut Reporter<'_>,
+    cancel: &AtomicBool,
+) -> Result<Flow, OpError> {
+    let result = if cut {
+        move_path(from, to, measure, progress, cancel)
     } else {
-        copy_path(from, to)
-            .map(|_| to.to_path_buf())
-            .map_err(|e| format!("Can't copy {}: {e}", from.display()))
-    }
+        copy_path(from, to, progress, cancel)
+    };
+    result.map_err(|err| {
+        let message = format!(
+            "Can't {} {}: {}",
+            if cut { "move" } else { "copy" },
+            from.display(),
+            err.issue.reason
+        );
+        OpError {
+            issue: err.issue,
+            message,
+        }
+    })
 }
 
 fn free_name(path: &Path, folder: bool) -> PathBuf {
@@ -1001,41 +1442,152 @@ fn remove(path: &Path) -> io::Result<()> {
 }
 
 /// Rename, falling back to a copy and delete when the two paths are on different filesystems.
-fn move_path(from: &Path, to: &Path) -> io::Result<()> {
+fn move_path(
+    from: &Path,
+    to: &Path,
+    measure: Measure,
+    progress: &mut Reporter<'_>,
+    cancel: &AtomicBool,
+) -> Result<Flow, OpError> {
     match fs::rename(from, to) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-            copy_path(from, to)?;
-            remove(from)
+        Ok(()) => {
+            progress.complete(measure.items, measure.bytes);
+            Ok(Flow::Done)
         }
-        Err(e) => Err(e),
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+            match copy_path(from, to, progress, cancel)? {
+                Flow::Cancelled => Ok(Flow::Cancelled),
+                Flow::Done => {
+                    remove(from).map_err(|e| io_failure(from, &e))?;
+                    Ok(Flow::Done)
+                }
+            }
+        }
+        Err(e) => Err(io_failure(from, &e)),
     }
 }
 
-/// Recursive copy. Symlinks are followed, as `fs::copy` does; a failed copy removes its partial
-/// destination.
-fn copy_path(from: &Path, to: &Path) -> io::Result<()> {
-    let meta = fs::metadata(from)?;
+fn remove_tracked(
+    path: &Path,
+    top: &Path,
+    progress: &mut Reporter<'_>,
+    cancel: &AtomicBool,
+) -> Result<Flow, OpError> {
+    if cancel.load(AtomicOrdering::Relaxed) {
+        return Ok(Flow::Cancelled);
+    }
+    let meta = fs::symlink_metadata(path).map_err(|e| delete_failure(top, path, &e))?;
+    if meta.is_dir() {
+        let read = fs::read_dir(path).map_err(|e| delete_failure(top, path, &e))?;
+        for item in read {
+            if cancel.load(AtomicOrdering::Relaxed) {
+                return Ok(Flow::Cancelled);
+            }
+            let item = item.map_err(|e| delete_failure(top, path, &e))?;
+            match remove_tracked(&item.path(), top, progress, cancel)? {
+                Flow::Cancelled => return Ok(Flow::Cancelled),
+                Flow::Done => {}
+            }
+        }
+        if cancel.load(AtomicOrdering::Relaxed) {
+            return Ok(Flow::Cancelled);
+        }
+        fs::remove_dir(path).map_err(|e| delete_failure(top, path, &e))?;
+        progress.complete(1, 0);
+    } else {
+        let bytes = if meta.file_type().is_file() {
+            meta.len()
+        } else {
+            0
+        };
+        fs::remove_file(path).map_err(|e| delete_failure(top, path, &e))?;
+        progress.complete(1, bytes);
+    }
+    Ok(Flow::Done)
+}
+
+fn copy_path(
+    from: &Path,
+    to: &Path,
+    progress: &mut Reporter<'_>,
+    cancel: &AtomicBool,
+) -> Result<Flow, OpError> {
+    if cancel.load(AtomicOrdering::Relaxed) {
+        return Ok(Flow::Cancelled);
+    }
+    let meta = fs::metadata(from).map_err(|e| io_failure(from, &e))?;
     if meta.is_dir() {
         let result = (|| {
-            fs::create_dir(to)?;
-            for item in fs::read_dir(from)? {
-                let item = item?;
-                copy_path(&item.path(), &to.join(item.file_name()))?;
+            fs::create_dir(to).map_err(|e| io_failure(to, &e))?;
+            let read = fs::read_dir(from).map_err(|e| io_failure(from, &e))?;
+            for item in read {
+                if cancel.load(AtomicOrdering::Relaxed) {
+                    return Ok(Flow::Cancelled);
+                }
+                let item = item.map_err(|e| io_failure(from, &e))?;
+                match copy_path(&item.path(), &to.join(item.file_name()), progress, cancel)? {
+                    Flow::Cancelled => return Ok(Flow::Cancelled),
+                    Flow::Done => {}
+                }
             }
-            Ok(())
+            progress.complete(1, 0);
+            Ok(Flow::Done)
         })();
-        if result.is_err() {
-            let _ = fs::remove_dir_all(to);
+        match result {
+            Ok(Flow::Done) => Ok(Flow::Done),
+            other => {
+                let _ = fs::remove_dir_all(to);
+                other
+            }
         }
-        result
     } else {
-        let result = fs::copy(from, to).map(|_| ());
-        if result.is_err() {
-            let _ = fs::remove_file(to);
-        }
-        result
+        copy_file(from, to, progress, cancel)
     }
+}
+
+fn copy_file(
+    from: &Path,
+    to: &Path,
+    progress: &mut Reporter<'_>,
+    cancel: &AtomicBool,
+) -> Result<Flow, OpError> {
+    let meta = fs::metadata(from).map_err(|e| io_failure(from, &e))?;
+    let mut reader = fs::File::open(from).map_err(|e| io_failure(from, &e))?;
+    let mut writer = fs::File::create(to).map_err(|e| io_failure(to, &e))?;
+    let mut buf = [0u8; COPY_CHUNK];
+    let flow = loop {
+        if cancel.load(AtomicOrdering::Relaxed) {
+            break Flow::Cancelled;
+        }
+        let n = match reader.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                drop(writer);
+                let _ = fs::remove_file(to);
+                return Err(io_failure(from, &e));
+            }
+        };
+        if n == 0 {
+            break Flow::Done;
+        }
+        if let Err(e) = writer.write_all(&buf[..n]) {
+            drop(writer);
+            let _ = fs::remove_file(to);
+            return Err(io_failure(to, &e));
+        }
+        progress.add_bytes(n as u64);
+    };
+    drop(writer);
+    if flow == Flow::Cancelled {
+        let _ = fs::remove_file(to);
+        return Ok(Flow::Cancelled);
+    }
+    if let Err(e) = fs::set_permissions(to, meta.permissions()) {
+        let _ = fs::remove_file(to);
+        return Err(io_failure(to, &e));
+    }
+    progress.item_done();
+    Ok(Flow::Done)
 }
 
 #[cfg(test)]
@@ -1054,6 +1606,13 @@ mod tests {
         fs::create_dir_all(dir.join("Beta")).unwrap();
         fs::write(dir.join("b.txt"), b"hello").unwrap();
         fs::write(dir.join(".hidden"), b"x").unwrap();
+        dir
+    }
+
+    fn fresh_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("corrodex-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
         dir
     }
 
@@ -1930,6 +2489,231 @@ mod tests {
         assert!(done.error.is_none());
         assert!(fs::symlink_metadata(&link).is_err());
         assert_eq!(fs::read(dir.join("target.txt")).unwrap(), b"keep");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn progress_reports_totals_in_batches_and_finishes() {
+        let base = fresh_dir("op-progress");
+        let source = base.join("many");
+        fs::create_dir_all(&source).unwrap();
+        for i in 0..20 {
+            fs::write(source.join(format!("f{i}.txt")), b"0123456789").unwrap();
+        }
+        let dest = base.join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let mut snapshots = Vec::new();
+        let cancel = AtomicBool::new(false);
+        let done = run_op_with(
+            Op::Paste {
+                from: vec![source.clone()],
+                dir: dest.clone(),
+                cut: false,
+                on_conflict: Conflict::Ask,
+            },
+            |progress| snapshots.push(progress),
+            &cancel,
+        );
+        assert!(done.error.is_none(), "{:?}", done.error);
+        assert!(!done.cancelled && done.issues.is_empty());
+        assert_eq!(done.select, vec![dest.join("many")]);
+
+        let first = snapshots.first().expect("initial progress");
+        assert_eq!(first.kind, OpKind::Copy);
+        assert_eq!((first.items_done, first.items_total), (0, 21));
+        assert_eq!((first.bytes_done, first.bytes_total), (0, 200));
+        assert_eq!(first.elapsed, Duration::ZERO);
+
+        let last = snapshots.last().expect("final progress");
+        assert_eq!(last.kind, OpKind::Copy);
+        assert_eq!((last.items_done, last.items_total), (21, 21));
+        assert_eq!((last.bytes_done, last.bytes_total), (200, 200));
+        assert!(last.elapsed >= first.elapsed);
+
+        assert!(
+            snapshots.len() > 2 && snapshots.len() < 21,
+            "{}",
+            snapshots.len()
+        );
+        let intermediate: Vec<u64> = snapshots[1..snapshots.len() - 1]
+            .iter()
+            .map(|progress| progress.items_done)
+            .collect();
+        assert!(
+            intermediate.iter().any(|&done| done > 0 && done < 21),
+            "{intermediate:?}"
+        );
+        assert!(
+            snapshots
+                .windows(2)
+                .all(|pair| pair[0].items_done <= pair[1].items_done)
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn cancelling_a_copy_cleans_the_partial_destination_and_keeps_the_source() {
+        let base = fresh_dir("op-cancel-copy");
+        let source = base.join("big.bin");
+        let len = PROGRESS_BYTE_BATCH as usize + COPY_CHUNK * 2;
+        let content = vec![7u8; len];
+        fs::write(&source, &content).unwrap();
+        let dest = base.join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut triggered = false;
+        let done = run_op_with(
+            Op::Paste {
+                from: vec![source.clone()],
+                dir: dest.clone(),
+                cut: false,
+                on_conflict: Conflict::Ask,
+            },
+            |progress| {
+                if progress.bytes_done >= PROGRESS_BYTE_BATCH {
+                    cancel.store(true, AtomicOrdering::Relaxed);
+                    triggered = true;
+                }
+            },
+            &cancel,
+        );
+        assert!(triggered, "progress should report before the copy finishes");
+        assert!(done.cancelled);
+        assert!(done.error.is_none(), "{:?}", done.error);
+        assert!(done.select.is_empty());
+        assert!(done.issues.is_empty());
+        assert!(
+            !dest.join("big.bin").exists(),
+            "the partial destination is cleaned up"
+        );
+        assert_eq!(fs::read(&source).unwrap(), content);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn cancelling_a_delete_stops_partway_through_a_folder() {
+        let base = fresh_dir("op-cancel-delete");
+        let tree = base.join("tree");
+        fs::create_dir(&tree).unwrap();
+        for i in 0..10 {
+            fs::write(tree.join(format!("f{i}.txt")), b"abc").unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let mut snapshots = Vec::new();
+        let done = run_op_with(
+            Op::Delete {
+                paths: vec![tree.clone()],
+            },
+            |progress| {
+                snapshots.push(progress.clone());
+                if progress.items_done >= PROGRESS_ITEM_BATCH {
+                    cancel.store(true, AtomicOrdering::Relaxed);
+                }
+            },
+            &cancel,
+        );
+        assert!(done.cancelled);
+        assert!(done.error.is_none(), "{:?}", done.error);
+        assert!(
+            tree.is_dir(),
+            "the folder stays until its contents are gone"
+        );
+        assert_eq!(fs::read_dir(&tree).unwrap().count(), 2);
+        let first = snapshots.first().expect("initial progress");
+        assert_eq!(first.kind, OpKind::Delete);
+        assert_eq!(first.kind.label(), "Deleting");
+        assert_eq!((first.items_total, first.bytes_total), (11, 30));
+        assert_eq!(snapshots.last().unwrap().items_done, 8);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_rename_move_completes_the_measured_progress_at_once() {
+        let base = fresh_dir("op-move-progress");
+        let source = base.join("moved.txt");
+        fs::write(&source, b"hello").unwrap();
+        let dest = base.join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let mut snapshots = Vec::new();
+        let cancel = AtomicBool::new(false);
+        let done = run_op_with(
+            Op::Paste {
+                from: vec![source.clone()],
+                dir: dest.clone(),
+                cut: true,
+                on_conflict: Conflict::Ask,
+            },
+            |progress| snapshots.push(progress),
+            &cancel,
+        );
+        assert!(done.error.is_none(), "{:?}", done.error);
+        assert!(!done.cancelled && done.cut);
+        let first = snapshots.first().expect("initial progress");
+        assert_eq!(first.kind, OpKind::Move);
+        assert_eq!((first.items_total, first.bytes_total), (1, 5));
+        let last = snapshots.last().expect("final progress");
+        assert_eq!((last.items_done, last.items_total), (1, 1));
+        assert_eq!((last.bytes_done, last.bytes_total), (5, 5));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn operation_failures_keep_an_issue_with_path_and_concise_reason() {
+        let dir = temp_tree("op-issues");
+        let done = run_op(Op::Paste {
+            from: vec![dir.join("b.txt")],
+            dir: dir.clone(),
+            cut: false,
+            on_conflict: Conflict::Ask,
+        });
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("Already in this folder"))
+        );
+        assert_eq!(
+            done.issues,
+            vec![OpIssue {
+                path: dir.join("b.txt"),
+                reason: "Already in this folder".into(),
+            }]
+        );
+        assert!(!done.cancelled);
+
+        let missing = dir.join("gone.txt");
+        let expected_reason = fs::symlink_metadata(&missing).unwrap_err().to_string();
+        let done = run_op(Op::Delete {
+            paths: vec![missing.clone()],
+        });
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("Can't delete"))
+        );
+        assert!(!done.cancelled);
+        assert_eq!(
+            done.issues,
+            vec![OpIssue {
+                path: missing,
+                reason: expected_reason,
+            }]
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn run_op_wrapper_still_runs_without_progress_or_cancellation() {
+        let dir = temp_tree("op-wrapper");
+        let made = dir.join("made");
+        let done = run_op(Op::NewFolder {
+            dir: dir.clone(),
+            name: "made".into(),
+        });
+        assert!(done.error.is_none());
+        assert!(!done.cancelled);
+        assert!(done.issues.is_empty());
+        assert_eq!(done.select, vec![made.clone()]);
+        assert!(made.is_dir());
         fs::remove_dir_all(dir).unwrap();
     }
 

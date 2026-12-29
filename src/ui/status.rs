@@ -1,19 +1,23 @@
 //! The bottom bar: the item count and selection, and the selected item's actions.
 
-use rune::{El, Span, icon, rich, row, text};
+use std::time::Duration;
 
-use crate::actions::{copy_selected, delete_selected, is_pinned, pin_selected, rename_selected};
-use crate::app::Fnav;
-use crate::files::SortDir;
+use rune::{El, Span, el, icon, oklch, rich, row, text};
+
+use crate::actions::{
+    copy_selected, delete_selected, is_pinned, open_op_log, pin_selected, rename_selected,
+};
+use crate::app::{Fnav, cancel_op};
+use crate::files::{OpProgress, SortDir};
 use crate::keymap::Action;
 use crate::navigation::Page;
 use crate::ui::icons;
 use crate::ui::list::human_size;
-use crate::ui::theme::{META, MUTED, SECONDARY, STATUS_HEIGHT, TEXT, Width};
+use crate::ui::theme::{CANCEL_BORDER, META, MUTED, SECONDARY, STATUS_HEIGHT, TEXT, Width};
 use crate::ui::widgets::{icon_button, shortcut_help};
 
 pub(crate) fn status_bar(s: &Fnav, width: Width) -> El {
-    let (line, spans) = if s.page == Page::Folder {
+    let (line, spans) = if s.op_pending || s.page == Page::Folder {
         status_text(s)
     } else {
         (page_status_text(s), Vec::new())
@@ -32,6 +36,12 @@ pub(crate) fn status_bar(s: &Fnav, width: Width) -> El {
                 .min_w(0.0)
                 .truncate(),
         );
+    if s.op_pending {
+        return bar.child(cancel_button(s).ml(12.0));
+    }
+    if !s.op_log.is_empty() {
+        bar = bar.child(op_log_button(s).mr(8.0));
+    }
     if s.page != Page::Folder {
         if width >= Width::Medium {
             bar = bar.child(page_hint(s).ml(12.0).truncate());
@@ -42,6 +52,121 @@ pub(crate) fn status_bar(s: &Fnav, width: Width) -> El {
         bar = bar.child(sort_indicator(s).mr(12.0)).child(actions(s));
     }
     bar
+}
+
+fn cancel_button(s: &Fnav) -> El {
+    let label = if s.op_cancelling {
+        "Cancelling…"
+    } else {
+        "Cancel"
+    };
+    let button = el()
+        .key("op-cancel")
+        .h(28.0)
+        .px(12.0)
+        .radius(7.0)
+        .center()
+        .border(1.0, CANCEL_BORDER)
+        .hover(oklch(1.0, 0.0, 0.0).alpha(0.04))
+        .press(oklch(1.0, 0.0, 0.0).alpha(0.07))
+        .press_scale(0.97)
+        .role("button")
+        .label(label)
+        .help(label)
+        .child(
+            text(label)
+                .font(META)
+                .color(if s.op_cancelling { MUTED } else { TEXT }),
+        );
+    if s.op_cancelling {
+        button.disabled(true).dim(0.45)
+    } else {
+        button.on_press(|s: &mut Fnav| cancel_op(s))
+    }
+}
+
+fn op_log_button(s: &Fnav) -> El {
+    let count = s.op_log.len();
+    let help = if count == 1 {
+        "Operation log (1 error)".to_owned()
+    } else {
+        format!("Operation log ({count} errors)")
+    };
+    icon_button(
+        "Operation log",
+        &icons::TRIANGLE_ALERT,
+        16.0,
+        SECONDARY,
+        |s, _| open_op_log(s),
+    )
+    .key("op-log")
+    .help(help)
+}
+
+pub(crate) fn progress_text(progress: &OpProgress, cancelling: bool) -> String {
+    let mut line = format!(
+        "{} {}/{} items",
+        progress.kind.label(),
+        progress.items_done,
+        progress.items_total
+    );
+    if progress.bytes_total > 0 {
+        line.push_str(&format!(
+            " · {} of {}",
+            human_size(progress.bytes_done.min(progress.bytes_total), 1),
+            human_size(progress.bytes_total, 1)
+        ));
+    }
+    if let Some(percent) = progress_percent(progress) {
+        line.push_str(&format!(" · {percent}%"));
+        if let Some(eta) = progress_eta(progress) {
+            line.push_str(&format!(" · {} left", format_eta(eta)));
+        }
+    }
+    if cancelling {
+        line.push_str(" · Cancelling…");
+    }
+    line
+}
+
+fn progress_percent(progress: &OpProgress) -> Option<u32> {
+    let (done, total) = if progress.items_total > 0 {
+        (progress.items_done, progress.items_total)
+    } else if progress.bytes_total > 0 {
+        (progress.bytes_done, progress.bytes_total)
+    } else {
+        return None;
+    };
+    Some((done.min(total) as u128 * 100 / total as u128) as u32)
+}
+
+fn progress_eta(progress: &OpProgress) -> Option<Duration> {
+    if progress.elapsed.is_zero() {
+        return None;
+    }
+    let (done, total) = if progress.bytes_total > 0 && progress.bytes_done > 0 {
+        (progress.bytes_done, progress.bytes_total)
+    } else if progress.items_total > 0 {
+        (progress.items_done, progress.items_total)
+    } else {
+        return None;
+    };
+    if done == 0 || done >= total {
+        return None;
+    }
+    let remaining = (total - done) as f64 / done as f64 * progress.elapsed.as_secs_f64();
+    Some(Duration::from_secs_f64(remaining))
+}
+
+fn format_eta(duration: Duration) -> String {
+    let secs = duration.as_secs_f64().ceil() as u64;
+    if secs >= 3600 {
+        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+    } else if secs >= 60 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
+    }
 }
 
 fn page_status_text(s: &Fnav) -> String {
@@ -154,11 +279,16 @@ fn sort_indicator(s: &Fnav) -> El {
 
 /// The status line: the visible count, and the selection with its name picked out.
 fn status_text(s: &Fnav) -> (String, Vec<Span>) {
-    if let Some(error) = &s.error {
-        return (error.clone(), Vec::new());
+    if let Some(error) = s.active_error() {
+        return (error.to_owned(), Vec::new());
     }
     if s.op_pending {
-        return ("Working…".into(), Vec::new());
+        let line = match &s.op_progress {
+            Some(progress) => progress_text(progress, s.op_cancelling),
+            None if s.op_cancelling => "Cancelling…".into(),
+            None => "Working…".into(),
+        };
+        return (line, Vec::new());
     }
     if s.loading && s.search.text.is_empty() {
         return ("Loading…".into(), Vec::new());

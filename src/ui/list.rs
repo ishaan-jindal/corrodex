@@ -89,17 +89,26 @@ fn sort_cell(s: &Fnav, id: &'static str, label: &'static str, key: SortKey) -> E
 }
 
 fn empty(s: &Fnav) -> El {
-    col().grow(1.0).min_w(0.0).min_h(0.0).center().child(
-        text(empty_message(s))
-            .font(META)
-            .color(if s.error.is_some() { TEXT } else { SECONDARY }),
-    )
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .center()
+        .child(
+            text(empty_message(s))
+                .font(META)
+                .color(if s.active_error().is_some() {
+                    TEXT
+                } else {
+                    SECONDARY
+                }),
+        )
 }
 
 /// What the list says when it has no rows to draw.
 pub(crate) fn empty_message(s: &Fnav) -> String {
-    if let Some(error) = &s.error {
-        return error.clone();
+    if let Some(error) = s.active_error() {
+        return error.to_owned();
     }
     if !s.search.text.is_empty() {
         return if s.find.is_pending() {

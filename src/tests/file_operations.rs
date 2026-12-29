@@ -280,6 +280,8 @@ fn finished_cut_clears_the_clipboard() {
         error: None,
         select: vec![path.clone()],
         conflicts: Vec::new(),
+        cancelled: false,
+        issues: Vec::new(),
     };
     apply_op_done(&mut s, done);
     assert!(s.clip.is_none());
@@ -303,12 +305,44 @@ fn operation_error_keeps_the_clipboard_and_sets_the_error() {
         error: Some("Can't paste".into()),
         select: Vec::new(),
         conflicts: Vec::new(),
+        cancelled: false,
+        issues: Vec::new(),
     };
     apply_op_done(&mut s, done);
     assert!(s.clip.is_some());
     assert_eq!(s.error.as_deref(), Some("Can't paste"));
     assert!(s.select_after.is_empty());
     assert!(!s.op_pending);
+}
+
+#[test]
+fn operation_error_survives_refresh_and_listing() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), Vec::new());
+    apply_op_done(
+        &mut s,
+        OpDone {
+            cut: false,
+            error: Some("Can't copy a.txt".into()),
+            select: Vec::new(),
+            conflicts: Vec::new(),
+            cancelled: false,
+            issues: Vec::new(),
+        },
+    );
+    refresh(&mut s);
+    assert_eq!(s.error.as_deref(), Some("Can't copy a.txt"));
+    assert!(apply_listing(
+        &mut s,
+        Listing {
+            dir: dir.clone(),
+            entries: vec![entry(&dir, "a.txt")],
+            error: None,
+            order: SortOrder::from_worker(Sort::default()),
+        },
+    ));
+    assert_eq!(s.active_error(), Some("Can't copy a.txt"));
+    assert!(s.scan_error.is_none());
 }
 
 #[test]
@@ -326,6 +360,8 @@ fn paste_conflicts_open_a_prompt_and_keep_the_clipboard() {
         error: None,
         select: Vec::new(),
         conflicts: vec![dir.join("a.txt"), dir.join("b.txt")],
+        cancelled: false,
+        issues: Vec::new(),
     };
     apply_op_done(&mut s, done);
 
@@ -352,6 +388,8 @@ fn select_after_lands_after_the_next_listing() {
         error: None,
         select: vec![fresh.clone()],
         conflicts: Vec::new(),
+        cancelled: false,
+        issues: Vec::new(),
     };
     apply_op_done(&mut s, done);
     let listing = Listing {
@@ -370,6 +408,8 @@ fn select_after_lands_after_the_next_listing() {
         error: None,
         select: vec![dir.join("vanished.txt")],
         conflicts: Vec::new(),
+        cancelled: false,
+        issues: Vec::new(),
     };
     apply_op_done(&mut s, done);
     let listing = Listing {
@@ -509,6 +549,7 @@ fn each_prompt_shows_its_own_title_and_actions() {
             "Replace existing items?",
             "Overwrite",
         ),
+        (Prompt::OpLog, "Operation log", "Close"),
         (Prompt::ResetSettings, "Reset all settings?", "Reset"),
         (
             Prompt::OpenWith {
@@ -523,6 +564,7 @@ fn each_prompt_shows_its_own_title_and_actions() {
     ];
 
     for (prompt, title, confirm) in cases {
+        let is_log = matches!(prompt, Prompt::OpLog);
         let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
         state.prompt = Some(prompt);
         let rt = runtime(state);
@@ -540,6 +582,320 @@ fn each_prompt_shows_its_own_title_and_actions() {
             buttons.iter().any(|label| label == confirm),
             "{confirm}: {buttons:?}"
         );
-        assert!(buttons.iter().any(|label| label == "Cancel"), "{buttons:?}");
+        if is_log {
+            assert!(
+                !buttons.iter().any(|label| label == "Cancel"),
+                "{buttons:?}"
+            );
+        } else {
+            assert!(buttons.iter().any(|label| label == "Cancel"), "{buttons:?}");
+        }
     }
+}
+
+#[test]
+fn progress_state_and_done_clear_the_operation_and_log_issues() {
+    let dir = PathBuf::from("/corrodex/a");
+    let fresh = dir.join("fresh.txt");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    s.op_pending = true;
+    s.op_cancelling = true;
+    let (_tx, rx) = std::sync::mpsc::channel();
+    s.op_rx = Some(rx);
+    s.op_cancel = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+        false,
+    )));
+
+    let progress = OpProgress {
+        kind: OpKind::Copy,
+        items_done: 2,
+        items_total: 10,
+        bytes_done: 20,
+        bytes_total: 100,
+        elapsed: Duration::from_secs(2),
+    };
+    assert!(apply_op_progress(&mut s, progress.clone()));
+    assert_eq!(s.op_progress, Some(progress));
+
+    let issue = OpIssue {
+        path: dir.join("a.txt"),
+        reason: "Permission denied".into(),
+    };
+    let done = OpDone {
+        cut: false,
+        error: Some("Can't copy a.txt".into()),
+        select: vec![fresh.clone()],
+        conflicts: Vec::new(),
+        cancelled: false,
+        issues: vec![issue.clone()],
+    };
+    apply_op_done(&mut s, done);
+    assert!(!s.op_pending);
+    assert!(!s.op_cancelling);
+    assert!(s.op_progress.is_none());
+    assert!(s.op_rx.is_none());
+    assert!(s.op_cancel.is_none());
+    assert_eq!(s.op_log, vec![issue]);
+    assert_eq!(s.select_after, vec![fresh]);
+    assert_eq!(s.error.as_deref(), Some("Can't copy a.txt"));
+
+    let batch: Vec<OpIssue> = (0..OP_LOG_LIMIT + 2)
+        .map(|index| OpIssue {
+            path: dir.join(format!("p{index}")),
+            reason: format!("r{index}"),
+        })
+        .collect();
+    let done = OpDone {
+        cut: false,
+        error: None,
+        select: Vec::new(),
+        conflicts: Vec::new(),
+        cancelled: false,
+        issues: batch,
+    };
+    apply_op_done(&mut s, done);
+    assert_eq!(s.op_log.len(), OP_LOG_LIMIT);
+    assert_eq!(s.op_log.first().unwrap().path, dir.join("p2"));
+    assert_eq!(
+        s.op_log.last().unwrap().path,
+        dir.join(format!("p{}", OP_LOG_LIMIT + 1))
+    );
+}
+
+#[test]
+fn a_cancelled_operation_sets_the_cancelled_status_and_keeps_the_clipboard() {
+    let dir = PathBuf::from("/corrodex/a");
+    let path = dir.join("a.txt");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    s.op_pending = true;
+    s.op_cancelling = true;
+    s.clip = Some(Clip {
+        paths: vec![path.clone()],
+        cut: true,
+    });
+
+    let done = OpDone {
+        cut: true,
+        error: None,
+        select: vec![path.clone()],
+        conflicts: Vec::new(),
+        cancelled: true,
+        issues: Vec::new(),
+    };
+    apply_op_done(&mut s, done);
+    assert!(!s.op_pending);
+    assert!(!s.op_cancelling);
+    assert!(s.clip.is_some());
+    assert_eq!(s.select_after, vec![path]);
+    assert!(
+        s.error
+            .as_deref()
+            .is_some_and(|error| error.contains("cancelled")),
+        "{:?}",
+        s.error
+    );
+}
+
+#[test]
+fn cancel_op_flips_the_atomic_flag_and_marks_cancelling_once() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = PathBuf::from("/corrodex/a");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut s = fnav(dir.clone(), Vec::new());
+    s.op_pending = true;
+    s.op_cancel = Some(Arc::clone(&cancel));
+
+    cancel_op(&mut s);
+    assert!(cancel.load(Ordering::Relaxed));
+    assert!(s.op_cancelling);
+
+    let idle = Arc::new(AtomicBool::new(false));
+    let mut idle_state = fnav(dir, Vec::new());
+    idle_state.op_cancel = Some(Arc::clone(&idle));
+    cancel_op(&mut idle_state);
+    assert!(!idle.load(Ordering::Relaxed));
+    assert!(!idle_state.op_cancelling);
+}
+
+#[test]
+fn start_op_wires_the_progress_channel_and_cancel_flag() {
+    use std::sync::atomic::Ordering;
+
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(dir.clone(), Vec::new());
+    s.error = Some("old error".into());
+    s.op_progress = Some(OpProgress {
+        kind: OpKind::Delete,
+        items_done: 1,
+        items_total: 2,
+        bytes_done: 0,
+        bytes_total: 0,
+        elapsed: Duration::ZERO,
+    });
+    s.op_cancelling = true;
+
+    start_op(
+        &mut s,
+        Op::Delete {
+            paths: vec![dir.join("missing.txt")],
+        },
+    );
+    assert!(s.op_pending);
+    assert!(!s.op_cancelling);
+    assert!(s.op_progress.is_none());
+    assert!(s.error.is_none());
+    assert!(s.op_rx.is_some());
+    let cancel = s.op_cancel.clone().expect("a cancel flag");
+    assert!(!cancel.load(Ordering::Relaxed));
+
+    cancel_op(&mut s);
+    assert!(cancel.load(Ordering::Relaxed));
+    assert!(s.op_cancelling);
+}
+
+#[test]
+fn progress_text_formats_items_bytes_eta_and_cancelling() {
+    use crate::ui::status::progress_text;
+
+    let items = OpProgress {
+        kind: OpKind::Copy,
+        items_done: 5,
+        items_total: 20,
+        bytes_done: 0,
+        bytes_total: 0,
+        elapsed: Duration::from_secs(3),
+    };
+    assert_eq!(
+        progress_text(&items, false),
+        "Copying 5/20 items · 25% · 9s left"
+    );
+
+    let bytes = OpProgress {
+        kind: OpKind::Move,
+        items_done: 1,
+        items_total: 4,
+        bytes_done: 512,
+        bytes_total: 2048,
+        elapsed: Duration::ZERO,
+    };
+    assert_eq!(
+        progress_text(&bytes, false),
+        "Moving 1/4 items · 512 B of 2.0 KB · 25%"
+    );
+
+    let deleting = OpProgress {
+        kind: OpKind::Delete,
+        items_done: 2,
+        items_total: 10,
+        bytes_done: 0,
+        bytes_total: 0,
+        elapsed: Duration::ZERO,
+    };
+    assert_eq!(
+        progress_text(&deleting, true),
+        "Deleting 2/10 items · 20% · Cancelling…"
+    );
+}
+
+#[test]
+fn the_status_bar_shows_progress_and_a_working_cancel_button_at_every_width() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = PathBuf::from("/corrodex/a");
+    let progress = OpProgress {
+        kind: OpKind::Move,
+        items_done: 1,
+        items_total: 4,
+        bytes_done: 512,
+        bytes_total: 2048,
+        elapsed: Duration::from_secs(2),
+    };
+    for (width, height) in [(520.0, 400.0), (1120.0, 760.0)] {
+        let mut state = populated(&dir);
+        state.op_pending = true;
+        state.op_progress = Some(progress.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.op_cancel = Some(Arc::clone(&cancel));
+        let mut rt = runtime_at(state, (width, height));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert!(rt.find("op-cancel").is_some(), "width {width}");
+        assert!(!a11y_disabled(&rt, "op-cancel"));
+        let shown = texts(&rt);
+        assert!(
+            shown
+                .iter()
+                .any(|text| text == "Moving 1/4 items · 512 B of 2.0 KB · 25% · 6s left"),
+            "width {width}: {shown:?}"
+        );
+        assert_inside(&rt, width, height);
+
+        click(&mut rt, "op-cancel");
+        assert!(cancel.load(Ordering::Relaxed), "width {width}");
+        assert!(rt.state.op_cancelling);
+        assert!(rt.find("op-cancel").is_some());
+        assert!(a11y_disabled(&rt, "op-cancel"));
+        let label = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("op-cancel"))
+            .and_then(|element| element.label);
+        assert_eq!(label.as_deref(), Some("Cancelling…"));
+        let shown = texts(&rt);
+        assert!(
+            shown.iter().any(|text| text.contains("Cancelling…")),
+            "width {width}: {shown:?}"
+        );
+    }
+}
+
+#[test]
+fn the_operation_log_button_opens_the_newest_first_issue_list_and_closes() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    let old = OpIssue {
+        path: dir.join("old.txt"),
+        reason: "old reason".into(),
+    };
+    let new = OpIssue {
+        path: dir.join("new.txt"),
+        reason: "new reason".into(),
+    };
+    state.op_log = vec![old, new.clone()];
+    let mut rt = runtime(state);
+
+    assert!(rt.find("op-log").is_some());
+    let help = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("op-log"))
+        .and_then(|element| element.help);
+    assert!(
+        help.as_deref()
+            .is_some_and(|help| help.contains("2 errors")),
+        "{help:?}"
+    );
+    assert!(!a11y_disabled(&rt, "op-log"));
+
+    click(&mut rt, "op-log");
+    assert!(matches!(rt.state.prompt, Some(Prompt::OpLog)));
+    assert!(texts(&rt).iter().any(|text| text == "Operation log"));
+    let lines = texts_under(&rt, "op-log-list");
+    let new_path = new.path.display().to_string();
+    let old_path = dir.join("old.txt").display().to_string();
+    assert!(
+        lines.iter().position(|text| text == &new_path)
+            < lines.iter().position(|text| text == &old_path),
+        "{lines:?}"
+    );
+    assert!(lines.iter().any(|text| text == "new reason"), "{lines:?}");
+    assert!(lines.iter().any(|text| text == "old reason"), "{lines:?}");
+
+    click(&mut rt, "op-log-close");
+    assert!(rt.state.prompt.is_none());
+    assert!(rt.find("op-log-close").is_none());
 }

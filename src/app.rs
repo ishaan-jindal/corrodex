@@ -4,7 +4,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rune::{Latest, Mods, TextEdit, Tx, Waker};
@@ -13,7 +15,7 @@ use crate::actions::{OpenEvent, OpenLookup};
 use crate::activity::{ActivityBatch, apply_activity, request_activity};
 use crate::files::{
     self, AddressCandidate, AddressCompletion, DirStats, Entry, FolderActivity, LinkKind, Listing,
-    OpDone, Sort, SortDir, SortKey, SortSize,
+    OpDone, OpIssue, OpProgress, Sort, SortDir, SortKey, SortSize,
 };
 use crate::history::History;
 use crate::keymap::{Action, Keymap};
@@ -23,6 +25,8 @@ use crate::settings::{self, Settings};
 
 /// How many folders are counted at once: one slow walk can't starve the others.
 const STATS_SLOTS: usize = 2;
+
+pub(crate) const OP_LOG_LIMIT: usize = 20;
 
 /// The app's own copy/cut clipboard; the OS clipboard holds text, not files.
 #[derive(Clone)]
@@ -185,6 +189,7 @@ pub(crate) enum Prompt {
     },
     Delete(Vec<PathBuf>),
     Conflict(Vec<PathBuf>),
+    OpLog,
     ResetSettings,
     OpenWith {
         path: PathBuf,
@@ -258,9 +263,15 @@ pub(crate) struct Fnav {
     pub(crate) prompt: Option<Prompt>,
     pub(crate) op: Latest<OpDone>,
     pub(crate) op_pending: bool,
+    pub(crate) op_progress: Option<OpProgress>,
+    pub(crate) op_rx: Option<Receiver<OpProgress>>,
+    pub(crate) op_cancel: Option<Arc<AtomicBool>>,
+    pub(crate) op_cancelling: bool,
+    pub(crate) op_log: Vec<OpIssue>,
     /// Paths an operation created: selected once the next listing shows them.
     pub(crate) select_after: Vec<PathBuf>,
     pub(crate) scan: Latest<Listing>,
+    pub(crate) scan_error: Option<String>,
     /// The watch on the open folder, restarted only when the folder changes.
     pub(crate) watch: Option<files::Watch>,
     /// The UI waker, kept so a folder watch can wake the app after a change.
@@ -314,6 +325,10 @@ pub(crate) struct Fnav {
 }
 
 impl Fnav {
+    pub(crate) fn active_error(&self) -> Option<&str> {
+        self.error.as_deref().or(self.scan_error.as_deref())
+    }
+
     /// The rows the list shows: the finder's hits while a query is typed, the folder otherwise.
     pub(crate) fn rows(&self) -> &[Entry] {
         if self.search.text.is_empty() {
@@ -597,7 +612,7 @@ pub(crate) fn refresh(s: &mut Fnav) {
 /// Re-scans the current folder, keeping the size cache for folders seen before.
 pub(crate) fn reload(s: &mut Fnav) {
     s.loading = true;
-    s.error = None;
+    s.scan_error = None;
     rewatch(s);
     let request = (s.dir.clone(), s.show_hidden, s.sort);
     s.scan.request(request, |(dir, hidden, sort)| {
@@ -848,6 +863,7 @@ pub(crate) fn setup(s: &mut Fnav, waker: Waker) {
     s.open_lookup.set_waker(waker.clone());
     s.open_action.set_waker(waker.clone());
     s.activity.set_waker(waker.clone());
+    s.op.set_waker(waker.clone());
     for slot in &mut s.stats {
         slot.latest.set_waker(waker.clone());
     }
@@ -866,7 +882,7 @@ pub(crate) fn apply_listing(s: &mut Fnav, listing: Listing) -> bool {
     if !listing.order.is_current_for(s.sort) {
         apply_sort(s, SortTarget::Entries);
     }
-    s.error = listing.error;
+    s.scan_error = listing.error;
     s.loading = false;
     if !s.select_after.is_empty() {
         let paths = std::mem::take(&mut s.select_after);
@@ -884,14 +900,59 @@ pub(crate) fn apply_listing(s: &mut Fnav, listing: Listing) -> bool {
     true
 }
 
+pub(crate) fn apply_op_progress(s: &mut Fnav, progress: OpProgress) -> bool {
+    s.op_progress = Some(progress);
+    true
+}
+
+pub(crate) fn cancel_op(s: &mut Fnav) {
+    if !s.op_pending || s.op_cancelling {
+        return;
+    }
+    if let Some(cancel) = &s.op_cancel {
+        cancel.store(true, Ordering::Relaxed);
+    }
+    s.op_cancelling = true;
+}
+
+fn drain_op_progress(s: &mut Fnav) -> bool {
+    let mut changed = false;
+    while let Some(message) = s.op_rx.as_ref().map(Receiver::try_recv) {
+        match message {
+            Ok(progress) => changed |= apply_op_progress(s, progress),
+            Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+        }
+    }
+    changed
+}
+
 pub(crate) fn apply_op_done(s: &mut Fnav, done: OpDone) {
+    let OpDone {
+        select,
+        error,
+        cut,
+        conflicts,
+        cancelled,
+        issues,
+    } = done;
     s.op_pending = false;
-    s.select_after = done.select;
-    if let Some(error) = done.error {
+    s.op_cancelling = false;
+    s.op_progress = None;
+    s.op_rx = None;
+    s.op_cancel = None;
+    s.op_log.extend(issues);
+    if s.op_log.len() > OP_LOG_LIMIT {
+        let excess = s.op_log.len() - OP_LOG_LIMIT;
+        s.op_log.drain(..excess);
+    }
+    s.select_after = select;
+    if let Some(error) = error {
         s.error = Some(error);
-    } else if !done.conflicts.is_empty() {
-        s.prompt = Some(Prompt::Conflict(done.conflicts));
-    } else if done.cut {
+    } else if cancelled {
+        s.error = Some("Operation cancelled".into());
+    } else if !conflicts.is_empty() {
+        s.prompt = Some(Prompt::Conflict(conflicts));
+    } else if cut {
         s.clip = None;
     }
 }
@@ -987,7 +1048,9 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
+    changed |= drain_op_progress(s);
     if let Some(done) = s.op.take() {
+        drain_op_progress(s);
         apply_op_done(s, done);
         refresh(s);
         changed = true;

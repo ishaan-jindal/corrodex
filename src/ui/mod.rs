@@ -10,7 +10,7 @@ mod menu;
 mod recent;
 mod settings;
 mod sidebar;
-mod status;
+pub(crate) mod status;
 mod theme;
 mod toolbar;
 mod widgets;

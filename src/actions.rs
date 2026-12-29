@@ -1,6 +1,8 @@
 //! Selection, navigation, clipboard, prompts and the keyboard map.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
@@ -519,8 +521,31 @@ pub(crate) fn start_op(s: &mut Fnav, op: Op) {
         return;
     }
     s.op_pending = true;
+    s.op_cancelling = false;
+    s.op_progress = None;
     s.error = None;
-    s.op.request(op, files::run_op);
+    let (tx, rx) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    s.op_rx = Some(rx);
+    s.op_cancel = Some(Arc::clone(&cancel));
+    let waker = s.waker.clone();
+    s.op.request((op, cancel, tx, waker), |(op, cancel, tx, waker)| {
+        files::run_op_with(
+            op,
+            |progress| {
+                if tx.send(progress).is_ok()
+                    && let Some(waker) = &waker
+                {
+                    waker();
+                }
+            },
+            &cancel,
+        )
+    });
+}
+
+pub(crate) fn open_op_log(s: &mut Fnav) {
+    s.prompt = Some(Prompt::OpLog);
 }
 
 pub(crate) fn copy_selected(s: &mut Fnav, cut: bool) {
@@ -817,6 +842,7 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
             start_op(s, Op::Delete { paths: targets });
         }
         Prompt::Conflict(_) => paste_with(s, Conflict::Overwrite),
+        Prompt::OpLog => s.prompt = Some(Prompt::OpLog),
         Prompt::NewFolder(edit) => {
             let Some(name) = files::clean_name(&edit.text) else {
                 s.error = Some("Names can't be empty or contain / or \\".into());
