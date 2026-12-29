@@ -1,7 +1,8 @@
 # Filter the folder
 
 Typing in the search field filters the listing as the user types, with fuzzy matching,
-an explicit no-match state, Escape to clear, and a way to open a hit.
+an explicit no-match state, Escape to clear, and a way to open a hit. On Recent and
+Frequent pages the same field filters folder entries by name or path substring.
 
 ## Sub-features
 
@@ -10,6 +11,8 @@ an explicit no-match state, Escape to clear, and a way to open a hit.
 - `filter-empty` shows `No matches for “<query>”. Esc to clear.` and no rows.
 - `filter-clear` restores the folder listing on Escape.
 - `filter-open-hit` enters a matching folder by double-clicking its row.
+- `filter-history` on Recent/Frequent filters folder entries by substring and shows
+  `No folders match “<query>”.` when none match.
 
 ## How to get to it (user POV)
 
@@ -17,6 +20,8 @@ an explicit no-match state, Escape to clear, and a way to open a hit.
 - Type in the search field in the toolbar.
 - Press Escape to clear the query.
 - Double-click a result row.
+- On Recent/Frequent, type in the same field to filter folders; Escape clears the query
+  first and a second Escape leaves the page.
 
 ## Driving it with drive.sh
 
@@ -39,8 +44,13 @@ Preconditions:
   `[{"t":0.1,"type":"key","name":"f","cmd":true},{"t":0.2,"type":"type","text":"alpha"},{"t":0.6,"key":"entry-/tmp/opencode/corrodex-verify/fixture/alpha","type":"double-click"}]`.
   Run with `--at 0.90`. The address ends with `/fixture/alpha`, the rows are
   `entry-inner.txt`, and the search field is empty again.
+- **History filter.** Script `history-search.json`:
+  `[{"t":0.1,"key":"nav-recent","type":"tap"},{"t":0.3,"type":"key","name":"f","cmd":true},{"t":0.4,"type":"type","text":"zzz"}]`.
+  Run with `--at 0.6`. The placeholder is `Search folders…`, the tree shows
+  `No folders match “zzz”.`, and there are no folder rows. Escape clears the query; a
+  second Escape leaves Recent for the folder page.
 - **Proof.** Keep the matching tree + PNG from two `--at` times (query typed, then
-  cleared) and the no-match tree.
+  cleared), the no-match tree, and the history-filter tree.
 
 ## Gotchas
 
@@ -51,4 +61,7 @@ Preconditions:
   unfiltered run.
 - Enter (even after Down) does not open a hit while the search field has focus. The
   verified path is a double-click on the row.
-- Escape only clears when there is text; a second Escape leaves the search field.
+- Escape only clears when there is text; a second Escape leaves the search field, and on
+  a history page that second Escape leaves the page.
+- History filtering is a case-insensitive substring match on folder name/path, not the
+  fuzzy file search, and shows the history empty message (`No folders match …`).

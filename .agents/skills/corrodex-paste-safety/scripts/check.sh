@@ -27,11 +27,13 @@ fi
 command -v java >/dev/null || { echo "java (11 or later) is required" >&2; exit 2; }
 
 status=0
-for cfg in PasteSafety.cfg AskOnly.cfg; do
+for pair in PasteSafety.cfg:PasteSafety.tla AskOnly.cfg:PasteSafety.tla LinkSafety.cfg:LinkSafety.tla; do
+    cfg=${pair%%:*}
+    tla=${pair#*:}
     echo "== $cfg" >&2
     meta=$(mktemp -d)
     java -cp "$jar" tlc2.TLC -workers 1 -fp 0 -lncheck final -metadir "$meta" \
-        -config "$model/$cfg" "$model/PasteSafety.tla"
+        -config "$model/$cfg" "$model/$tla"
     code=$?
     rm -rf "$meta"
     if [ "$code" -ne 0 ]; then

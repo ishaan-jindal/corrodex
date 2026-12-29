@@ -1,26 +1,31 @@
 # Browse and navigate
 
-A user opens a folder from the list, walks back up, jumps anywhere through the address
-bar or the sidebar, peeks at hidden files, and steps back through where they have been.
+A user opens a folder from the list, walks back up, jumps through the address bar (with
+path completion) or sidebar places/pins, peeks at hidden files, opens the Recent/Frequent
+history pages, and steps back through where they have been.
 
 ## Sub-features
 
 - `browse-open-row` enters a folder with Enter on the selected row, or a double-click.
 - `browse-up` goes to the parent folder with Backspace.
 - `browse-address` focuses the address bar, jumps to a typed path, and Escape cancels.
+- `browse-address-complete` suggests matching folders/files while typing, with Up/Down,
+  Tab, click, and Enter fallback.
 - `browse-sidebar` jumps to a place (Home, Downloads, Documents, Desktop, Root) or a pinned
   folder by clicking it.
+- `browse-pages` opens the Recent or Frequent page from the sidebar and returns with
+  Back/Forward.
 - `browse-hidden` toggles dotfiles with `mod+h`.
-- `browse-history` steps Back and Forward through visited folders.
+- `browse-history` steps Back and Forward through visited folders and history pages.
 
 ## How to get to it (user POV)
 
 - Select a row with the arrow keys or a click, then press Enter or double-click.
 - Press Backspace to leave the current folder.
-- Press `mod+l` (or click the address field), type a path, press Enter.
-- Click a sidebar place, pin, or recent/frequent entry.
+- Press `mod+l` (or click the address field), type a path, pick a suggestion, press Enter.
+- Click a sidebar place, pin, or the `Recent`/`Frequent` page buttons.
 - Press `mod+h` to show or hide hidden files.
-- Click the Back/Forward buttons in the toolbar.
+- Click the Back/Forward buttons in the toolbar or press `alt+left`/`alt+right`.
 
 ## Driving it with drive.sh
 
@@ -47,10 +52,16 @@ Preconditions:
 - **Sidebar place.** Script `[{"t":0.1,"key":"place-Root","type":"tap"}]`; run with
   `--at 0.30`. The address is `/` and its rows are the root listing.
 - **History Back.** Script `history.json`: Down, Enter, Backspace, then
-  `{"t":0.5,"x":31,"y":28,"type":"tap"}` (the Back button's centre at 1120x760). Run with
-  `--at 0.70`. The address is `/fixture/alpha` again.
-- **Proof.** Keep `browse-open.tree.json` + `.png` and `browse-up.tree.json` from one
-  script at two `--at` times, plus `browse-hidden` run with and without `mod+h`.
+  `{"t":0.5,"x":69,"y":28,"type":"tap"}` (the Back button's centre at 1120x760) or
+  `{"t":0.5,"type":"key","name":"Left","alt":true}`. Run with `--at 0.70`. The address is
+  `/fixture/alpha` again.
+- **Address completion path.** Script `browse.json`: Down, Enter, Backspace, `mod+h`,
+  `mod+l`, type `alp`, Tab, Enter, then tap `(69,28)`. Capture at `--at 0.35` (open
+  `alpha`), `--at 0.72` (hidden rows after `mod+h`), and `--at 1.70` (Back to the fixture
+  with `entry-.hidden.txt` present). `address-suggestions` appears while typing and Tab
+  accepts the selected folder before Enter.
+- **Proof.** Keep the tree + PNG + fixture listing per journey; for history keep both the
+  two `--at` captures from one script.
 
 ## Gotchas
 
@@ -63,6 +74,12 @@ Preconditions:
 - Enter on a file row hands the file to the desktop's default app (it can spawn an
   editor or terminal). In automated runs, only open folder rows.
 - Back/Forward/Up toolbar buttons have no element keys. Drive them by coordinates from a
-  tree dump (Back is `[18,15,26,26]` at the default size, centre `31,28`).
+  tree dump, or use `alt+left`/`alt+right`: at 1120x760 the first button is Toggle sidebar
+  at `(31,28)`, Back at `(69,28)`, Forward at `(107,28)`, Up at `(145,28)`.
 - Hidden-file order is folders first, then files, both by name - `.hidden.txt` sorts
   after `beta-dir` and before `beta.txt`.
+- The sidebar's Recent/Frequent entries are gone; `nav-recent`/`nav-frequent` open full
+  history pages instead. `Downloads`, `Documents`, and `Desktop` places appear only when
+  those folders exist under `$HOME`; `Root` is the reliable fixture target.
+- Address suggestions are a separate overlay: Escape restores the folder path and clears
+  suggestions, and Enter with a half-typed path can open the selected suggestion.

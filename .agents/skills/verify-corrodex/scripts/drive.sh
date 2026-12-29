@@ -5,7 +5,7 @@
 # Usage: drive.sh SCRIPT.json NAME [--at SECONDS] [extra corrodex args...]
 #   SCRIPT.json  Rune script (see drive feature files for examples)
 #   NAME         evidence file stem
-#   --at         when to capture (default 2.0; must be after the script's last event)
+#   --at         when to capture (default 2.0; may precede later script events)
 #
 # Env:
 #   EVIDENCE  where evidence lands (default /tmp/opencode/corrodex-verify/evidence)

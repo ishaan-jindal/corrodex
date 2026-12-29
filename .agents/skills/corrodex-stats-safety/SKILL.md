@@ -49,24 +49,32 @@ Both invariants hold at the sync commit. Nothing is being reported as a bug.
 ## Covered code
 
 Confirmed to describe the code at commit
-`771d200495feb95824772807e25100f84a3256c8`.
+`8fb9a4b392bd9cf4da13d5434054e85c4708c902`.
 
-| Rust (src/app.rs) | Model |
+| Rust (`src/app.rs`) | Model |
 | --- | --- |
-| `StatsSlot` (325-328) | `slotPath`, `status`, `stale` |
-| `needs_size` (784-786) | `Poll`'s `sizes1` filter |
-| `is_counting` (789-794) | `Poll`'s `counting` |
-| `ensure_sizes` (798-809) | `Poll`'s enqueue |
-| `pump_stats` (812-823) | `Pump` |
-| `land_size` (826-836) | `Poll`'s take |
-| `clear_sizes` (705-713) | `Refresh` |
-| stats part of `poll` (926-935) | `Poll` then `Pump` |
+| `StatsSlot` (201-204) | `slotPath`, `status`, `stale` |
+| `needs_size` (768-770) | `Poll`'s `sizes1` filter |
+| `is_counting` (773-778) | `Poll`'s `counting` |
+| `ensure_sizes` (782-798) | `Poll`'s enqueue |
+| `pump_stats` (802-812) | `Pump` |
+| `land_size` (816-831) | `Poll`'s take |
+| `clear_sizes` (740-748) | `Refresh` |
+| stats part of `poll` (973-979) | `Poll` then `Pump` |
+
+`refresh` now returns early on history pages, so `clear_sizes` runs for folder
+refreshes only; a non-clearing refresh is the stutter already allowed by the model and
+does not change the guarded state. `ensure_sizes` precomputes a `pending` set from
+`size_queue` and slot paths; that matches the model's `counting` check and deduplicates
+within one visible batch.
 
 `Latest` is Rune's, at the pinned revision in `Cargo.toml`
 (`rune-core/src/latest.rs`): `Request` supersedes, `cancel` drops, `take` hands
 an answer over once.
 
-Not covered: the rest of `poll`, navigation, the file operations, and the UI.
+Not covered: the rest of `poll`, navigation, activity scans, the file operations, and the
+UI. Those are outside the folder-size worker invariant and are covered by the Rust runtime
+tests and `verify-corrodex` feature drives.
 
 ## What the model leaves out
 

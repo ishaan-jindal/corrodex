@@ -1,6 +1,6 @@
 ---
 name: corrodex-settings-round-trip
-description: Exhaustively round-trips corrodex's settings file (Settings::render then Settings::parse) over generated values, including paths with the format's metacharacters and non-UTF-8 bytes. Use when changing src/settings.rs, its TOML subset, or what the session persists (pins, recents, frequent folders, last folder, shortcuts, window).
+description: Exhaustively round-trips corrodex's settings file (Settings::render then Settings::parse) over generated values, including paths with the format's metacharacters and non-UTF-8 bytes. Use when changing src/settings.rs, its TOML subset, or what the session persists (pins, history, last folder, shortcuts, window).
 ---
 
 # Settings round trip
@@ -13,8 +13,8 @@ comes back as something else, or as nothing, on the next launch.
 The property: **for every generated `Settings` value, `parse(render(s))` equals
 `s`, with no warnings.**
 
-This runs the real `src/settings.rs` (the check script includes it as a module),
-not a hand model of it. Rust verifiers are not installed on this machine, so
+This runs the real `src/settings.rs` and `src/history.rs` (the check script includes
+both as modules), not a hand model of them. Rust verifiers are not installed on this machine, so
 the input space is explored exhaustively up to a bound instead: every string up
 to length 3 over the characters the format treats specially, plus a control
 character, a non-ASCII letter and a digit, in each string-valued field.
@@ -34,46 +34,56 @@ printed. There is no external tool to fetch.
 | Field groups | Values |
 | --- | --- |
 | `pinned`, and a three-item `pinned` list | every generated string as a path |
-| `last_dir`, `visits` (two entries, one count 0) | every generated string as a path |
+| `last_dir`, `history` (single entry and two-entry list) | every generated string as a history path |
 | `keys` (two actions, one empty chord list) | every generated string as a chord |
 | `ui_percent` | 80, 81, 100, 150, 200 (the range the app holds) |
-| every other field | one value with all fields set |
+| every other field | one value with all fields set, including `history`, `window`, `pinned`, `last_dir`, and `keys` |
+| legacy migration | `[sidebar] recent`/`frequent`/`frequent_counts` maps into `[history]`; mismatched lengths warn and keep recents |
+| file I/O | `save_to` writes atomically with no temp file left; `load_from` reads it back, defaults missing paths, and warns on malformed files |
 
-`sort_by` and `sidebar_tab` are only checked at values the app can hold
-(`name`/`modified`/`size`/`created`, `recent`/`frequent`); any other string is a
-warning and a default by design.
+`sort_by` is only checked at values the app can hold
+(`name`/`modified`/`size`/`created`); any other string is a warning and a default by
+design.
 
 ## Current result
 
 **One finding at the sync commit**: a path that is not valid UTF-8 does not
-survive the round trip.
+survive the round trip in any path-bearing field.
 
 - `Settings::render` writes paths with `to_string_lossy` (`list` at
-  src/settings.rs:316-322, `last_dir` at 274-276). Invalid bytes become U+FFFD,
+  src/settings.rs:371-377, `last_dir` at 327-329). Invalid bytes become U+FFFD,
   so the path read back is a different path - e.g. `/f\x80` comes back as
   `/f�`.
-- On Unix a folder name can hold any bytes but `/` and NUL, so a pinned or
-  recently opened folder with such a name is corrupted on the next launch and
-  can no longer be opened.
+- On Unix a folder name can hold any bytes but `/` and NUL, so a pinned, visited, or
+  last-open folder with such a name is corrupted on the next launch and can no longer
+  be opened. The probe reports 9 failures: `pinned`, `history`, and `last_dir` for three
+  byte sequences.
 - A fix would escape the path's bytes (for example `\xNN` escapes decoded by
   `parse_string`) instead of converting lossily. Do not silence this by
   weakening the property; if the behavior is accepted, say so here with the
   reason.
 
-Every UTF-8 string in the generated space round-trips.
+Every UTF-8 string in the generated space round-trips. The `[history]` fields
+(`paths`, `counts`, `last_visit`, `events`), legacy migration cases, and file load/save
+checks pass.
 
 ## Covered code
 
 Confirmed to describe the code at commit
-`771d200495feb95824772807e25100f84a3256c8`.
+`8fb9a4b392bd9cf4da13d5434054e85c4708c902` (merge of PR #73).
 
-- `src/settings.rs`: `Settings::parse` (129-242), `Settings::render` (244-294),
-  `quote` (301-314), `list` (316-322), `number_list` (324-327), `toml_map`
-  (359-387), `strip_comment` (389-402), `parse_value` (404-419), `parse_string`
-  (421-447), `parse_list` (449-487), `Values` and its readers (494-579).
+- `src/settings.rs`: `load`/`load_from`/`save`/`save_to` (91-127),
+  `Settings::parse` (130-272), `Settings::render` (274-350),
+  `set`/`quote`/`list`/`number_list`/`string_list` (352-387),
+  `legacy_history` (389-409), `toml_map` (441-469), `strip_comment` (471-484),
+  `parse_value` (486-501), `parse_string` (503-529), `parse_list` (531-571),
+  `Values` and its readers (573-651).
+- `src/history.rs`: `History`/`FolderHistory` (20-35), `History::from_legacy` (164-199),
+  `events_to_text` (265-271), `parse_events_text` (273-279).
 
-Not covered: `Keymap` and `Chord` (the shortcut strings are checked only as
-strings), file loading and saving (`load_from`, `save_to`), and the settings UI.
+Not covered: `Keymap` and `Chord` parsing (the shortcut strings are checked only as
+strings; `src/keymap.rs` unit tests cover chords), and the settings UI. Legacy migration
+and file I/O are checked with representative cases rather than exhaustive generations.
 
 ## What the probe leaves out
 
@@ -81,11 +91,14 @@ strings), file loading and saving (`load_from`, `save_to`), and the settings UI.
 - One field group at a time, plus one all-fields value; arbitrary combinations
   across fields are not enumerated.
 - Counts, window coordinates and booleans take representative values only.
-- Non-UTF-8 is probed for `pinned` with three byte sequences, as the
-  representative of every path-bearing field.
-- `probe.rs` includes `src/settings.rs` after the check script strips its
-  leading `//!` module comment; a new inner attribute or a `crate::` reference
-  in that file would need the script updated.
+- Non-UTF-8 is probed for `pinned`, `history` and `last_dir` with three byte sequences;
+  other path-bearing fields share the same lossy conversion.
+- Legacy migration and file I/O are fixed representative cases, not part of the generated
+  string search.
+- Keymap and chord parsing and the settings UI sit outside this probe.
+- `probe.rs` includes `src/settings.rs` and `src/history.rs` after the check script
+  strips their leading `//!` module comments; a new inner attribute or an unmodeled
+  `crate::` reference in either file would need the script updated.
 
 ## Changing the check
 

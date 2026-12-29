@@ -15,9 +15,10 @@ command -v rustc >/dev/null || { echo "rustc is required" >&2; exit 2; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# The probe includes settings.rs as a module; its leading //! comment is only
-# valid at the top of a module, so drop it.
+# The probe includes settings.rs and history.rs as modules; their leading
+# //! comments are only valid at the top of a module, so drop them.
 sed '/^\/\/!/d' "$repo/src/settings.rs" > "$work/settings_body.rs"
+sed '/^\/\/!/d' "$repo/src/history.rs" > "$work/history_body.rs"
 cp "$here/scripts/probe.rs" "$work/main.rs"
 rustc -O -A warnings "$work/main.rs" -o "$work/probe" || exit 2
 "$work/probe"
