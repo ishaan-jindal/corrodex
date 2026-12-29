@@ -135,6 +135,43 @@ fn a_narrow_window_folds_the_sidebar_into_an_icon_rail() {
 }
 
 #[test]
+fn the_page_nav_sits_above_places_in_the_sidebar() {
+    let dir = PathBuf::from("/corrodex/a");
+    let top = |rt: &Runtime<Fnav>, key: &str| rt.find(key).expect(key).1;
+
+    let mut state = fnav(dir.clone(), Vec::new());
+    state.places = vec![("Home".to_owned(), dir.clone())];
+    let rt = runtime_at(state, (1120.0, 760.0));
+    let places = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some("PLACES"))
+        .expect("the PLACES label")
+        .rect[1];
+    let recent = top(&rt, "nav-recent");
+    let frequent = top(&rt, "nav-frequent");
+    let home = top(&rt, "place-Home");
+    assert!(recent < frequent, "Recent {recent} vs Frequent {frequent}");
+    assert!(
+        frequent < places,
+        "Frequent {frequent} should sit above PLACES {places}"
+    );
+    assert!(places < home, "PLACES {places} vs Home {home}");
+
+    let mut state = fnav(dir.clone(), Vec::new());
+    state.places = vec![("Home".to_owned(), dir.clone())];
+    let rt = runtime_at(state, (520.0, 400.0));
+    let recent = top(&rt, "rail-recent");
+    let frequent = top(&rt, "rail-frequent");
+    let home = top(&rt, "place-Home");
+    assert!(recent < frequent, "Recent {recent} vs Frequent {frequent}");
+    assert!(
+        frequent < home,
+        "Frequent {frequent} should sit above Home {home}"
+    );
+}
+
+#[test]
 fn alt_b_folds_the_sidebar_to_the_rail_and_never_hides_it() {
     let dir = PathBuf::from("/corrodex/a");
     let mut rt = runtime_at(fnav(dir, Vec::new()), (1120.0, 760.0));
