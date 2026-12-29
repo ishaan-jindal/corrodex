@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use rune::{Latest, Mods, TextEdit, Tx, Waker};
 
-use crate::actions::OpenFailure;
+use crate::actions::{OpenEvent, OpenLookup};
 use crate::activity::{ActivityBatch, apply_activity, request_activity};
 use crate::files::{
     self, AddressCandidate, AddressCompletion, DirStats, Entry, FolderActivity, LinkKind, Listing,
@@ -18,6 +18,7 @@ use crate::files::{
 use crate::history::History;
 use crate::keymap::{Action, Keymap};
 use crate::navigation::{Location, Page, record_visit};
+use crate::opener::{self, DesktopApp, OpenChoice, OpenKey, OpenTargets};
 use crate::settings::{self, Settings};
 
 /// How many folders are counted at once: one slow walk can't starve the others.
@@ -185,6 +186,12 @@ pub(crate) enum Prompt {
     Delete(Vec<PathBuf>),
     Conflict(Vec<PathBuf>),
     ResetSettings,
+    OpenWith {
+        path: PathBuf,
+        targets: OpenTargets,
+        edit: TextEdit,
+        remember: bool,
+    },
 }
 
 /// A folder's cached count: its answer, when it landed, and whether the folder was unreadable.
@@ -238,7 +245,10 @@ pub(crate) struct Fnav {
     pub(crate) hits: Vec<Entry>,
     /// The finder worker: a walk per query, newest answer only.
     pub(crate) find: Latest<Vec<Entry>>,
-    pub(crate) open: Latest<OpenFailure>,
+    pub(crate) open_infos: HashMap<OpenKey, OpenTargets>,
+    pub(crate) open_overrides: HashMap<String, OpenChoice>,
+    pub(crate) open_lookup: Latest<OpenLookup>,
+    pub(crate) open_action: Latest<OpenEvent>,
     /// The editable address bar, focused and prefilled by `focus_address`.
     pub(crate) address: TextEdit,
     pub(crate) address_menu: Option<AddressMenu>,
@@ -835,7 +845,8 @@ pub(crate) fn setup(s: &mut Fnav, waker: Waker) {
     s.scan.set_waker(waker.clone());
     s.find.set_waker(waker.clone());
     s.address_complete.set_waker(waker.clone());
-    s.open.set_waker(waker.clone());
+    s.open_lookup.set_waker(waker.clone());
+    s.open_action.set_waker(waker.clone());
     s.activity.set_waker(waker.clone());
     for slot in &mut s.stats {
         slot.latest.set_waker(waker.clone());
@@ -904,6 +915,61 @@ pub(crate) fn apply_address_completion(s: &mut Fnav, completion: AddressCompleti
     true
 }
 
+pub(crate) fn apply_open_lookup(s: &mut Fnav, lookup: OpenLookup) -> bool {
+    s.open_infos.insert(lookup.key, lookup.targets);
+    true
+}
+
+pub(crate) fn open_chooser(s: &mut Fnav, path: PathBuf, targets: OpenTargets) {
+    let remember =
+        opener::extension_key(&path).is_some_and(|ext| s.open_overrides.contains_key(&ext));
+    let mut edit = TextEdit::new("");
+    edit.focused = true;
+    s.prompt = Some(Prompt::OpenWith {
+        path,
+        targets,
+        edit,
+        remember,
+    });
+}
+
+pub(crate) fn promote_default(s: &mut Fnav, mime: &str, app: &DesktopApp) -> bool {
+    let mut changed = false;
+    for targets in s.open_infos.values_mut() {
+        if targets.mime.as_deref() == Some(mime) {
+            opener::promote_default(targets, app);
+            changed = true;
+        }
+    }
+    if let Some(Prompt::OpenWith { targets, .. }) = s.prompt.as_mut()
+        && targets.mime.as_deref() == Some(mime)
+    {
+        opener::promote_default(targets, app);
+        changed = true;
+    }
+    changed
+}
+
+pub(crate) fn apply_open_event(s: &mut Fnav, event: OpenEvent) -> bool {
+    match event {
+        OpenEvent::Failure(failure) => {
+            s.error = Some(failure.to_string());
+        }
+        OpenEvent::Choose { path, targets } => {
+            s.open_infos
+                .insert(opener::open_info_key(&path), targets.clone());
+            open_chooser(s, path, targets);
+        }
+        OpenEvent::DefaultSet { mime, app } => {
+            promote_default(s, &mime, &app);
+        }
+        OpenEvent::DefaultFailed(message) => {
+            s.error = Some(message);
+        }
+    }
+    true
+}
+
 pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
 
@@ -945,9 +1011,12 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
         changed |= apply_address_completion(s, completion);
     }
 
-    if let Some(error) = s.open.take() {
-        s.error = Some(error.to_string());
-        changed = true;
+    if let Some(lookup) = s.open_lookup.take() {
+        changed |= apply_open_lookup(s, lookup);
+    }
+
+    if let Some(event) = s.open_action.take() {
+        changed |= apply_open_event(s, event);
     }
 
     if let Some(batch) = s.activity.take() {

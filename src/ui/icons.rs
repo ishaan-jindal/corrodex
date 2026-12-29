@@ -31,6 +31,11 @@ pub(crate) static CHEVRON_DOWN: Icon = glyph(
     r#"<path d="m6 9 6 6 6-6" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
+pub(crate) static APP_WINDOW: Icon = glyph(
+    "app-window",
+    r#"<rect width="20" height="16" x="2" y="4" rx="2" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 4v4" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 8h20" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 4v4" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+
 /// The settings sliders (Lucide `settings-2`).
 pub(crate) static SETTINGS: Icon = glyph(
     "settings-2",

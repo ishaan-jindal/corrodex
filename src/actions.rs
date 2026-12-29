@@ -3,20 +3,16 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-#[cfg(all(unix, not(target_os = "macos")))]
-use std::collections::HashMap;
-#[cfg(all(unix, not(target_os = "macos")))]
-use std::sync::{Mutex, OnceLock};
-
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::app::{
-    Clip, Fnav, Prompt, TypeAhead, absolute, apply_settings, cycle_sort, flip_sort, home, refresh,
-    request_find, resort, toggle_folders_first, toggle_pin,
+    Clip, Fnav, Prompt, TypeAhead, absolute, apply_settings, cycle_sort, flip_sort, home,
+    open_chooser, refresh, request_find, resort, toggle_folders_first, toggle_pin,
 };
 use crate::files::{self, AddressCandidate, Conflict, Entry, LinkKind, Op, Sort, resolve_path};
 use crate::keymap::{Action, chord_of};
 use crate::navigation::{Page, back, forward, jump_page, leave_page, navigate};
+use crate::opener::{self, DesktopApp, OpenChoice, OpenKey, OpenTargets};
 
 pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
     if s.page != Page::Folder {
@@ -185,7 +181,7 @@ pub(crate) fn open_path(s: &mut Fnav, path: &Path) {
     if dir {
         navigate(s, path);
     } else {
-        s.open.request_opt(vec![path], open_files);
+        open_paths(s, vec![path]);
     }
 }
 
@@ -203,7 +199,7 @@ pub(crate) fn open_selected(s: &mut Fnav) {
     let lead = s.selected.lead().map(Path::to_path_buf);
     let (files, folder) = open_plan(&entries, lead.as_deref());
     if !files.is_empty() {
-        s.open.request_opt(files, open_files);
+        open_paths(s, files);
     }
     if let Some(dir) = folder {
         navigate(s, dir);
@@ -230,7 +226,7 @@ pub(crate) fn open_plan(
     (files, folder)
 }
 
-pub(crate) struct OpenFailure(String);
+pub(crate) struct OpenFailure(pub(crate) String);
 
 impl std::fmt::Display for OpenFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -238,8 +234,32 @@ impl std::fmt::Display for OpenFailure {
     }
 }
 
-fn open_files(paths: Vec<PathBuf>) -> Option<OpenFailure> {
-    last_open_failure(paths, open_file)
+pub(crate) struct OpenLookup {
+    pub(crate) key: OpenKey,
+    pub(crate) targets: OpenTargets,
+}
+
+pub(crate) enum OpenEvent {
+    Failure(OpenFailure),
+    Choose { path: PathBuf, targets: OpenTargets },
+    DefaultSet { mime: String, app: DesktopApp },
+    DefaultFailed(String),
+}
+
+struct OpenRequest {
+    path: PathBuf,
+    choice: Option<OpenChoice>,
+}
+
+enum OpenJob {
+    Open(Vec<OpenRequest>),
+    Choose { path: PathBuf },
+    SetDefault { mime: String, app: DesktopApp },
+}
+
+enum OpenStep {
+    Choose { path: PathBuf, targets: OpenTargets },
+    Failed(OpenFailure),
 }
 
 pub(crate) fn last_open_failure(
@@ -256,212 +276,213 @@ pub(crate) fn last_open_failure(
     failure
 }
 
-fn open_file(path: &Path) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg(path).spawn()?;
+fn open_paths(s: &mut Fnav, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
     }
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", ""])
-            .arg(path)
-            .spawn()?;
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        // A terminal editor would share this app's terminal: give it a window of its own,
-        // opened in the file's folder.
-        let terminal = terminal_handler(path);
-        let own_window = terminal.is_some();
-        let mut command = match terminal {
-            Some((program, args)) => {
-                let dir = path.parent().unwrap_or(Path::new("/"));
-                let mut command = terminal_in(&program, dir);
-                command.args(args).arg("xdg-open");
-                command
-            }
-            None => std::process::Command::new("xdg-open"),
-        };
-        command.arg(path);
-        if own_window {
-            command
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-        }
-        command.spawn()?;
-    }
-    Ok(())
+    let requests = paths
+        .into_iter()
+        .map(|path| OpenRequest {
+            choice: open_choice_for(s, &path),
+            path,
+        })
+        .collect();
+    let job = OpenJob::Open(requests);
+    s.open_action.request_opt(job, run_open_job);
 }
 
-/// The terminal to run the file's handler in, when the handler is a terminal app and a
-/// terminal launcher is installed: the program and the args before the command.
-#[cfg(all(unix, not(target_os = "macos")))]
-fn terminal_handler(path: &Path) -> Option<(String, &'static [&'static str])> {
-    handler_wants_terminal(path).then(find_terminal).flatten()
+pub(crate) fn open_choice_for(s: &Fnav, path: &Path) -> Option<OpenChoice> {
+    if let Some(choice) = opener::extension_key(path).and_then(|ext| s.open_overrides.get(&ext)) {
+        return Some(choice.clone());
+    }
+    let key = opener::open_info_key(path);
+    s.open_infos
+        .get(&key)
+        .and_then(|targets| targets.default.clone())
+        .map(OpenChoice::App)
 }
 
-/// The default handler for the file is a terminal app: its desktop entry says Terminal=true.
-#[cfg(all(unix, not(target_os = "macos")))]
-fn handler_wants_terminal(path: &Path) -> bool {
-    let key = terminal_cache_key(path);
-    if let Some(key) = &key
-        && let Ok(cache) = terminal_cache().lock()
-        && let Some(wants) = cache.get(key)
-    {
-        return *wants;
-    }
-    let wants = detect_terminal_handler(path);
-    if let Some(key) = key
-        && let Ok(mut cache) = terminal_cache().lock()
-    {
-        cache.insert(key, wants);
-    }
-    wants
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn detect_terminal_handler(path: &Path) -> bool {
-    let Some(mime) = run_capture("xdg-mime", &["query", "filetype", &path.to_string_lossy()])
-    else {
-        return false;
+pub(crate) fn open_label(s: &Fnav, path: &Path) -> String {
+    let app = match opener::extension_key(path).and_then(|ext| s.open_overrides.get(&ext)) {
+        Some(OpenChoice::App(app)) => Some(app.name.clone()),
+        Some(OpenChoice::Command(_)) => None,
+        None => s
+            .open_infos
+            .get(&opener::open_info_key(path))
+            .and_then(|targets| targets.default.as_ref())
+            .map(|app| app.name.clone()),
     };
-    let Some(entry) = run_capture("xdg-mime", &["query", "default", mime.trim()]) else {
-        return false;
-    };
-    let Some(file) = desktop_file(entry.trim()) else {
-        return false;
-    };
-    std::fs::read_to_string(file).is_ok_and(|text| terminal_entry(&text))
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) fn terminal_cache_key(path: &Path) -> Option<String> {
-    path.extension()
-        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn terminal_cache() -> &'static Mutex<HashMap<String, bool>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Whether a desktop entry asks for a terminal of its own.
-#[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) fn terminal_entry(text: &str) -> bool {
-    text.lines().any(|line| line.trim() == "Terminal=true")
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn run_capture(program: &str, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new(program)
-        .args(args)
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// A desktop entry by name, from the applications dirs, local first.
-#[cfg(all(unix, not(target_os = "macos")))]
-fn desktop_file(name: &str) -> Option<PathBuf> {
-    if name.is_empty() {
-        return None;
+    match app {
+        Some(name) => format!("Open in {name}"),
+        None => "Open".to_owned(),
     }
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".local/share"));
-    let dirs = std::env::var_os("XDG_DATA_DIRS")
-        .map(|dirs| std::env::split_paths(&dirs).collect())
-        .unwrap_or_else(|| {
-            vec![
-                PathBuf::from("/usr/local/share"),
-                PathBuf::from("/usr/share"),
-            ]
+}
+
+pub(crate) fn request_open_lookup(s: &mut Fnav, path: &Path) {
+    let key = opener::open_info_key(path);
+    if s.open_infos.contains_key(&key) {
+        return;
+    }
+    let request_path = path.to_path_buf();
+    s.open_lookup
+        .request((key, request_path), |(key, path)| OpenLookup {
+            key,
+            targets: opener::detect_targets(&path),
         });
-    std::iter::once(data)
-        .chain(dirs)
-        .map(|dir| dir.join("applications").join(name))
-        .find(|path| path.is_file())
 }
 
-/// Terminals tried in order, with the args each needs before a command.
-#[cfg(all(unix, not(target_os = "macos")))]
-const TERMINALS: &[(&str, &[&str])] = &[
-    ("xdg-terminal-exec", &[]),
-    ("ghostty", &["-e"]),
-    ("kitty", &[]),
-    ("alacritty", &["-e"]),
-    ("foot", &[]),
-    ("wezterm", &["start", "--"]),
-    ("konsole", &["-e"]),
-    ("gnome-terminal", &["--"]),
-    ("xterm", &["-e"]),
-];
-
-/// The user's terminal: `$TERMINAL` when set, the standard xdg-terminal-exec, then common
-/// emulators.
-#[cfg(all(unix, not(target_os = "macos")))]
-fn terminal_program() -> Option<String> {
-    if let Some(terminal) = std::env::var_os("TERMINAL").filter(|terminal| !terminal.is_empty()) {
-        return Some(terminal.to_string_lossy().into_owned());
+pub(crate) fn open_with(s: &mut Fnav, path: &Path) {
+    if s.page != Page::Folder {
+        return;
     }
-    TERMINALS
-        .iter()
-        .find(|(program, _)| in_path(program))
-        .map(|(program, _)| (*program).to_owned())
-}
-
-/// A terminal opening in `dir`: its own working-directory argument where it has one, and the
-/// inherited folder for the rest.
-#[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) fn terminal_in(program: &str, dir: &Path) -> std::process::Command {
-    let mut command = std::process::Command::new(program);
-    command.current_dir(dir);
-    // The flag's path follows it, joined or as the next arg per the table's shape.
-    if let Some(flag) = working_dir_flag(program) {
-        command.arg(format!("{flag}{}", dir.display()));
+    let Some(entry) = s.rows().iter().find(|entry| entry.path == path) else {
+        return;
+    };
+    if entry.dir {
+        return;
     }
-    command
+    let key = opener::open_info_key(path);
+    if let Some(targets) = s.open_infos.get(&key).cloned() {
+        open_chooser(s, path.to_path_buf(), targets);
+    } else {
+        let job = OpenJob::Choose {
+            path: path.to_path_buf(),
+        };
+        s.open_action.request_opt(job, run_open_job);
+    }
 }
 
-/// The flag that opens a terminal in a folder, when it has one.
-#[cfg(all(unix, not(target_os = "macos")))]
-fn working_dir_flag(program: &str) -> Option<&'static str> {
-    let name = Path::new(program).file_name()?.to_string_lossy();
-    match name.as_ref() {
-        "ghostty" => Some("--working-directory="),
-        "kitty" => Some("--directory="),
-        "alacritty" => Some("--working-directory="),
-        "foot" => Some("--working-directory="),
-        "konsole" => Some("--workdir="),
-        "gnome-terminal" => Some("--working-directory="),
-        // xdg-terminal-exec, wezterm and xterm inherit the current folder.
+pub(crate) fn toggle_open_remember(s: &mut Fnav) {
+    if let Some(Prompt::OpenWith { path, remember, .. }) = s.prompt.as_mut()
+        && opener::extension_key(path).is_some()
+    {
+        *remember = !*remember;
+    }
+}
+
+pub(crate) fn remember_open_choice(s: &mut Fnav, path: &Path, choice: OpenChoice, remember: bool) {
+    let Some(ext) = opener::extension_key(path) else {
+        return;
+    };
+    if remember {
+        s.open_overrides.insert(ext, choice);
+    } else {
+        s.open_overrides.remove(&ext);
+    }
+}
+
+fn open_prompt_context(s: &Fnav) -> Option<(PathBuf, bool)> {
+    match s.prompt.as_ref()? {
+        Prompt::OpenWith { path, remember, .. } => Some((path.clone(), *remember)),
         _ => None,
     }
 }
 
-/// A terminal launcher and its args before the command. Terminals differ on how they take
-/// a command.
-#[cfg(all(unix, not(target_os = "macos")))]
-fn find_terminal() -> Option<(String, &'static [&'static str])> {
-    let program = terminal_program()?;
-    let args = TERMINALS
-        .iter()
-        .find(|(known, _)| *known == program.as_str())
-        .map(|(_, args)| *args)
-        // An unknown $TERMINAL is assumed to take the command after `-e`.
-        .unwrap_or(&["-e"]);
-    Some((program, args))
+pub(crate) fn choose_open_app(s: &mut Fnav, app: DesktopApp) {
+    let Some((path, remember)) = open_prompt_context(s) else {
+        return;
+    };
+    s.prompt = None;
+    remember_open_choice(s, &path, OpenChoice::App(app.clone()), remember);
+    let requests = vec![OpenRequest {
+        path,
+        choice: Some(OpenChoice::App(app)),
+    }];
+    let job = OpenJob::Open(requests);
+    s.open_action.request_opt(job, run_open_job);
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-fn in_path(program: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+pub(crate) fn run_open_command(s: &mut Fnav) {
+    let Some(Prompt::OpenWith {
+        path,
+        edit,
+        remember,
+        ..
+    }) = s.prompt.as_ref()
+    else {
+        return;
+    };
+    let command = edit.text.trim().to_owned();
+    if command.is_empty() {
+        return;
+    }
+    let (path, remember) = (path.clone(), *remember);
+    s.prompt = None;
+    remember_open_choice(s, &path, OpenChoice::Command(command.clone()), remember);
+    let requests = vec![OpenRequest {
+        path,
+        choice: Some(OpenChoice::Command(command)),
+    }];
+    let job = OpenJob::Open(requests);
+    s.open_action.request_opt(job, run_open_job);
+}
+
+pub(crate) fn set_open_default(s: &mut Fnav, app: DesktopApp) {
+    let Some(Prompt::OpenWith { targets, .. }) = s.prompt.as_ref() else {
+        return;
+    };
+    let Some(mime) = targets.mime.clone() else {
+        return;
+    };
+    let job = OpenJob::SetDefault { mime, app };
+    s.open_action.request_opt(job, run_open_job);
+}
+
+fn run_open_job(job: OpenJob) -> Option<OpenEvent> {
+    match job {
+        OpenJob::Choose { path } => {
+            let targets = opener::detect_targets(&path);
+            Some(OpenEvent::Choose { path, targets })
+        }
+        OpenJob::SetDefault { mime, app } => match opener::set_default_app(&mime, &app.id) {
+            Ok(()) => Some(OpenEvent::DefaultSet { mime, app }),
+            Err(error) => Some(OpenEvent::DefaultFailed(format!(
+                "Can't set default app: {error}"
+            ))),
+        },
+        OpenJob::Open(requests) => {
+            let mut failure = None;
+            for request in requests {
+                match open_request(request) {
+                    Ok(()) => {}
+                    Err(OpenStep::Choose { path, targets }) => {
+                        return Some(OpenEvent::Choose { path, targets });
+                    }
+                    Err(OpenStep::Failed(failed)) => failure = Some(OpenEvent::Failure(failed)),
+                }
+            }
+            failure
+        }
+    }
+}
+
+fn open_request(request: OpenRequest) -> Result<(), OpenStep> {
+    let path = request.path;
+    if let Some(choice) = request.choice {
+        let paths = [path.clone()];
+        return last_open_failure(std::iter::once(path), |_| {
+            opener::launch_choice(&choice, &paths)
+        })
+        .map_or(Ok(()), |failure| Err(OpenStep::Failed(failure)));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let targets = opener::detect_targets(&path);
+        if let Some(app) = targets.default.clone() {
+            let choice = OpenChoice::App(app);
+            let paths = [path.clone()];
+            return last_open_failure(std::iter::once(path), |_| {
+                opener::launch_choice(&choice, &paths)
+            })
+            .map_or(Ok(()), |failure| Err(OpenStep::Failed(failure)));
+        }
+        Err(OpenStep::Choose { path, targets })
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        last_open_failure(std::iter::once(path.clone()), opener::system_open)
+            .map_or(Ok(()), |failure| Err(OpenStep::Failed(failure)))
+    }
 }
 
 /// Opens the user's terminal in the open folder, reporting a spawn failure in the status bar.
@@ -469,30 +490,8 @@ pub(crate) fn open_terminal(s: &mut Fnav) {
     if s.page != Page::Folder {
         return;
     }
-    #[cfg(target_os = "macos")]
-    let spawned = std::process::Command::new("open")
-        .args(["-a", "Terminal"])
-        .arg(&s.dir)
-        .spawn();
-    #[cfg(target_os = "windows")]
-    let spawned = std::process::Command::new("cmd")
-        .current_dir(&s.dir)
-        .args(["/C", "start", "cmd"])
-        .spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let spawned = {
-        let Some(program) = terminal_program() else {
-            s.error = Some("No terminal found to open".into());
-            return;
-        };
-        terminal_in(&program, &s.dir)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-    };
-    if let Err(e) = spawned {
-        s.error = Some(format!("Can't open a terminal: {e}"));
+    if let Err(message) = opener::launch_terminal(&s.dir) {
+        s.error = Some(message);
     }
 }
 
@@ -853,6 +852,20 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
             );
         }
         Prompt::ResetSettings => reset_all(s),
+        Prompt::OpenWith {
+            path,
+            targets,
+            edit,
+            remember,
+        } => {
+            s.prompt = Some(Prompt::OpenWith {
+                path,
+                targets,
+                edit,
+                remember,
+            });
+            run_open_command(s);
+        }
     }
 }
 

@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use rune::tok;
 use rune::{Color, El, GrowthSpec, PointerPress, ScrollSpec, Spring, Tx, col, el, icon, row, text};
 
-use crate::actions::{focus_row, open_path, select_path};
+use crate::actions::{focus_row, open_path, request_open_lookup, select_path};
 use crate::app::{Fnav, Menu, MenuSubmenu, SizeState, ensure_sizes, is_counting, sort_by};
 use crate::files::{Entry, SortDir, SortKey};
 use crate::ui::icons;
@@ -175,6 +175,7 @@ fn entry_row(s: &Fnav, entry: &Entry, width: Width) -> El {
     let press_path = entry.path.clone();
     let open = entry.path.clone();
     let menu_path = entry.path.clone();
+    let file_lookup = !entry.dir;
     let glyph = if entry.dir {
         &icons::FOLDER
     } else {
@@ -248,6 +249,9 @@ fn entry_row(s: &Fnav, entry: &Entry, width: Width) -> El {
         .on_double_press(move |s: &mut Fnav| open_path(s, &open))
         .on_secondary_press(move |s: &mut Fnav, p: PointerPress, tx: &mut Tx| {
             focus_row(s, &menu_path);
+            if file_lookup {
+                request_open_lookup(s, &menu_path);
+            }
             s.menu = Some(Menu {
                 target: Some(menu_path.clone()),
                 pinned: false,
