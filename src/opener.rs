@@ -92,10 +92,11 @@ fn parse_desktop_entry(text: &str, id: &str, path: &Path) -> Option<DesktopEntry
     if fields.hidden {
         return None;
     }
-    if let Some(try_exec) = fields.try_exec.as_deref() {
-        if !try_exec.is_empty() && !command_available(try_exec) {
-            return None;
-        }
+    if let Some(try_exec) = fields.try_exec.as_deref()
+        && !try_exec.is_empty()
+        && !command_available(try_exec)
+    {
+        return None;
     }
     let name = fields.name.filter(|name| !name.is_empty())?;
     let exec = fields.exec.filter(|exec| !exec.is_empty())?;
@@ -456,7 +457,7 @@ fn tokenize_exec(command: &str) -> io::Result<Vec<ExecToken>> {
             '\'' => {
                 started = true;
                 let mut closed = false;
-                while let Some(inner) = chars.next() {
+                for inner in chars.by_ref() {
                     if inner == '\'' {
                         closed = true;
                         break;
