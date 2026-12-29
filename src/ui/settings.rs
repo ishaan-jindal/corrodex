@@ -6,10 +6,8 @@ use rune::{Color, El, ScrollSpec, Transition, col, el, icon, row, text};
 
 use crate::actions::toggle_hidden;
 use crate::actions::{begin_capture, reset_action, reset_scale, scale_by, unbind_action};
-use crate::app::{
-    Fnav, Prompt, SettingsTab, SettingsView, SortDir, SortKey, resort, sort_by,
-    toggle_folders_first,
-};
+use crate::app::{Fnav, Prompt, SettingsTab, SettingsView, resort, sort_by, toggle_folders_first};
+use crate::files::{SortDir, SortKey};
 use crate::keymap::Action;
 use crate::ui::icons;
 use crate::ui::theme::{

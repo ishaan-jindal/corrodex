@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::history::{FolderHistory, History, events_to_text, parse_events_text};
+
 /// The window's last normal frame, in physical pixels on the desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Window {
@@ -25,12 +27,9 @@ pub(crate) struct Settings {
     pub(crate) sort_by: String,
     pub(crate) sort_descending: bool,
     pub(crate) folders_first: bool,
-    pub(crate) sidebar_tab: String,
     pub(crate) sidebar_expanded: bool,
     pub(crate) pinned: Vec<PathBuf>,
-    pub(crate) recent: Vec<PathBuf>,
-    /// How often each folder was opened, for the sidebar's Frequent list.
-    pub(crate) visits: Vec<(PathBuf, u32)>,
+    pub(crate) history: History,
     pub(crate) last_dir: Option<PathBuf>,
     pub(crate) window: Option<Window>,
     /// Action id to its chords, only for the actions the user changed.
@@ -47,11 +46,9 @@ impl Default for Settings {
             sort_by: "name".into(),
             sort_descending: false,
             folders_first: true,
-            sidebar_tab: "recent".into(),
             sidebar_expanded: true,
             pinned: Vec::new(),
-            recent: Vec::new(),
-            visits: Vec::new(),
+            history: History::default(),
             last_dir: None,
             window: None,
             keys: BTreeMap::new(),
@@ -178,40 +175,66 @@ impl Settings {
             .boolean("sort.folders_first", &mut warnings)
             .unwrap_or(true);
 
-        if let Some(tab) = values.text("sidebar.tab", &mut warnings) {
-            match tab.as_str() {
-                "recent" | "frequent" => settings.sidebar_tab = tab,
-                other => warnings.push(format!(
-                    "settings.toml: tab is \"recent\" or \"frequent\", not \"{other}\"."
-                )),
-            }
-        }
         settings.sidebar_expanded = values
             .boolean("sidebar.expanded", &mut warnings)
             .unwrap_or(true);
         settings.pinned = values
             .paths("sidebar.pinned", &mut warnings)
             .unwrap_or_default();
-        settings.recent = values
-            .paths("sidebar.recent", &mut warnings)
-            .unwrap_or_default();
-        // The frequent folders and their counts are two lists that must line up.
-        let frequent = values
-            .paths("sidebar.frequent", &mut warnings)
-            .unwrap_or_default();
-        let counts = values
-            .numbers("sidebar.frequent_counts", &mut warnings)
-            .unwrap_or_default();
-        if frequent.len() == counts.len() {
-            settings.visits = frequent
-                .into_iter()
-                .zip(counts)
-                .map(|(path, count)| (path, count.clamp(0, u32::MAX as i64) as u32))
-                .collect();
+        let has_history = [
+            "history.paths",
+            "history.counts",
+            "history.last_visit",
+            "history.events",
+        ]
+        .iter()
+        .any(|key| values.0.contains_key(*key));
+        if has_history {
+            let paths = values
+                .paths("history.paths", &mut warnings)
+                .unwrap_or_default();
+            let counts = values
+                .numbers("history.counts", &mut warnings)
+                .unwrap_or_default();
+            let last_visit = values
+                .numbers("history.last_visit", &mut warnings)
+                .unwrap_or_default();
+            let events = values
+                .strings("history.events", &mut warnings)
+                .unwrap_or_default();
+            let same_length = paths.len() == counts.len()
+                && paths.len() == last_visit.len()
+                && paths.len() == events.len();
+            if !same_length {
+                warnings.push(
+                    "settings.toml: history paths, counts, last_visit and events must be the same length."
+                        .into(),
+                );
+            } else {
+                let mut folders = Vec::with_capacity(paths.len());
+                let mut parsed_all = true;
+                for index in 0..paths.len() {
+                    let Some(times) = parse_events_text(&events[index]) else {
+                        warnings.push(format!(
+                            "settings.toml: history.events entry {} should be space-separated numbers.",
+                            index + 1
+                        ));
+                        parsed_all = false;
+                        continue;
+                    };
+                    folders.push(FolderHistory {
+                        path: paths[index].clone(),
+                        visits: counts[index].clamp(0, u32::MAX as i64) as u32,
+                        last_visit: last_visit[index].clamp(0, i64::MAX) as u64,
+                        events: times,
+                    });
+                }
+                if parsed_all {
+                    settings.history = History { folders };
+                }
+            }
         } else {
-            warnings.push(
-                "settings.toml: frequent and frequent_counts must be the same length.".into(),
-            );
+            settings.history = legacy_history(&mut values, &mut warnings);
         }
 
         settings.restore_session = values
@@ -268,14 +291,38 @@ impl Settings {
         set(&mut out, "folders_first", self.folders_first.to_string());
 
         out.push_str("\n[sidebar]\n");
-        set(&mut out, "tab", quote(&self.sidebar_tab));
         set(&mut out, "expanded", self.sidebar_expanded.to_string());
         set(&mut out, "pinned", list(&self.pinned));
-        set(&mut out, "recent", list(&self.recent));
-        let frequent: Vec<PathBuf> = self.visits.iter().map(|(path, _)| path.clone()).collect();
-        let counts: Vec<u32> = self.visits.iter().map(|(_, count)| *count).collect();
-        set(&mut out, "frequent", list(&frequent));
-        set(&mut out, "frequent_counts", number_list(&counts));
+
+        out.push_str("\n[history]\n");
+        let paths: Vec<PathBuf> = self
+            .history
+            .folders
+            .iter()
+            .map(|folder| folder.path.clone())
+            .collect();
+        let counts: Vec<u32> = self
+            .history
+            .folders
+            .iter()
+            .map(|folder| folder.visits)
+            .collect();
+        let last_visit: Vec<u64> = self
+            .history
+            .folders
+            .iter()
+            .map(|folder| folder.last_visit)
+            .collect();
+        let events: Vec<String> = self
+            .history
+            .folders
+            .iter()
+            .map(|folder| events_to_text(&folder.events))
+            .collect();
+        set(&mut out, "paths", list(&paths));
+        set(&mut out, "counts", number_list(&counts));
+        set(&mut out, "last_visit", number_list(&last_visit));
+        set(&mut out, "events", string_list(&events));
 
         out.push_str("\n[session]\n");
         set(&mut out, "restore", self.restore_session.to_string());
@@ -329,9 +376,36 @@ fn list(paths: &[PathBuf]) -> String {
     format!("[{}]", items.join(", "))
 }
 
-fn number_list(values: &[u32]) -> String {
-    let items: Vec<String> = values.iter().map(u32::to_string).collect();
+fn number_list<T: ToString>(values: &[T]) -> String {
+    let items: Vec<String> = values.iter().map(ToString::to_string).collect();
     format!("[{}]", items.join(", "))
+}
+
+fn string_list(values: &[String]) -> String {
+    let items: Vec<String> = values.iter().map(|value| quote(value)).collect();
+    format!("[{}]", items.join(", "))
+}
+
+fn legacy_history(values: &mut Values, warnings: &mut Vec<String>) -> History {
+    let recent = values.paths("sidebar.recent", warnings).unwrap_or_default();
+    let frequent = values
+        .paths("sidebar.frequent", warnings)
+        .unwrap_or_default();
+    let counts = values
+        .numbers("sidebar.frequent_counts", warnings)
+        .unwrap_or_default();
+    let visits = if frequent.len() == counts.len() {
+        frequent
+            .into_iter()
+            .zip(counts)
+            .map(|(path, count)| (path, count.clamp(0, u32::MAX as i64) as u32))
+            .collect()
+    } else {
+        warnings
+            .push("settings.toml: frequent and frequent_counts must be the same length.".into());
+        Vec::new()
+    };
+    crate::history::History::from_legacy(&recent, &visits)
 }
 
 // ── The TOML subset ─────────────────────────────────────────────────────────────────────────
@@ -600,11 +674,24 @@ mod tests {
             sort_by: "size".into(),
             sort_descending: true,
             folders_first: false,
-            sidebar_tab: "frequent".into(),
             sidebar_expanded: false,
             pinned: vec![PathBuf::from("/home/a"), PathBuf::from("/home/b c")],
-            recent: vec![PathBuf::from("/home/a")],
-            visits: vec![(PathBuf::from("/home/a"), 3), (PathBuf::from("/home/c"), 1)],
+            history: History {
+                folders: vec![
+                    FolderHistory {
+                        path: PathBuf::from("/home/a"),
+                        visits: 3,
+                        last_visit: 1_700_000_000,
+                        events: vec![1_699_000_000, 1_700_000_000],
+                    },
+                    FolderHistory {
+                        path: PathBuf::from("/home/c"),
+                        visits: 1,
+                        last_visit: 0,
+                        events: Vec::new(),
+                    },
+                ],
+            },
             last_dir: Some(PathBuf::from("/home/a/Dev")),
             window: Some(Window {
                 x: -4,
@@ -671,20 +758,95 @@ mod tests {
     }
 
     #[test]
-    fn frequent_counts_must_line_up_with_their_paths() {
+    fn legacy_frequent_counts_must_line_up_with_their_paths() {
         let (settings, warnings) =
             Settings::parse("[sidebar]\nfrequent = [\"/a\", \"/b\"]\nfrequent_counts = [3]\n");
-        assert!(settings.visits.is_empty());
+        assert!(settings.history.folders.is_empty());
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("same length"), "{warnings:?}");
 
         let (settings, warnings) =
             Settings::parse("[sidebar]\nfrequent = [\"/a\", \"/b\"]\nfrequent_counts = [3, 1]\n");
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(
-            settings.visits,
-            vec![(PathBuf::from("/a"), 3), (PathBuf::from("/b"), 1)]
+        let folders = &settings.history.folders;
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[0].path, PathBuf::from("/a"));
+        assert_eq!(folders[0].visits, 3);
+        assert_eq!(folders[1].path, PathBuf::from("/b"));
+        assert_eq!(folders[1].visits, 1);
+        assert!(folders.iter().all(|folder| folder.last_visit == 0));
+        assert!(folders.iter().all(|folder| folder.events.is_empty()));
+    }
+
+    #[test]
+    fn a_legacy_file_migrates_recent_order_and_ignores_the_old_tab() {
+        let (settings, warnings) = Settings::parse(
+            "[sidebar]\ntab = \"frequent\"\nrecent = [\"/b\", \"/a\"]\nfrequent = [\"/a\", \"/c\"]\nfrequent_counts = [4, 2]\n",
         );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let paths: Vec<PathBuf> = settings
+            .history
+            .folders
+            .iter()
+            .map(|folder| folder.path.clone())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/b"),
+                PathBuf::from("/a"),
+                PathBuf::from("/c")
+            ]
+        );
+        let recent: Vec<PathBuf> = settings
+            .history
+            .recent()
+            .into_iter()
+            .map(|folder| folder.path.clone())
+            .collect();
+        assert_eq!(
+            recent,
+            [
+                PathBuf::from("/b"),
+                PathBuf::from("/a"),
+                PathBuf::from("/c")
+            ]
+        );
+        assert_eq!(settings.history.get(Path::new("/a")).unwrap().visits, 4);
+    }
+
+    #[test]
+    fn history_lists_must_all_have_the_same_length() {
+        let (settings, warnings) = Settings::parse(
+            "[history]\npaths = [\"/a\", \"/b\"]\ncounts = [3]\nlast_visit = [10, 20]\nevents = [\"\", \"\"]\n",
+        );
+        assert!(settings.history.folders.is_empty());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("same length"), "{warnings:?}");
+    }
+
+    #[test]
+    fn malformed_event_times_warn_and_keep_the_rest_of_the_settings() {
+        let (settings, warnings) = Settings::parse(
+            "[history]\npaths = [\"/a\"]\ncounts = [2]\nlast_visit = [10]\nevents = [\"1 nope\"]\n[general]\nshow_hidden = true\n",
+        );
+        assert!(settings.history.folders.is_empty());
+        assert!(settings.show_hidden);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("space-separated"), "{warnings:?}");
+    }
+
+    #[test]
+    fn unknown_history_keys_are_ignored() {
+        let (settings, warnings) = Settings::parse(
+            "[history]\npaths = [\"/a\"]\ncounts = [2]\nlast_visit = [10]\nevents = [\"5 6\"]\nfuture = 1\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let folder = &settings.history.folders[0];
+        assert_eq!(folder.path, PathBuf::from("/a"));
+        assert_eq!(folder.visits, 2);
+        assert_eq!(folder.last_visit, 10);
+        assert_eq!(folder.events, vec![5, 6]);
     }
 
     #[test]

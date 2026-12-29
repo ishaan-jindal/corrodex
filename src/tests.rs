@@ -12,18 +12,22 @@ use crate::actions::{
 };
 #[cfg(unix)]
 use crate::actions::{terminal_cache_key, terminal_entry, terminal_in};
+use crate::activity::{ActivityBatch, activity_requests, apply_activity};
 use crate::app::{
-    AddressMenu, Clip, Fnav, Prompt, SettingsTab, SettingsView, SidebarTab, SizeState, Sort,
-    SortDir, SortKey, absolute, apply_address_completion, apply_listing, apply_op_done,
-    apply_settings, back, ensure_sizes, forward, land_find, land_size, navigate, needs_size,
-    persist_state, places_in, record_visit, refresh, request_find, resort, settings_dirty, sort_by,
-    toggle_folders_first,
+    AddressMenu, Clip, Fnav, Prompt, SettingsTab, SettingsView, SizeState, absolute,
+    apply_address_completion, apply_listing, apply_op_done, apply_settings, ensure_sizes,
+    land_find, land_size, needs_size, persist_state, places_in, refresh, request_find, resort,
+    settings_dirty, sort_by, toggle_folders_first,
 };
 use crate::files::{
-    AddressCandidate, DirStats, Entry, LinkKind, Listing, OpDone, SortOrder, complete_address,
-    resolve_path,
+    AddressCandidate, DirStats, Entry, FolderActivity, LinkKind, Listing, OpDone, Sort, SortDir,
+    SortKey, SortOrder, complete_address, resolve_path,
 };
+use crate::history::{FolderHistory, History, now_secs};
 use crate::keymap::{Action, ActionGroup};
+use crate::navigation::{
+    Location, Page, back, clear_history, forward, leave_page, navigate, open_page, record_visit,
+};
 use crate::settings::{Settings, Window};
 use crate::ui::dialog::delete_body;
 use crate::ui::icons;
@@ -62,6 +66,40 @@ fn runtime_at(state: Fnav, size: (f32, f32)) -> Runtime<Fnav> {
     rt.poll = Some(crate::app::poll);
     rt.frame(0.0);
     rt
+}
+
+fn hist(path: &str, visits: u32, last_visit: u64) -> FolderHistory {
+    FolderHistory {
+        path: PathBuf::from(path),
+        visits,
+        last_visit,
+        events: if last_visit == 0 {
+            Vec::new()
+        } else {
+            vec![last_visit]
+        },
+    }
+}
+
+fn activity(path: &str, changed: &[&str], new: &[&str]) -> FolderActivity {
+    FolderActivity {
+        path: PathBuf::from(path),
+        changed: changed.iter().map(|name| (*name).to_owned()).collect(),
+        new: new.iter().map(|name| (*name).to_owned()).collect(),
+        error: None,
+    }
+}
+
+fn history_page_state(dir: &Path, folders: Vec<FolderHistory>, page: Page) -> Fnav {
+    let mut state = fnav(dir.to_path_buf(), Vec::new());
+    state.history = History { folders };
+    state.history_revision = 1;
+    state.page = page;
+    state
+}
+
+fn texts(rt: &Runtime<Fnav>) -> Vec<String> {
+    rt.elements().into_iter().filter_map(|e| e.text).collect()
 }
 
 fn populated(dir: &Path) -> Fnav {
@@ -320,16 +358,16 @@ fn shift_page_keys_extend_the_selection_to_the_screenful() {
 fn alt_arrows_walk_back_and_forward_through_history() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
-    state.back = vec![dir.join("previous")];
+    state.back = vec![Location::Folder(dir.join("previous"))];
     let mut rt = runtime(state);
 
     press_alt_key(&mut rt, Key::Left);
     assert_eq!(rt.state.dir, dir.join("previous"));
-    assert_eq!(rt.state.forward, vec![dir.clone()]);
+    assert_eq!(rt.state.forward, vec![Location::Folder(dir.clone())]);
 
     press_alt_key(&mut rt, Key::Right);
     assert_eq!(rt.state.dir, dir);
-    assert_eq!(rt.state.back, vec![dir.join("previous")]);
+    assert_eq!(rt.state.back, vec![Location::Folder(dir.join("previous"))]);
 }
 
 #[test]
@@ -1772,13 +1810,19 @@ fn a_selection_is_rechecked_when_the_rows_change_after_polling() {
 #[test]
 fn recording_visits_keeps_them_in_canonical_frequency_order() {
     let dir = PathBuf::from("/corrodex/a");
-    let mut s = fnav(dir.clone(), Vec::new());
+    let mut history = History::default();
 
-    record_visit(&mut s, &dir.join("a"));
-    record_visit(&mut s, &dir.join("b"));
-    record_visit(&mut s, &dir.join("b"));
+    history.record(&dir.join("a"), 10);
+    history.record(&dir.join("b"), 20);
+    history.record(&dir.join("b"), 30);
 
-    assert_eq!(s.visits, vec![(dir.join("b"), 2), (dir.join("a"), 1)]);
+    let ranked: Vec<(PathBuf, u32)> = history
+        .frequent()
+        .into_iter()
+        .map(|folder| (folder.path.clone(), folder.visits))
+        .collect();
+    assert_eq!(ranked, vec![(dir.join("b"), 2), (dir.join("a"), 1)]);
+    assert_eq!(history.recent()[0].path, dir.join("b"));
 }
 
 #[test]
@@ -2471,13 +2515,12 @@ fn back_and_forward_walk_the_visited_folders() {
     forward(&mut s);
     assert_eq!(s.dir, b);
 
-    // A fresh visit drops the forward stack.
     navigate(&mut s, c.clone());
     forward(&mut s);
     assert_eq!(s.dir, c);
 
-    // The folder just left leads the recent list.
-    assert_eq!(s.recent.first(), Some(&b));
+    assert_eq!(s.history.get(&b).map(|folder| folder.visits), Some(3));
+    assert_eq!(s.history.get(&c).map(|folder| folder.visits), Some(2));
 }
 
 #[test]
@@ -2889,9 +2932,22 @@ fn the_settings_file_round_trips_the_session_state() {
         folders_first: false,
     };
     state.pinned = vec![dir.clone()];
-    state.recent = vec![dir.clone()];
-    state.visits = vec![(dir.clone(), 7), (dir.join("sub"), 2)];
-    state.sidebar_tab = SidebarTab::Frequent;
+    state.history = History {
+        folders: vec![
+            FolderHistory {
+                path: dir.clone(),
+                visits: 7,
+                last_visit: 500,
+                events: vec![100, 500],
+            },
+            FolderHistory {
+                path: dir.join("sub"),
+                visits: 2,
+                last_visit: 200,
+                events: vec![200],
+            },
+        ],
+    };
     state.sidebar_prefers_full = false;
     state.single_click = true;
     state.ui_percent = 130;
@@ -2917,9 +2973,7 @@ fn the_settings_file_round_trips_the_session_state() {
     assert_eq!(fresh.sort.dir, SortDir::Desc);
     assert!(!fresh.sort.folders_first);
     assert_eq!(fresh.pinned, vec![dir.clone()]);
-    assert_eq!(fresh.recent, vec![dir.clone()]);
-    assert_eq!(fresh.visits, vec![(dir.clone(), 7), (dir.join("sub"), 2)]);
-    assert_eq!(fresh.sidebar_tab, SidebarTab::Frequent);
+    assert_eq!(fresh.history, state.history);
     assert!(!fresh.sidebar_prefers_full);
     assert!(fresh.single_click);
     assert_eq!(fresh.ui_percent, 130);
@@ -2937,7 +2991,14 @@ fn applied_settings_compare_clean_until_something_changes() {
     let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
     state.ui_percent = 100;
     state.restore_session = true;
-    state.visits = vec![(dir.join("b"), 3), (dir.join("a"), 1)];
+    state.history = History {
+        folders: vec![FolderHistory {
+            path: dir.join("b"),
+            visits: 3,
+            last_visit: 20,
+            events: vec![20],
+        }],
+    };
     let saved = persist_state(&state);
     apply_settings(&mut state, &saved);
     assert!(!settings_dirty(&state));
@@ -3059,7 +3120,14 @@ fn a_reset_restores_the_defaults_but_keeps_pins_and_recents() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(dir.clone(), Vec::new());
     state.pinned = vec![dir.clone()];
-    state.recent = vec![dir.clone()];
+    state.history = History {
+        folders: vec![FolderHistory {
+            path: dir.clone(),
+            visits: 3,
+            last_visit: 50,
+            events: vec![50],
+        }],
+    };
     state.show_hidden = true;
     state.sort = Sort {
         key: SortKey::Size,
@@ -3084,7 +3152,7 @@ fn a_reset_restores_the_defaults_but_keeps_pins_and_recents() {
     assert!(state.sidebar_prefers_full);
     assert!(!state.keymap.is_modified(Action::Copy));
     assert_eq!(state.pinned, vec![dir.clone()]);
-    assert_eq!(state.recent, vec![dir]);
+    assert_eq!(state.history.get(&dir).map(|folder| folder.visits), Some(3));
 }
 
 #[test]
@@ -3239,21 +3307,20 @@ fn a_wide_window_shows_every_column_and_action() {
 fn a_crowded_sidebar_scrolls_at_the_minimum_height() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
-    state.places = (0..5)
+    state.places = (0..8)
         .map(|i| (format!("Place{i}"), dir.join(format!("place{i}"))))
         .collect();
-    state.pinned = (0..5).map(|i| dir.join(format!("pin{i}"))).collect();
-    state.recent = (0..5).map(|i| dir.join(format!("recent{i}"))).collect();
+    state.pinned = (0..8).map(|i| dir.join(format!("pin{i}"))).collect();
     let mut rt = runtime_at(state, (520.0, 400.0));
     rt.settle_all();
     rt.frame(0.0);
 
-    let last = format!("recent-{}", dir.join("recent4").display());
+    let last = format!("pin-{}", dir.join("pin7").display());
     let top = |rt: &Runtime<Fnav>| {
         rt.elements()
             .into_iter()
             .find(|e| e.key.as_deref() == Some(last.as_str()))
-            .expect("the last recent row")
+            .expect("the last pinned row")
             .rect[1]
     };
     assert!(top(&rt) >= 400.0, "the last row starts below the window");
@@ -3380,26 +3447,22 @@ fn alt_b_hides_the_rail_on_a_narrow_window_and_brings_it_back() {
 }
 
 #[test]
-fn the_rail_switches_between_recent_and_frequent() {
+fn the_rail_opens_the_history_pages() {
     let dir = PathBuf::from("/corrodex/a");
     let mut state = fnav(dir.clone(), Vec::new());
     state.places = vec![("Home".to_owned(), dir.clone())];
-    state.recent = vec![dir.join("recent-one")];
-    state.visits = vec![(dir.join("frequent-one"), 5)];
     let mut rt = runtime_at(state, (520.0, 400.0));
     rt.settle_all();
     rt.frame(0.0);
 
-    let recent = format!("recent-{}", dir.join("recent-one").display());
-    let frequent = format!("frequent-{}", dir.join("frequent-one").display());
-    assert!(rt.find(&recent).is_some());
-    assert!(rt.find(&frequent).is_none());
+    click(&mut rt, "rail-recent");
+    assert_eq!(rt.state.page, Page::Recent);
+    assert!(rt.find("recent-page").is_some());
 
-    click(&mut rt, "sidebar-tab");
-
-    assert_eq!(rt.state.sidebar_tab, SidebarTab::Frequent);
-    assert!(rt.find(&frequent).is_some());
-    assert!(rt.find(&recent).is_none());
+    click(&mut rt, "rail-frequent");
+    assert_eq!(rt.state.page, Page::Frequent);
+    assert!(rt.find("frequent-page").is_some());
+    assert!(rt.find("recent-page").is_none());
 }
 
 #[test]
@@ -3709,4 +3772,1033 @@ fn every_interactive_control_has_a_tooltip() {
     rt.frame(0.0);
     assert!(rt.find("prompt-input").is_some());
     assert_interactive_roles_have_help(&rt, "name prompt");
+
+    let now = now_secs();
+    let state = history_page_state(
+        &dir,
+        vec![
+            hist("/work/proj", 4, now - 100),
+            hist("/work/other", 2, now - 200),
+        ],
+        Page::Frequent,
+    );
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("frequent-page").is_some());
+    assert_interactive_roles_have_help(&rt, "frequent page");
+
+    let state = history_page_state(
+        &dir,
+        vec![
+            hist("/work/proj", 4, now - 100),
+            hist("/work/other", 2, now - 200),
+        ],
+        Page::Recent,
+    );
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("recent-page").is_some());
+    assert_interactive_roles_have_help(&rt, "recent page");
+}
+
+#[test]
+fn sidebar_nav_and_header_switch_stay_in_sync() {
+    let dir = PathBuf::from("/corrodex/a");
+    let now = now_secs();
+    let mut state = history_page_state(&dir, vec![hist("/work/one", 3, now - 100)], Page::Folder);
+    state.places = vec![("Home".into(), dir.clone())];
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    click(&mut rt, "nav-recent");
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(rt.state.page, Page::Recent);
+    assert!(rt.find("recent-page").is_some());
+    assert!(rt.find("address-field").is_some());
+    assert!(rt.find("address").is_none());
+    assert!(rt.find("search").is_some());
+    let page_texts = texts(&rt);
+    assert!(
+        page_texts.iter().any(|text| text == "Recent"),
+        "{page_texts:?}"
+    );
+    assert!(
+        rt.presented("address-field")
+            .is_some_and(|(rect, _)| rect[2] > 100.0)
+    );
+
+    click(&mut rt, "page-frequent");
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(rt.state.page, Page::Frequent);
+    assert!(rt.find("frequent-page").is_some());
+    assert!(rt.find("recent-page").is_none());
+    let page_texts = texts(&rt);
+    assert!(
+        page_texts.iter().any(|text| text == "Frequent"),
+        "{page_texts:?}"
+    );
+
+    click(&mut rt, "nav-recent");
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(rt.state.page, Page::Recent);
+    assert!(rt.find("recent-page").is_some());
+
+    click(&mut rt, "page-recent");
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(rt.state.page, Page::Recent);
+}
+
+#[test]
+fn typing_in_search_filters_history_pages_by_name_and_path() {
+    let dir = PathBuf::from("/corrodex/a");
+    let now = now_secs();
+    let state = history_page_state(
+        &dir,
+        vec![
+            hist("/work/alpha", 5, now - 100),
+            hist("/work/beta", 3, now - 200),
+            hist("/other/alpha-notes", 1, now - 300),
+        ],
+        Page::Frequent,
+    );
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    press(&mut rt, Key::Command('f'));
+    assert!(rt.state.search.focused);
+    press(&mut rt, Key::Text("alpha".into()));
+    assert!(rt.find("frequent-card-alpha").is_some());
+    assert!(rt.find("frequent-card-alpha-notes").is_some());
+    assert!(rt.find("frequent-card-beta").is_none());
+
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.search.text.is_empty());
+    press(&mut rt, Key::Command('f'));
+    press(&mut rt, Key::Text("other".into()));
+    assert!(rt.find("frequent-card-alpha-notes").is_some());
+    assert!(rt.find("frequent-card-alpha").is_none());
+    assert!(rt.find("frequent-card-beta").is_none());
+
+    press(&mut rt, Key::Escape);
+    press(&mut rt, Key::Command('f'));
+    press(&mut rt, Key::Text("no-such-folder".into()));
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text == "No folders match “no-such-folder”.")
+    );
+}
+
+#[test]
+fn digits_jump_to_displayed_entries_on_history_pages() {
+    let now = now_secs();
+    let frequent = history_page_state(
+        &PathBuf::from("/base"),
+        vec![
+            hist("/work/alpha", 9, now - 10),
+            hist("/work/beta", 5, now - 20),
+            hist("/work/alpha-two", 7, now - 30),
+        ],
+        Page::Frequent,
+    );
+    let mut rt = runtime_at(frequent, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    rt.update(|s, _| s.search.text = "alpha".into());
+    rt.frame(0.0);
+    assert!(rt.find("frequent-card-alpha").is_some());
+    assert!(rt.find("frequent-card-alpha-two").is_some());
+    assert!(rt.find("frequent-card-beta").is_none());
+    press(&mut rt, Key::Text("2".into()));
+    assert_eq!(rt.state.page, Page::Folder);
+    assert_eq!(rt.state.dir, PathBuf::from("/work/alpha-two"));
+
+    let recent = history_page_state(
+        &PathBuf::from("/base"),
+        vec![
+            hist("/work/newest", 3, now - 10),
+            hist("/work/second", 2, now - 20),
+            hist("/work/third", 1, now - 30),
+        ],
+        Page::Recent,
+    );
+    let mut rt = runtime_at(recent, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    press(&mut rt, Key::Text("8".into()));
+    assert_eq!(rt.state.page, Page::Recent);
+    press(&mut rt, Key::Text("1".into()));
+    assert_eq!(rt.state.page, Page::Folder);
+    assert_eq!(rt.state.dir, PathBuf::from("/work/second"));
+
+    let recent = history_page_state(
+        &PathBuf::from("/base"),
+        vec![
+            hist("/work/newest", 3, now - 10),
+            hist("/work/second", 2, now - 20),
+            hist("/work/third", 1, now - 30),
+        ],
+        Page::Recent,
+    );
+    let mut rt = runtime_at(recent, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    press(&mut rt, Key::Text("2".into()));
+    assert_eq!(rt.state.dir, PathBuf::from("/work/third"));
+}
+
+#[test]
+fn escape_clears_a_page_search_then_leaves_the_page() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = history_page_state(&dir, vec![hist("/work/one", 2, 100)], Page::Recent);
+    state.search.text = "one".into();
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    press(&mut rt, Key::Escape);
+    assert_eq!(rt.state.page, Page::Recent);
+    assert!(rt.state.search.text.is_empty());
+
+    press(&mut rt, Key::Escape);
+    assert_eq!(rt.state.page, Page::Folder);
+    assert_eq!(rt.state.dir, dir);
+    assert!(rt.find("recent-page").is_none());
+}
+
+#[test]
+fn back_and_forward_walk_between_folders_and_pages() {
+    let a = PathBuf::from("/corrodex/a");
+    let b = PathBuf::from("/corrodex/b");
+    let mut s = history_page_state(
+        &a,
+        vec![hist("/corrodex/a", 1, 100), hist("/corrodex/b", 1, 90)],
+        Page::Folder,
+    );
+
+    open_page(&mut s, Page::Recent);
+    assert_eq!(s.back, vec![Location::Folder(a.clone())]);
+    open_page(&mut s, Page::Frequent);
+    assert_eq!(s.back, vec![Location::Folder(a.clone()), Location::Recent]);
+    back(&mut s);
+    assert_eq!(s.page, Page::Recent);
+    back(&mut s);
+    assert_eq!(s.page, Page::Folder);
+    assert_eq!(s.dir, a);
+    forward(&mut s);
+    assert_eq!(s.page, Page::Recent);
+    forward(&mut s);
+    assert_eq!(s.page, Page::Frequent);
+
+    let mut s = history_page_state(
+        &a,
+        vec![hist("/corrodex/a", 1, 100), hist("/corrodex/b", 1, 90)],
+        Page::Recent,
+    );
+    navigate(&mut s, b.clone());
+    assert_eq!(s.page, Page::Folder);
+    assert_eq!(s.dir, b);
+    assert_eq!(s.back, vec![Location::Recent]);
+    back(&mut s);
+    assert_eq!(s.page, Page::Recent);
+    assert_eq!(s.dir, b);
+
+    let mut s = history_page_state(&a, vec![hist("/corrodex/a", 1, 100)], Page::Recent);
+    navigate(&mut s, a.clone());
+    assert_eq!(s.page, Page::Folder);
+    assert_eq!(s.dir, a);
+    assert_eq!(s.back, vec![Location::Recent]);
+    assert_eq!(s.history.get(&a).map(|folder| folder.visits), Some(2));
+    assert!(s.history_revision >= 2);
+
+    let mut s = history_page_state(&a, vec![hist("/corrodex/a", 1, 100)], Page::Folder);
+    open_page(&mut s, Page::Recent);
+    back(&mut s);
+    assert_eq!(s.page, Page::Folder);
+    assert_eq!(s.history.get(&a).map(|folder| folder.visits), Some(2));
+}
+
+#[test]
+fn clicking_a_place_from_a_page_enters_that_folder() {
+    let a = PathBuf::from("/corrodex/a");
+    let b = PathBuf::from("/corrodex/b");
+    let mut state = history_page_state(
+        &a,
+        vec![hist("/corrodex/a", 1, 100), hist("/corrodex/b", 1, 90)],
+        Page::Recent,
+    );
+    state.places = vec![("Home".into(), a.clone()), ("Other".into(), b.clone())];
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    click(&mut rt, "place-Home");
+    assert_eq!(rt.state.page, Page::Folder);
+    assert_eq!(rt.state.dir, a);
+    assert_eq!(rt.state.back, vec![Location::Recent]);
+
+    click(&mut rt, "nav-frequent");
+    click(&mut rt, "place-Other");
+    assert_eq!(rt.state.page, Page::Folder);
+    assert_eq!(rt.state.dir, b);
+}
+
+#[test]
+fn nested_card_pin_and_chip_clicks_do_not_fight_navigation() {
+    let now = now_secs();
+    let proj = PathBuf::from("/work/proj");
+    let child = PathBuf::from("/work/proj/src");
+    let state = history_page_state(
+        &PathBuf::from("/base"),
+        vec![
+            hist("/work/proj", 10, now - 100),
+            hist("/work/proj/src", 4, now - 200),
+        ],
+        Page::Frequent,
+    );
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    click(&mut rt, "frequent-pin-proj");
+    assert_eq!(rt.state.pinned, vec![proj.clone()]);
+    assert_eq!(rt.state.page, Page::Frequent);
+    assert_eq!(rt.state.dir, PathBuf::from("/base"));
+    click(&mut rt, "frequent-pin-proj");
+    assert!(rt.state.pinned.is_empty());
+
+    click(&mut rt, "frequent-chip-1");
+    assert_eq!(rt.state.page, Page::Folder);
+    assert_eq!(rt.state.dir, child);
+
+    let state = history_page_state(
+        &PathBuf::from("/base"),
+        vec![
+            hist("/work/proj", 10, now - 100),
+            hist("/work/proj/src", 4, now - 200),
+        ],
+        Page::Frequent,
+    );
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    click(&mut rt, "frequent-card-proj");
+    assert_eq!(rt.state.page, Page::Folder);
+    assert_eq!(rt.state.dir, proj);
+}
+
+#[test]
+fn recent_row_pin_and_resume_buttons_act_without_double_navigation() {
+    let now = now_secs();
+    let hero = PathBuf::from("/work/proj");
+    let child = PathBuf::from("/work/proj/src");
+    let state = history_page_state(
+        &PathBuf::from("/base"),
+        vec![
+            hist("/work/proj", 10, now - 100),
+            hist("/work/proj/src", 4, now - 200),
+        ],
+        Page::Recent,
+    );
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    click(&mut rt, "recent-pin-src");
+    assert_eq!(rt.state.pinned, vec![child.clone()]);
+    assert_eq!(rt.state.page, Page::Recent);
+    assert_eq!(rt.state.dir, PathBuf::from("/base"));
+
+    let state = history_page_state(
+        &PathBuf::from("/base"),
+        vec![
+            hist("/work/proj", 10, now - 100),
+            hist("/work/proj/src", 4, now - 200),
+        ],
+        Page::Recent,
+    );
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    click(&mut rt, "recent-row-src");
+    assert_eq!(rt.state.page, Page::Folder);
+    assert_eq!(rt.state.dir, child);
+
+    let state = history_page_state(
+        &PathBuf::from("/base"),
+        vec![
+            hist("/work/proj", 10, now - 100),
+            hist("/work/proj/src", 4, now - 200),
+        ],
+        Page::Recent,
+    );
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    click(&mut rt, "recent-resume");
+    assert_eq!(rt.state.page, Page::Folder);
+    assert_eq!(rt.state.dir, hero);
+    assert_eq!(rt.state.back, vec![Location::Recent]);
+}
+
+#[test]
+fn recent_page_shows_ages_nested_folder_and_activity_chips() {
+    let now = now_secs();
+    let repo = "/work/repo";
+    let mut state = history_page_state(
+        &PathBuf::from("/work/repo"),
+        vec![
+            hist("/work/repo", 10, now - 200),
+            hist("/work/other", 5, now - 3_700),
+            hist("/work/yesterday", 3, now - 26 * 3_600),
+            hist("/work/old", 2, now - 4 * 86_400),
+            hist("/work/repo/src", 4, now - 5 * 86_400),
+        ],
+        Page::Recent,
+    );
+    state.activity_items = std::collections::HashMap::from([
+        (
+            PathBuf::from(repo),
+            activity(repo, &["a.rs", "b.rs", "c.rs"], &["new.txt"]),
+        ),
+        (
+            PathBuf::from("/work/other"),
+            activity("/work/other", &["x.txt", "y.txt", "z.txt", "w.txt"], &[]),
+        ),
+    ]);
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    let shown = texts(&rt);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == "Pick up where you left off · 3m ago"),
+        "{shown:?}"
+    );
+    assert!(
+        shown.iter().any(|text| text == "You were on src/"),
+        "{shown:?}"
+    );
+    assert!(
+        shown.iter().any(|text| text == "3 changed · 1 new"),
+        "{shown:?}"
+    );
+    for chip in ["a.rs", "b.rs", "c.rs", "+1"] {
+        assert!(
+            shown.iter().any(|text| text == chip),
+            "missing {chip}: {shown:?}"
+        );
+    }
+    assert!(shown.iter().any(|text| text == "1h"), "{shown:?}");
+    assert!(shown.iter().any(|text| text == "Yesterday"), "{shown:?}");
+    assert!(shown.iter().any(|text| text == "4d"), "{shown:?}");
+    assert!(shown.iter().any(|text| text == "4 changed"), "{shown:?}");
+    assert!(rt.find("recent-chip-1").is_some());
+}
+
+#[test]
+fn frequent_page_ranks_six_cards_with_charts_trends_and_chips() {
+    let now = now_secs();
+    let folder = |name: &str, visits: u32, last: u64, events: Vec<u64>| FolderHistory {
+        path: PathBuf::from(format!("/work/{name}")),
+        visits,
+        last_visit: last,
+        events,
+    };
+    let state = history_page_state(
+        &PathBuf::from("/base"),
+        vec![
+            folder(
+                "alpha",
+                10,
+                now - 100,
+                vec![now - 8 * 86_400, now - 2 * 86_400, now - 86_400],
+            ),
+            folder(
+                "beta",
+                7,
+                now - 200,
+                vec![now - 8 * 86_400, now - 2 * 86_400],
+            ),
+            folder(
+                "gamma",
+                5,
+                now - 300,
+                vec![now - 9 * 86_400, now - 8 * 86_400, now - 2 * 86_400],
+            ),
+            folder("delta", 4, now - 400, vec![now - 2 * 86_400]),
+            folder("epsilon", 2, now - 500, vec![now - 2 * 86_400]),
+            folder("zeta", 1, now - 600, vec![now - 2 * 86_400]),
+            FolderHistory {
+                path: PathBuf::from("/work/alpha/src"),
+                visits: 1,
+                last_visit: now - 5 * 86_400,
+                events: Vec::new(),
+            },
+        ],
+        Page::Frequent,
+    );
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    let shown = texts(&rt);
+    for card in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"] {
+        assert!(
+            rt.find(&format!("frequent-card-{card}")).is_some(),
+            "{card}"
+        );
+    }
+    assert!(rt.find("frequent-card-alpha-src").is_none());
+    assert!(rt.find("frequent-chip-1").is_some());
+    for expected in [
+        "10 visits",
+        "7 visits",
+        "5 visits",
+        "4 visits",
+        "2 visits",
+        "1 visit",
+        "↑ Rising",
+        "Steady",
+        "↓ Cooling",
+        "New this week",
+    ] {
+        assert!(
+            shown.iter().any(|text| text == expected),
+            "missing {expected:?}: {shown:?}"
+        );
+    }
+}
+
+#[test]
+fn frequent_suggestion_can_be_dismissed_or_pinned_for_the_session() {
+    let now = now_secs();
+    let rising = FolderHistory {
+        path: PathBuf::from("/work/rising"),
+        visits: 10,
+        last_visit: now - 100,
+        events: vec![now - 8 * 86_400, now - 2 * 86_400, now - 86_400],
+    };
+    let steady = FolderHistory {
+        path: PathBuf::from("/work/steady"),
+        visits: 5,
+        last_visit: now - 200,
+        events: vec![now - 8 * 86_400, now - 2 * 86_400],
+    };
+    let state = history_page_state(
+        &PathBuf::from("/base"),
+        vec![rising.clone(), steady.clone()],
+        Page::Frequent,
+    );
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("frequent-suggestion").is_some());
+    assert!(texts(&rt).iter().any(|text| text == "Pin rising"));
+    click(&mut rt, "suggestion-not-now");
+    assert!(rt.state.suggestion_dismissed);
+    assert!(rt.find("frequent-suggestion").is_none());
+
+    let state = history_page_state(
+        &PathBuf::from("/base"),
+        vec![rising, steady],
+        Page::Frequent,
+    );
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    click(&mut rt, "suggestion-pin");
+    assert_eq!(rt.state.pinned, vec![PathBuf::from("/work/rising")]);
+    assert_eq!(rt.state.page, Page::Frequent);
+    assert_eq!(rt.state.dir, PathBuf::from("/base"));
+    assert!(rt.find("frequent-suggestion").is_none());
+}
+
+#[test]
+fn clearing_history_keeps_pins_and_shows_the_empty_page() {
+    let now = now_secs();
+    let mut state = history_page_state(
+        &PathBuf::from("/base"),
+        vec![
+            hist("/work/one", 3, now - 100),
+            hist("/work/two", 1, now - 200),
+        ],
+        Page::Recent,
+    );
+    state.pinned = vec![PathBuf::from("/work/one")];
+    state.activity_items = std::collections::HashMap::from([(
+        PathBuf::from("/work/one"),
+        activity("/work/one", &["a.txt"], &[]),
+    )]);
+    let before = state.history_revision;
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    click(&mut rt, "clear-history");
+    assert!(rt.state.history.folders.is_empty());
+    assert_eq!(rt.state.pinned, vec![PathBuf::from("/work/one")]);
+    assert!(rt.state.history_revision > before);
+    assert!(rt.state.activity_items.is_empty());
+    let shown = texts(&rt);
+    assert!(
+        shown.iter().any(|text| text == "No recent folders yet"),
+        "{shown:?}"
+    );
+    assert!(a11y_disabled(&rt, "clear-history"));
+    assert!(rt.find("recent-hero").is_none());
+}
+
+#[test]
+fn empty_history_pages_explain_themselves() {
+    let dir = PathBuf::from("/base");
+    let recent = history_page_state(&dir, Vec::new(), Page::Recent);
+    let mut rt = runtime_at(recent, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text == "No recent folders yet")
+    );
+    assert!(a11y_disabled(&rt, "clear-history"));
+    assert!(rt.find("clear-history").is_some());
+
+    let frequent = history_page_state(&dir, Vec::new(), Page::Frequent);
+    let mut rt = runtime_at(frequent, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text == "No frequent folders yet")
+    );
+    assert!(a11y_disabled(&rt, "clear-history"));
+}
+
+#[test]
+fn status_bar_branches_for_history_pages() {
+    let now = now_secs();
+    let folders = vec![
+        hist("/work/one", 3, now - 100),
+        hist("/work/two", 1, now - 200),
+    ];
+    let recent = history_page_state(&PathBuf::from("/base"), folders.clone(), Page::Recent);
+    let rt = runtime_at(recent, (1120.0, 760.0));
+    let shown = texts(&rt);
+    assert!(
+        shown.iter().any(|text| text == "2 recent folders"),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == "\"Changed\" compares file times with your last visit"),
+        "{shown:?}"
+    );
+    assert!(!shown.iter().any(|text| text == "Sorted by name"));
+    assert!(rt.find("status-sort").is_none());
+    assert!(rt.find("status-actions").is_none());
+
+    let frequent = history_page_state(&PathBuf::from("/base"), folders, Page::Frequent);
+    let rt = runtime_at(frequent, (1120.0, 760.0));
+    let shown = texts(&rt);
+    assert!(
+        shown.iter().any(|text| text == "2 frequent folders"),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|text| text
+                == "Ranked by visits, then most recent · chips open your usual subfolders"),
+        "{shown:?}"
+    );
+    assert!(rt.find("status-sort").is_none());
+    assert!(rt.find("status-actions").is_none());
+}
+
+#[test]
+fn activity_landing_rejects_stale_revisions_and_wrong_pages() {
+    let now = now_secs();
+    let mut state = history_page_state(
+        &PathBuf::from("/base"),
+        vec![hist("/work/one", 3, now - 100)],
+        Page::Recent,
+    );
+    state.history_revision = 7;
+    let batch = ActivityBatch {
+        revision: 7,
+        items: vec![activity("/work/one", &["changed.rs"], &["new.rs"])],
+    };
+    assert!(apply_activity(&mut state, batch.clone()));
+    assert!(state.activity_items.contains_key(Path::new("/work/one")));
+    assert_eq!(
+        state.activity_items[Path::new("/work/one")].changed,
+        vec!["changed.rs".to_owned()]
+    );
+
+    let stale = ActivityBatch {
+        revision: 6,
+        items: vec![activity("/work/one", &["stale.rs"], &[])],
+    };
+    assert!(!apply_activity(&mut state, stale));
+    assert_eq!(
+        state.activity_items[Path::new("/work/one")].changed,
+        vec!["changed.rs".to_owned()]
+    );
+
+    state.page = Page::Frequent;
+    let wrong_page = ActivityBatch {
+        revision: 7,
+        items: vec![activity("/work/one", &["other.rs"], &[])],
+    };
+    assert!(!apply_activity(&mut state, wrong_page));
+    assert_eq!(
+        state.activity_items[Path::new("/work/one")].changed,
+        vec!["changed.rs".to_owned()]
+    );
+}
+
+#[test]
+fn history_pages_gate_folder_actions_and_keep_page_actions() {
+    let dir = PathBuf::from("/corrodex/a");
+    let now = now_secs();
+    let mut state = history_page_state(
+        &dir,
+        vec![
+            hist("/work/one", 3, now - 100),
+            hist("/work/two", 1, now - 200),
+        ],
+        Page::Recent,
+    );
+    state.entries = vec![entry(&dir, "a.txt")];
+    state.selected.select(dir.join("a.txt"));
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    press(&mut rt, Key::Command('n'));
+    assert!(rt.state.prompt.is_none());
+    rt.key(KeyEvent {
+        key: Key::Command('n'),
+        mods: Mods {
+            shift: true,
+            cmd: true,
+            ctrl: !cfg!(target_os = "macos"),
+            ..Default::default()
+        },
+    });
+    rt.frame(0.0);
+    assert!(rt.state.prompt.is_none());
+    press(&mut rt, Key::Function(2));
+    assert!(rt.state.prompt.is_none());
+    press(&mut rt, Key::Delete);
+    assert!(rt.state.prompt.is_none());
+    press(&mut rt, Key::Command('x'));
+    assert!(rt.state.clip.is_none());
+    assert_eq!(rt.state.selected.paths(), &[dir.join("a.txt")]);
+    press(&mut rt, Key::Command('a'));
+    assert_eq!(rt.state.selected.paths(), &[dir.join("a.txt")]);
+    press(&mut rt, Key::Text("a".into()));
+    assert!(rt.state.typeahead.is_none());
+
+    right_click_at(&mut rt, 500.0, 300.0);
+    assert!(rt.state.menu.is_none());
+    let dir_before = rt.state.dir.clone();
+    press(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.dir, dir_before);
+    assert_eq!(rt.state.page, Page::Recent);
+
+    press(&mut rt, Key::Command('f'));
+    assert!(rt.state.search.focused);
+    press(&mut rt, Key::Escape);
+    press(&mut rt, Key::Command('r'));
+    assert_eq!(rt.state.page, Page::Recent);
+    press_alt(&mut rt, 'b');
+    assert!(!rt.state.sidebar_prefers_full);
+
+    press(&mut rt, Key::Command(','));
+    assert!(rt.state.settings.is_some());
+    rt.state.settings = None;
+    rt.frame(0.0);
+    press_shift(&mut rt, Key::Text("?".into()));
+    assert!(rt.state.help_open);
+    rt.state.help_open = false;
+    rt.frame(0.0);
+
+    press(&mut rt, Key::Command('l'));
+    assert_eq!(rt.state.page, Page::Folder);
+    assert!(rt.state.address.focused);
+}
+
+#[test]
+fn folder_actions_still_work_in_folder_mode() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    state.selected.select(dir.join("a.txt"));
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    rt.key(KeyEvent {
+        key: Key::Command('n'),
+        mods: Mods {
+            shift: true,
+            cmd: true,
+            ctrl: !cfg!(target_os = "macos"),
+            ..Default::default()
+        },
+    });
+    rt.frame(0.0);
+    assert!(matches!(rt.state.prompt, Some(Prompt::NewFolder(_))));
+    press(&mut rt, Key::Escape);
+    press(&mut rt, Key::Delete);
+    assert!(matches!(rt.state.prompt, Some(Prompt::Delete(_))));
+    press(&mut rt, Key::Escape);
+    right_click_at(&mut rt, 400.0, 400.0);
+    assert!(rt.state.menu.is_some());
+}
+
+#[test]
+fn toolbar_hides_folder_only_actions_on_history_pages() {
+    let now = now_secs();
+    let state = history_page_state(
+        &PathBuf::from("/base"),
+        vec![hist("/work/one", 3, now - 100)],
+        Page::Recent,
+    );
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let labels: Vec<&str> = elements.iter().filter_map(|e| e.label.as_deref()).collect();
+    for hidden in [
+        "New folder",
+        "Open terminal here",
+        "Show hidden",
+        "Hide hidden",
+    ] {
+        assert!(!labels.contains(&hidden), "toolbar still offers {hidden}");
+    }
+    assert!(labels.contains(&"Refresh"));
+    assert!(labels.contains(&"Settings"));
+    assert!(rt.find("address-field").is_some());
+    assert!(rt.find("address").is_none());
+    assert!(rt.find("search").is_some());
+    assert_interactive_roles_have_help(&rt, "recent page");
+}
+
+#[test]
+fn history_pages_keep_the_minimum_window_contained_and_respond_to_width() {
+    let now = now_secs();
+    let folders = vec![
+        hist("/work/alpha-with-a-long-folder-name", 10, now - 100),
+        hist("/work/beta", 7, now - 200),
+        hist("/work/gamma", 5, now - 300),
+        hist("/work/delta", 4, now - 400),
+        hist("/work/epsilon", 2, now - 500),
+        hist("/work/zeta", 1, now - 600),
+        hist(
+            "/work/alpha-with-a-long-folder-name/very-long-subfolder-name/another-level",
+            1,
+            now - 700,
+        ),
+    ];
+    for page in [Page::Recent, Page::Frequent] {
+        for (size_w, size_h) in [
+            (520.0, 400.0),
+            (760.0, 520.0),
+            (800.0, 600.0),
+            (260.0, 200.0),
+        ] {
+            let mut state = history_page_state(&PathBuf::from("/base"), folders.clone(), page);
+            state.activity_items = std::collections::HashMap::from([(
+                PathBuf::from("/work/alpha-with-a-long-folder-name"),
+                activity(
+                    "/work/alpha-with-a-long-folder-name",
+                    &["a-very-long-file-name-that-should-clip.rs", "b.rs", "c.rs"],
+                    &["d.rs"],
+                ),
+            )]);
+            let mut rt = runtime_at(state, (size_w, size_h));
+            rt.settle_all();
+            rt.frame(0.0);
+            for element in rt.elements() {
+                let [x, _, w, _] = element.rect;
+                assert!(
+                    x >= -0.5 && x + w <= size_w + 0.5,
+                    "{page:?} {size_w}x{size_h} {} {:?} overflows horizontally: {:?}",
+                    element.path,
+                    element.key,
+                    element.rect
+                );
+            }
+            assert!(rt.find("page-recent").is_some() || rt.find("page-frequent").is_some());
+            assert_interactive_roles_have_help(&rt, "history page narrow");
+        }
+    }
+
+    let frequent = history_page_state(&PathBuf::from("/base"), folders.clone(), Page::Frequent);
+    let mut rt = runtime_at(frequent, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    let card_rect = |name: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(name))
+            .expect(name)
+            .rect
+    };
+    let a = card_rect("frequent-card-alpha-with-a-long-folder-name");
+    let b = card_rect("frequent-card-beta");
+    let c = card_rect("frequent-card-gamma");
+    let d = card_rect("frequent-card-delta");
+    assert!((a[1] - b[1]).abs() < 0.5 && (b[1] - c[1]).abs() < 0.5);
+    assert!(d[1] > a[1], "the fourth card wraps to a second row");
+    assert!(a[2] > 150.0 && b[2] > 150.0 && c[2] > 150.0);
+}
+
+#[test]
+fn scenes_seed_recent_and_frequent_pages() {
+    let mut state = Fnav::default();
+    crate::scenes::scene_recent(&mut state);
+    assert_eq!(state.page, Page::Recent);
+    assert_eq!(state.history.folders.len(), 6);
+    assert_eq!(state.pinned.len(), 2);
+    assert!(!state.activity_items.is_empty());
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("recent-page").is_some());
+    assert!(rt.find("recent-hero").is_some());
+
+    let mut state = Fnav::default();
+    crate::scenes::scene_frequent(&mut state);
+    assert_eq!(state.page, Page::Frequent);
+    assert_eq!(state.history.folders.len(), 6);
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("frequent-page").is_some());
+    assert!(rt.find("frequent-suggestion").is_some());
+}
+
+#[test]
+fn history_changes_make_the_settings_dirty() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = history_page_state(&dir, vec![hist("/work/one", 3, 100)], Page::Folder);
+    state.ui_percent = 100;
+    state.restore_session = true;
+    let saved = persist_state(&state);
+    apply_settings(&mut state, &saved);
+    assert!(!settings_dirty(&state));
+    record_visit(&mut state, &dir);
+    assert!(settings_dirty(&state), "a visit changes history");
+    let saved = persist_state(&state);
+    apply_settings(&mut state, &saved);
+    assert!(!settings_dirty(&state));
+    clear_history(&mut state);
+    assert!(settings_dirty(&state), "clearing history changes it");
+    assert_eq!(state.history.folders.len(), 0);
+}
+
+#[test]
+fn visiting_a_folder_puts_it_on_both_history_pages() {
+    let dir = PathBuf::from("/corrodex/a");
+    let target = PathBuf::from("/corrodex/b");
+    let mut state = fnav(dir.clone(), Vec::new());
+    navigate(&mut state, target.clone());
+    open_page(&mut state, Page::Recent);
+    let recent = crate::navigation::recent_entries(&state);
+    assert!(recent.iter().any(|folder| folder.path == target));
+    open_page(&mut state, Page::Frequent);
+    let frequent = crate::navigation::frequent_entries(&state);
+    assert!(frequent.iter().any(|folder| folder.path == target));
+    assert_eq!(
+        state.history.get(&target).map(|folder| folder.visits),
+        Some(1)
+    );
+}
+
+#[test]
+fn search_also_filters_the_recent_page() {
+    let now = now_secs();
+    let state = history_page_state(
+        &PathBuf::from("/base"),
+        vec![
+            hist("/work/beta", 5, now - 10),
+            hist("/work/alpha", 3, now - 20),
+        ],
+        Page::Recent,
+    );
+    let mut rt = runtime_at(state, (1120.0, 760.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    press(&mut rt, Key::Command('f'));
+    press(&mut rt, Key::Text("alpha".into()));
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|text| text == "alpha"), "{shown:?}");
+    assert!(!shown.iter().any(|text| text == "beta"), "{shown:?}");
+    assert!(rt.find("recent-hero").is_some());
+}
+
+#[test]
+fn recent_activity_requests_cover_the_displayed_recent_folders() {
+    let now = now_secs();
+    let mut folders: Vec<FolderHistory> = (0..8)
+        .map(|index| hist(&format!("/work/f{index}"), 1, now - 10 * (index as u64 + 1)))
+        .collect();
+    folders.push(hist("/work/legacy", 1, 0));
+    let mut state = history_page_state(&PathBuf::from("/base"), folders, Page::Folder);
+    let requests = activity_requests(&state);
+    assert_eq!(requests.len(), 6);
+    assert_eq!(requests[0], (PathBuf::from("/work/f0"), now - 10));
+    assert_eq!(requests[5], (PathBuf::from("/work/f5"), now - 60));
+
+    state.search.text = "f7".into();
+    assert_eq!(
+        activity_requests(&state),
+        vec![(PathBuf::from("/work/f7"), now - 80)]
+    );
+    state.search.text.clear();
+
+    open_page(&mut state, Page::Recent);
+    leave_page(&mut state);
+    assert!(!state.activity.is_pending());
+    assert!(state.activity.take().is_none());
+
+    state.page = Page::Recent;
+    refresh(&mut state);
+    leave_page(&mut state);
+    assert!(state.activity.take().is_none());
+
+    state.page = Page::Recent;
+    record_visit(&mut state, &PathBuf::from("/work/new"));
+    leave_page(&mut state);
+    assert!(state.activity.take().is_none());
+}
+
+#[test]
+fn startup_records_the_initial_folder() {
+    let state = crate::app::init();
+    let initial = state.dir.clone();
+    assert_eq!(
+        state.history.get(&initial).map(|folder| folder.visits),
+        Some(1)
+    );
+    assert!(
+        state
+            .history
+            .get(&initial)
+            .is_some_and(|folder| folder.last_visit > 0)
+    );
 }

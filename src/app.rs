@@ -7,18 +7,21 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use rune::{Chord, Latest, Mods, TextEdit, Tx, Waker};
+use rune::{Latest, Mods, TextEdit, Tx, Waker};
 
 use crate::actions::OpenFailure;
+use crate::activity::{ActivityBatch, apply_activity, request_activity};
 use crate::files::{
-    self, AddressCandidate, AddressCompletion, DirStats, Entry, LinkKind, Listing, OpDone, SortSize,
+    self, AddressCandidate, AddressCompletion, DirStats, Entry, FolderActivity, LinkKind, Listing,
+    OpDone, Sort, SortDir, SortKey, SortSize,
 };
+use crate::history::History;
 use crate::keymap::{Action, Keymap};
+use crate::navigation::{Location, Page, record_visit};
 use crate::settings::{self, Settings};
 
 /// How many folders are counted at once: one slow walk can't starve the others.
 const STATS_SLOTS: usize = 2;
-const SAVED_VISITS: usize = 25;
 
 /// The app's own copy/cut clipboard; the OS clipboard holds text, not files.
 #[derive(Clone)]
@@ -184,33 +187,6 @@ pub(crate) enum Prompt {
     ResetSettings,
 }
 
-/// Which list the sidebar shows under the Recent/Frequent tabs.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) enum SidebarTab {
-    #[default]
-    Recent,
-    Frequent,
-}
-
-impl SidebarTab {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            SidebarTab::Recent => "recent",
-            SidebarTab::Frequent => "frequent",
-        }
-    }
-
-    pub(crate) fn from_name(name: &str) -> Option<SidebarTab> {
-        Some(match name {
-            "recent" => SidebarTab::Recent,
-            "frequent" => SidebarTab::Frequent,
-            _ => return None,
-        })
-    }
-}
-
-pub(crate) use crate::files::{Sort, SortDir, SortKey};
-
 /// A folder's cached count: its answer, when it landed, and whether the folder was unreadable.
 #[derive(Clone, Copy)]
 pub(crate) struct SizeState {
@@ -283,14 +259,21 @@ pub(crate) struct Fnav {
     /// cache or a landed folder count.
     pub(crate) revision: u64,
     /// Where the back and forward chevrons lead, most recent last/first.
-    pub(crate) back: Vec<PathBuf>,
-    pub(crate) forward: Vec<PathBuf>,
+    pub(crate) back: Vec<Location>,
+    pub(crate) forward: Vec<Location>,
+    /// The main surface: `dir` remains the last real folder.
+    pub(crate) page: Page,
     pub(crate) pinned: Vec<PathBuf>,
-    /// Folders the app left, most recent first.
-    pub(crate) recent: Vec<PathBuf>,
-    /// How often each folder was opened.
-    pub(crate) visits: Vec<(PathBuf, u32)>,
-    pub(crate) sidebar_tab: SidebarTab,
+    /// Visit history, persisted under `[history]`.
+    pub(crate) history: History,
+    /// Bumped when a visit or a clear changes the history; activity batches carry it.
+    pub(crate) history_revision: u64,
+    /// The activity worker for the recent page's displayed folders.
+    pub(crate) activity: Latest<ActivityBatch>,
+    /// Landed folder activity by path, replaced as batches land.
+    pub(crate) activity_items: HashMap<PathBuf, FolderActivity>,
+    /// The rising-folder suggestion was dismissed for this session.
+    pub(crate) suggestion_dismissed: bool,
     pub(crate) sidebar_prefers_full: bool,
     /// Folder counts by path, kept across navigation and cleared on an explicit refresh.
     pub(crate) sizes: HashMap<PathBuf, SizeState>,
@@ -436,6 +419,7 @@ pub(crate) fn init() -> Fnav {
         loading: true,
         find: Latest::default().debounce(Duration::from_millis(60)),
         address_complete: Latest::default().debounce(Duration::from_millis(60)),
+        activity: Latest::default().debounce(Duration::from_millis(120)),
         stats: (0..STATS_SLOTS)
             .map(|_| StatsSlot {
                 latest: Latest::default(),
@@ -449,6 +433,8 @@ pub(crate) fn init() -> Fnav {
     if !warnings.is_empty() {
         state.config_warning = Some(warnings.join(" "));
     }
+    let initial = state.dir.clone();
+    record_visit(&mut state, &initial);
     state
 }
 
@@ -465,12 +451,10 @@ pub(crate) fn apply_settings(s: &mut Fnav, loaded: &Settings) -> Vec<String> {
         },
         folders_first: loaded.folders_first,
     };
-    s.sidebar_tab = SidebarTab::from_name(&loaded.sidebar_tab).unwrap_or_default();
     s.sidebar_prefers_full = loaded.sidebar_expanded;
     s.pinned = loaded.pinned.clone();
-    s.recent = loaded.recent.clone();
-    s.visits = loaded.visits.clone();
-    sort_visits(&mut s.visits);
+    s.history = loaded.history.clone();
+    s.history_revision = s.history_revision.wrapping_add(1);
     s.restore_session = loaded.restore_session;
     s.single_click = loaded.single_click;
     s.ui_percent = loaded.ui_percent.clamp(80, 200);
@@ -481,10 +465,6 @@ pub(crate) fn apply_settings(s: &mut Fnav, loaded: &Settings) -> Vec<String> {
     warnings
 }
 
-fn sort_visits(visits: &mut [(PathBuf, u32)]) {
-    visits.sort_by(|a, b| b.1.cmp(&a.1));
-}
-
 struct SettingsSnapshot<'a> {
     show_hidden: bool,
     single_click: bool,
@@ -493,11 +473,9 @@ struct SettingsSnapshot<'a> {
     sort_by: &'static str,
     sort_descending: bool,
     folders_first: bool,
-    sidebar_tab: &'static str,
     sidebar_expanded: bool,
     pinned: &'a [PathBuf],
-    recent: &'a [PathBuf],
-    visits: &'a [(PathBuf, u32)],
+    history: &'a History,
     last_dir: Option<&'a Path>,
     window: Option<settings::Window>,
     keymap: &'a Keymap,
@@ -505,7 +483,6 @@ struct SettingsSnapshot<'a> {
 
 impl<'a> SettingsSnapshot<'a> {
     fn of(s: &'a Fnav) -> Self {
-        let kept = s.visits.len().min(SAVED_VISITS);
         Self {
             show_hidden: s.show_hidden,
             single_click: s.single_click,
@@ -514,11 +491,9 @@ impl<'a> SettingsSnapshot<'a> {
             sort_by: s.sort.key.label(),
             sort_descending: s.sort.dir == SortDir::Desc,
             folders_first: s.sort.folders_first,
-            sidebar_tab: s.sidebar_tab.name(),
             sidebar_expanded: s.sidebar_prefers_full,
             pinned: &s.pinned,
-            recent: &s.recent,
-            visits: &s.visits[..kept],
+            history: &s.history,
             last_dir: Some(s.dir.as_path()),
             window: s.window,
             keymap: &s.keymap,
@@ -534,11 +509,9 @@ impl<'a> SettingsSnapshot<'a> {
             sort_by: self.sort_by.to_owned(),
             sort_descending: self.sort_descending,
             folders_first: self.folders_first,
-            sidebar_tab: self.sidebar_tab.to_owned(),
             sidebar_expanded: self.sidebar_expanded,
             pinned: self.pinned.to_vec(),
-            recent: self.recent.to_vec(),
-            visits: self.visits.to_vec(),
+            history: self.history.clone(),
             last_dir: self.last_dir.map(Path::to_path_buf),
             window: self.window,
             keys: self.keymap.to_map(),
@@ -555,11 +528,9 @@ impl PartialEq<Settings> for SettingsSnapshot<'_> {
             && self.sort_by == saved.sort_by.as_str()
             && self.sort_descending == saved.sort_descending
             && self.folders_first == saved.folders_first
-            && self.sidebar_tab == saved.sidebar_tab.as_str()
             && self.sidebar_expanded == saved.sidebar_expanded
             && self.pinned == saved.pinned.as_slice()
-            && self.recent == saved.recent.as_slice()
-            && self.visits == saved.visits.as_slice()
+            && self.history == &saved.history
             && self.last_dir == saved.last_dir.as_deref()
             && self.window == saved.window
             && self.keymap.matches_settings_keys(&saved.keys)
@@ -598,15 +569,23 @@ pub(crate) fn persist_now(s: &mut Fnav) {
 }
 
 /// Re-scans the current folder and drops every cached size: the folder contents may have
-/// changed under us. An open search asks again for the same query.
+/// changed under us. An open search asks again for the same query. On a history page it only
+/// refreshes the page's activity.
 pub(crate) fn refresh(s: &mut Fnav) {
+    if s.page != Page::Folder {
+        s.revision = s.revision.wrapping_add(1);
+        if s.page == Page::Recent {
+            request_activity(s);
+        }
+        return;
+    }
     clear_sizes(s);
     reload(s);
     request_find(s);
 }
 
 /// Re-scans the current folder, keeping the size cache for folders seen before.
-fn reload(s: &mut Fnav) {
+pub(crate) fn reload(s: &mut Fnav) {
     s.loading = true;
     s.error = None;
     rewatch(s);
@@ -721,6 +700,14 @@ pub(crate) fn toggle_folders_first(s: &mut Fnav) {
 pub(crate) fn request_find(s: &mut Fnav) {
     s.revision = s.revision.wrapping_add(1);
     s.rows_revision = s.rows_revision.wrapping_add(1);
+    if s.page != Page::Folder {
+        s.find.cancel();
+        s.hits.clear();
+        if s.page == Page::Recent {
+            request_activity(s);
+        }
+        return;
+    }
     if s.search.text.is_empty() {
         s.find.cancel();
         s.hits.clear();
@@ -733,7 +720,7 @@ pub(crate) fn request_find(s: &mut Fnav) {
 }
 
 /// Drops the search: the hits belong to the folder that was open when they were asked for.
-fn end_search(s: &mut Fnav) {
+pub(crate) fn end_search(s: &mut Fnav) {
     s.search.clear();
     s.find.cancel();
     s.hits.clear();
@@ -758,61 +745,6 @@ fn clear_sizes(s: &mut Fnav) {
         slot.path = None;
     }
     s.revision = s.revision.wrapping_add(1);
-}
-
-/// Opens a folder without touching the history, as a history move or a landing scene does.
-fn set_dir(s: &mut Fnav, dir: PathBuf) {
-    s.dir = dir;
-    s.address.text = s.dir.display().to_string();
-    s.address_menu = None;
-    s.address_complete.cancel();
-    s.entries.clear();
-    s.selected.clear();
-    s.rows_revision = s.rows_revision.wrapping_add(1);
-    s.menu = None;
-    s.size_queue.clear();
-    end_search(s);
-    reload(s);
-}
-
-/// Notes a folder the app leaves, so the sidebar's recent and frequent lists know it.
-pub(crate) fn record_visit(s: &mut Fnav, dir: &Path) {
-    s.recent.retain(|path| path != dir);
-    s.recent.insert(0, dir.to_path_buf());
-    s.recent.truncate(5);
-    match s.visits.iter_mut().find(|(path, _)| path == dir) {
-        Some((_, count)) => *count = count.saturating_add(1),
-        None => s.visits.push((dir.to_path_buf(), 1)),
-    }
-    sort_visits(&mut s.visits);
-}
-
-/// Opens a folder, so Back can return to where the app was.
-pub(crate) fn navigate(s: &mut Fnav, dir: PathBuf) {
-    let current = s.dir.clone();
-    if dir == current {
-        return;
-    }
-    s.back.push(current.clone());
-    s.forward.clear();
-    record_visit(s, &current);
-    set_dir(s, dir);
-}
-
-pub(crate) fn back(s: &mut Fnav) {
-    let Some(previous) = s.back.pop() else { return };
-    let current = s.dir.clone();
-    s.forward.push(current.clone());
-    record_visit(s, &current);
-    set_dir(s, previous);
-}
-
-pub(crate) fn forward(s: &mut Fnav) {
-    let Some(next) = s.forward.pop() else { return };
-    let current = s.dir.clone();
-    s.back.push(current.clone());
-    record_visit(s, &current);
-    set_dir(s, next);
 }
 
 /// Pins a folder to the sidebar, or unpins it when it already is. Callers only pass folders.
@@ -904,6 +836,7 @@ pub(crate) fn setup(s: &mut Fnav, waker: Waker) {
     s.find.set_waker(waker.clone());
     s.address_complete.set_waker(waker.clone());
     s.open.set_waker(waker.clone());
+    s.activity.set_waker(waker.clone());
     for slot in &mut s.stats {
         slot.latest.set_waker(waker.clone());
     }
@@ -1017,6 +950,10 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
+    if let Some(batch) = s.activity.take() {
+        changed |= apply_activity(s, batch);
+    }
+
     // Selected paths the list no longer shows are dropped, so actions never hit invisible rows.
     if s.selection_revision != Some(s.rows_revision) {
         s.selection_revision = Some(s.rows_revision);
@@ -1050,57 +987,4 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
         tx.instant();
     }
     changed
-}
-
-pub(crate) fn scene_files(s: &mut Fnav) {
-    s.dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    s.address.text = s.dir.display().to_string();
-    apply_listing(s, files::scan_sorted(s.dir.clone(), s.show_hidden, &s.sort));
-    if let Some(first) = s.entries.first() {
-        s.selected.select(first.path.clone());
-    }
-
-    // The snapshot's size column: one demo count, no walking; the rows still click through.
-    if let Some(entry) = s.entries.iter().find(|entry| entry.dir) {
-        s.sizes.insert(
-            entry.path.clone(),
-            SizeState {
-                items: 12,
-                bytes: 148 * 1024,
-                failed: false,
-            },
-        );
-    }
-
-    // Demo data for the headless scene: real folders, so every click in it still works.
-    s.pinned = vec![s.dir.clone()];
-    s.recent = [home().join("Downloads"), home().join("Dev")]
-        .into_iter()
-        .filter(|path| path.is_dir())
-        .collect();
-    s.visits = s.recent.iter().map(|path| (path.clone(), 3)).collect();
-}
-
-pub(crate) fn scene_help(s: &mut Fnav) {
-    scene_files(s);
-    s.help_open = true;
-}
-
-pub(crate) fn scene_settings(s: &mut Fnav) {
-    scene_files(s);
-    s.show_hidden = true;
-    s.settings = Some(SettingsView::default());
-}
-
-pub(crate) fn scene_keybindings(s: &mut Fnav) {
-    scene_files(s);
-    // The mockup's conflict: two actions on the same chord, each row naming the other.
-    s.keymap.set(
-        Action::Pin,
-        vec![Chord::parse("mod+shift+c").expect("chord")],
-    );
-    s.settings = Some(SettingsView {
-        tab: SettingsTab::Keybindings,
-        ..SettingsView::default()
-    });
 }
