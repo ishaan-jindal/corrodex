@@ -54,40 +54,21 @@ fn an_empty_query_stops_the_finder_and_drops_its_hits() {
 }
 
 #[test]
-fn escape_clears_the_search() {
-    let dir = PathBuf::from("/corrodex/a");
-    let mut state = fnav(dir, Vec::new());
-    state.search.text = "alp".into();
-    let mut rt = runtime(state);
-
-    press(&mut rt, Key::Escape);
-
-    assert!(rt.state.search.text.is_empty());
-}
-
-#[test]
-fn cmd_f_focuses_the_search_field() {
-    let dir = PathBuf::from("/corrodex/a");
-    let mut rt = runtime(fnav(dir, Vec::new()));
-
-    press(&mut rt, Key::Command('f'));
-
-    assert!(rt.state.search.focused);
-}
-
-#[test]
 fn typing_in_the_search_field_finds_and_escape_clears() {
     let dir = PathBuf::from("/corrodex/a");
-    let mut state = fnav(
+    let mut rt = runtime(fnav(
         dir.clone(),
         vec![entry(&dir, "alpha.txt"), entry(&dir, "beta.txt")],
-    );
-    state.search.focused = true;
-    let mut rt = runtime(state);
+    ));
+
+    press(&mut rt, Key::Command('f'));
+    assert!(rt.state.search.focused);
 
     press(&mut rt, Key::Text("be".into()));
 
     assert_eq!(rt.state.search.text, "be");
+    assert!(rt.state.typeahead.is_none());
+    assert!(rt.state.selected.is_empty());
     // While the field has text, the list shows the finder's hits, not the folder's entries.
     assert!(rt.state.rows().is_empty());
 
@@ -105,6 +86,10 @@ fn typing_in_the_search_field_finds_and_escape_clears() {
     assert!(rt.state.search.text.is_empty());
     assert!(!rt.state.search.focused);
     assert!(rt.find("entry-alpha.txt").is_some());
+
+    rt.update(|s, _| s.search.text = "alp".into());
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.search.text.is_empty());
 }
 
 #[test]

@@ -480,16 +480,6 @@ mod tests {
     }
 
     #[test]
-    fn clearing_drops_every_folder() {
-        let mut history = History::default();
-        history.record(&path("a"), 1);
-        history.clear();
-        assert!(history.folders.is_empty());
-        assert!(history.recent().is_empty());
-        assert!(history.frequent().is_empty());
-    }
-
-    #[test]
     fn legacy_migration_keeps_recent_order_and_counts() {
         let a = path("a");
         let b = path("b");

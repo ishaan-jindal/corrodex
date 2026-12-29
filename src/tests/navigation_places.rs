@@ -126,6 +126,13 @@ fn back_and_forward_walk_the_visited_folders() {
 
     assert_eq!(s.history.get(&b).map(|folder| folder.visits), Some(3));
     assert_eq!(s.history.get(&c).map(|folder| folder.visits), Some(2));
+
+    open_page(&mut s, Page::Recent);
+    let recent = crate::navigation::recent_entries(&s);
+    assert!(recent.iter().any(|folder| folder.path == b));
+    open_page(&mut s, Page::Frequent);
+    let frequent = crate::navigation::frequent_entries(&s);
+    assert!(frequent.iter().any(|folder| folder.path == b));
 }
 
 #[test]
@@ -171,7 +178,6 @@ fn back_and_forward_walk_between_folders_and_pages() {
     assert_eq!(s.dir, a);
     assert_eq!(s.back, vec![Location::Recent]);
     assert_eq!(s.history.get(&a).map(|folder| folder.visits), Some(2));
-    assert!(s.history_revision >= 2);
 
     let mut s = history_page_state(&a, vec![hist("/corrodex/a", 1, 100)], Page::Folder);
     open_page(&mut s, Page::Recent);

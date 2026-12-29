@@ -91,6 +91,18 @@ fn applied_settings_compare_clean_until_something_changes() {
         .keymap
         .set(Action::Copy, vec![Chord::parse("mod+k").unwrap()]);
     assert!(settings_dirty(&state));
+
+    let saved = persist_state(&state);
+    apply_settings(&mut state, &saved);
+    assert!(!settings_dirty(&state));
+    record_visit(&mut state, &dir);
+    assert!(settings_dirty(&state), "a visit changes history");
+    let saved = persist_state(&state);
+    apply_settings(&mut state, &saved);
+    assert!(!settings_dirty(&state));
+    clear_history(&mut state);
+    assert!(settings_dirty(&state), "clearing history changes it");
+    assert_eq!(state.history.folders.len(), 0);
 }
 
 #[test]
@@ -347,6 +359,12 @@ fn question_mark_toggles_help_and_swallows_background_keys() {
     assert!(rt.state.help_open);
     press_shift(&mut rt, Key::Text("?".into()));
     assert!(!rt.state.help_open);
+
+    press(&mut rt, Key::Command('f'));
+    assert!(rt.state.search.focused);
+    press_shift(&mut rt, Key::Text("?".into()));
+    assert!(!rt.state.help_open);
+    assert_eq!(rt.state.search.text, "?");
 }
 
 #[test]
@@ -415,17 +433,4 @@ fn the_help_sheet_lists_live_bindings_by_group() {
             "missing keycap {cap} in {pin_row:?}"
         );
     }
-}
-
-#[test]
-fn typing_question_mark_in_the_search_field_does_not_open_help() {
-    let dir = PathBuf::from("/corrodex/a");
-    let mut state = fnav(dir.clone(), vec![entry(&dir, "alpha.txt")]);
-    state.search.focused = true;
-    let mut rt = runtime(state);
-
-    press_shift(&mut rt, Key::Text("?".into()));
-
-    assert!(!rt.state.help_open);
-    assert_eq!(rt.state.search.text, "?");
 }

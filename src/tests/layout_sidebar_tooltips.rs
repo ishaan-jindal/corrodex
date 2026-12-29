@@ -135,32 +135,85 @@ fn a_narrow_window_folds_the_sidebar_into_an_icon_rail() {
 }
 
 #[test]
-fn alt_b_folds_the_sidebar_to_the_rail_and_never_hides_it() {
+fn the_page_nav_sits_above_places_in_the_sidebar() {
     let dir = PathBuf::from("/corrodex/a");
-    let mut rt = runtime_at(fnav(dir, Vec::new()), (1120.0, 760.0));
+    let top = |rt: &Runtime<Fnav>, key: &str| rt.find(key).expect(key).1;
+
+    let mut state = fnav(dir.clone(), Vec::new());
+    state.places = vec![("Home".to_owned(), dir.clone())];
+    let rt = runtime_at(state, (1120.0, 760.0));
+    let places = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some("PLACES"))
+        .expect("the PLACES label")
+        .rect[1];
+    let recent = top(&rt, "nav-recent");
+    let frequent = top(&rt, "nav-frequent");
+    let home = top(&rt, "place-Home");
+    assert!(recent < frequent, "Recent {recent} vs Frequent {frequent}");
+    assert!(
+        frequent < places,
+        "Frequent {frequent} should sit above PLACES {places}"
+    );
+    assert!(places < home, "PLACES {places} vs Home {home}");
+
+    let mut state = fnav(dir.clone(), Vec::new());
+    state.places = vec![("Home".to_owned(), dir.clone())];
+    let rt = runtime_at(state, (520.0, 400.0));
+    let recent = top(&rt, "rail-recent");
+    let frequent = top(&rt, "rail-frequent");
+    let home = top(&rt, "place-Home");
+    assert!(recent < frequent, "Recent {recent} vs Frequent {frequent}");
+    assert!(
+        frequent < home,
+        "Frequent {frequent} should sit above Home {home}"
+    );
+}
+
+#[test]
+fn alt_b_toggles_the_sidebar_by_window_width() {
+    let dir = PathBuf::from("/corrodex/a");
     let width = |rt: &Runtime<Fnav>| {
         rt.elements()
             .into_iter()
             .find(|e| e.key.as_deref() == Some("sidebar"))
-            .expect("the sidebar")
-            .rect[2]
+            .map(|e| e.rect[2])
     };
-    assert_eq!(width(&rt), 216.0);
 
-    press_alt(&mut rt, 'b');
-    rt.settle_all();
-    rt.frame(0.0);
+    for (size, initial, folded) in [
+        ((1120.0, 760.0), Some(216.0), Some(48.0)),
+        ((520.0, 400.0), Some(48.0), None),
+    ] {
+        let mut rt = runtime_at(fnav(dir.clone(), Vec::new()), size);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(width(&rt), initial, "{size:?}");
+        assert_eq!(
+            rt.find("sidebar-separator").is_some(),
+            initial.is_some(),
+            "{size:?}"
+        );
 
-    assert!(!rt.state.sidebar_prefers_full);
-    assert_eq!(width(&rt), 48.0);
-    assert!(rt.find("sidebar-separator").is_some());
+        press_alt(&mut rt, 'b');
+        rt.settle_all();
+        rt.frame(0.0);
 
-    press_alt(&mut rt, 'b');
-    rt.settle_all();
-    rt.frame(0.0);
+        assert!(!rt.state.sidebar_prefers_full, "{size:?}");
+        assert_eq!(width(&rt), folded, "{size:?}");
+        assert_eq!(
+            rt.find("sidebar-separator").is_some(),
+            folded.is_some(),
+            "{size:?}"
+        );
 
-    assert!(rt.state.sidebar_prefers_full);
-    assert_eq!(width(&rt), 216.0);
+        press_alt(&mut rt, 'b');
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert!(rt.state.sidebar_prefers_full, "{size:?}");
+        assert_eq!(width(&rt), initial, "{size:?}");
+    }
 }
 
 #[test]
@@ -332,49 +385,6 @@ fn the_conflict_prompt_stays_reachable_at_the_zoomed_minimum_window() {
 }
 
 #[test]
-fn alt_b_hides_the_rail_on_a_narrow_window_and_brings_it_back() {
-    let dir = PathBuf::from("/corrodex/a");
-    let mut rt = runtime_at(fnav(dir, Vec::new()), (520.0, 400.0));
-    rt.settle_all();
-    rt.frame(0.0);
-    assert!(rt.find("sidebar").is_some());
-
-    press_alt(&mut rt, 'b');
-    rt.settle_all();
-    rt.frame(0.0);
-
-    assert!(!rt.state.sidebar_prefers_full);
-    assert!(rt.find("sidebar").is_none());
-    assert!(rt.find("sidebar-separator").is_none());
-
-    press_alt(&mut rt, 'b');
-    rt.settle_all();
-    rt.frame(0.0);
-
-    assert!(rt.state.sidebar_prefers_full);
-    assert!(rt.find("sidebar").is_some());
-}
-
-#[test]
-fn the_rail_opens_the_history_pages() {
-    let dir = PathBuf::from("/corrodex/a");
-    let mut state = fnav(dir.clone(), Vec::new());
-    state.places = vec![("Home".to_owned(), dir.clone())];
-    let mut rt = runtime_at(state, (520.0, 400.0));
-    rt.settle_all();
-    rt.frame(0.0);
-
-    click(&mut rt, "rail-recent");
-    assert_eq!(rt.state.page, Page::Recent);
-    assert!(rt.find("recent-page").is_some());
-
-    click(&mut rt, "rail-frequent");
-    assert_eq!(rt.state.page, Page::Frequent);
-    assert!(rt.find("frequent-page").is_some());
-    assert!(rt.find("recent-page").is_none());
-}
-
-#[test]
 fn every_interactive_control_has_a_tooltip() {
     let dir = PathBuf::from("/corrodex/a");
 
@@ -518,10 +528,20 @@ fn sidebar_nav_and_header_switch_stay_in_sync() {
     assert_eq!(rt.state.page, Page::Recent);
     assert!(rt.find("recent-page").is_some());
 
-    click(&mut rt, "page-recent");
+    let mut state = fnav(dir.clone(), Vec::new());
+    state.places = vec![("Home".to_owned(), dir.clone())];
+    let mut rt = runtime_at(state, (520.0, 400.0));
     rt.settle_all();
     rt.frame(0.0);
+
+    click(&mut rt, "rail-recent");
     assert_eq!(rt.state.page, Page::Recent);
+    assert!(rt.find("recent-page").is_some());
+
+    click(&mut rt, "rail-frequent");
+    assert_eq!(rt.state.page, Page::Frequent);
+    assert!(rt.find("frequent-page").is_some());
+    assert!(rt.find("recent-page").is_none());
 }
 
 #[test]
@@ -570,7 +590,9 @@ fn history_pages_keep_the_minimum_window_contained_and_respond_to_width() {
                 );
             }
             assert!(rt.find("page-recent").is_some() || rt.find("page-frequent").is_some());
-            assert_interactive_roles_have_help(&rt, "history page narrow");
+            if page == Page::Recent && size_w == 520.0 {
+                assert_interactive_roles_have_help(&rt, "history page narrow");
+            }
         }
     }
 

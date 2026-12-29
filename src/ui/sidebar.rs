@@ -1,4 +1,4 @@
-//! The sidebar: places, pinned folders, and the Recent/Frequent page switches.
+//! The sidebar: Recent/Frequent page switches, places, and pinned folders.
 
 use std::path::{Path, PathBuf};
 
@@ -76,15 +76,15 @@ pub(crate) fn sidebar(s: &Fnav, mode: SidebarMode) -> El {
         })
         .pt(16.0)
         .px(if rail { 8.0 } else { 11.0 });
+    panel = panel.child(page_nav(s, rail));
     if !rail {
-        panel = panel.child(section_label("PLACES"));
+        panel = panel.child(section_label("PLACES").mt(18.0));
     }
     panel = panel.child(places.mt(group));
     if !rail {
         panel = panel.child(section_label("PINNED").mt(22.0));
     }
     panel = panel.child(pinned.mt(group));
-    panel = panel.child(page_nav(s, rail).mt(18.0));
     panel
 }
 

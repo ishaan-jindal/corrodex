@@ -293,7 +293,11 @@ fn address_suggestion(candidate: &AddressCandidate, selected: bool) -> El {
         .role("option")
         .label(name.clone())
         .help(name.clone())
-        .child(icon(glyph, 16.0).mr(10.0).color(MENU_ICON))
+        .child(
+            icon(glyph, 16.0)
+                .mr(10.0)
+                .color(if candidate.dir { TEXT } else { MENU_ICON }),
+        )
         .child(
             text(name)
                 .grow(1.0)

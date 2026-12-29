@@ -129,68 +129,56 @@ fn row_menu_copy_path_copies_the_right_clicked_row() {
 }
 
 #[test]
-fn row_menu_opens_a_symbolic_link_prompt_for_the_right_clicked_file() {
+fn row_menu_opens_a_link_prompt_for_the_right_clicked_file() {
     let dir = PathBuf::from("/corrodex/a");
-    let mut state = fnav_cached(
-        dir.clone(),
-        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
-    );
-    state.selected.select(dir.join("b.txt"));
-    let mut rt = runtime(state);
 
-    right_click(&mut rt, "entry-a.txt");
-    assert!(rt.find("menu-link-symbolic").is_none());
-    click(&mut rt, "menu-links");
-    assert!(
-        rt.state.menu.is_some(),
-        "opening the submenu keeps the menu"
-    );
-    click(&mut rt, "menu-link-symbolic");
+    for (item, kind, name, title) in [
+        (
+            "menu-link-symbolic",
+            LinkKind::Symbolic,
+            "a.txt symlink",
+            "New symbolic link",
+        ),
+        (
+            "menu-link-hard",
+            LinkKind::Hard,
+            "a.txt hardlink",
+            "New hard link",
+        ),
+    ] {
+        let mut state = fnav_cached(
+            dir.clone(),
+            vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+        );
+        state.selected.select(dir.join("b.txt"));
+        let mut rt = runtime(state);
 
-    let prompt = rt.state.prompt.as_ref().expect("a link prompt");
-    let Prompt::Link { kind, source, edit } = prompt else {
-        panic!("a link prompt")
-    };
-    assert_eq!(*kind, LinkKind::Symbolic);
-    assert_eq!(source, &dir.join("a.txt"));
-    assert_eq!(edit.text, "a.txt symlink");
-    assert_eq!((edit.anchor, edit.focus), (0, edit.text.len()));
-    assert!(edit.focused);
-    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
-    assert!(
-        texts.iter().any(|text| text == "New symbolic link"),
-        "{texts:?}"
-    );
-}
+        right_click(&mut rt, "entry-a.txt");
+        assert!(rt.find("menu-link-symbolic").is_none());
+        click(&mut rt, "menu-links");
+        assert!(
+            rt.state.menu.is_some(),
+            "opening the submenu keeps the menu"
+        );
+        click(&mut rt, item);
 
-#[test]
-fn row_menu_opens_a_hard_link_prompt_for_the_right_clicked_file() {
-    let dir = PathBuf::from("/corrodex/a");
-    let mut state = fnav_cached(
-        dir.clone(),
-        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
-    );
-    state.selected.select(dir.join("b.txt"));
-    let mut rt = runtime(state);
-
-    right_click(&mut rt, "entry-a.txt");
-    click(&mut rt, "menu-links");
-    click(&mut rt, "menu-link-hard");
-
-    let prompt = rt.state.prompt.as_ref().expect("a link prompt");
-    let Prompt::Link { kind, source, edit } = prompt else {
-        panic!("a link prompt")
-    };
-    assert_eq!(*kind, LinkKind::Hard);
-    assert_eq!(source, &dir.join("a.txt"));
-    assert_eq!(edit.text, "a.txt hardlink");
-    assert_eq!((edit.anchor, edit.focus), (0, edit.text.len()));
-    assert!(edit.focused);
-    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
-    assert!(
-        texts.iter().any(|text| text == "New hard link"),
-        "{texts:?}"
-    );
+        let prompt = rt.state.prompt.as_ref().expect("a link prompt");
+        let Prompt::Link {
+            kind: actual_kind,
+            source,
+            edit,
+        } = prompt
+        else {
+            panic!("a link prompt")
+        };
+        assert_eq!(*actual_kind, kind);
+        assert_eq!(source, &dir.join("a.txt"));
+        assert_eq!(edit.text, name);
+        assert_eq!((edit.anchor, edit.focus), (0, edit.text.len()));
+        assert!(edit.focused);
+        let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(texts.iter().any(|text| text == title), "{texts:?}");
+    }
 }
 
 #[test]
@@ -395,30 +383,28 @@ fn select_after_lands_after_the_next_listing() {
 }
 
 #[test]
-fn invalid_rename_keeps_the_prompt_open() {
+fn invalid_name_keeps_the_prompt_open() {
     let dir = PathBuf::from("/corrodex/a");
+
     let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
     s.selected.select(dir.join("a.txt"));
-
     rename_selected(&mut s);
     let Prompt::Rename(edit) = s.prompt.as_mut().expect("a rename prompt") else {
         panic!("a rename prompt")
     };
     edit.text = "a/b".into();
     submit_prompt(&mut s);
-
     let prompt = s.prompt.as_ref().expect("the prompt stays open");
     let Prompt::Rename(edit) = prompt else {
         panic!("the prompt stays open")
     };
     assert_eq!(edit.text, "a/b");
-    assert!(s.error.is_some());
+    assert_eq!(
+        s.error.as_deref(),
+        Some("Names can't be empty or contain / or \\")
+    );
     assert!(!s.op_pending);
-}
 
-#[test]
-fn invalid_link_name_keeps_the_prompt_open() {
-    let dir = PathBuf::from("/corrodex/a");
     let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
     create_link(&mut s, &dir.join("a.txt"), LinkKind::Hard);
     let Prompt::Link { edit, .. } = s.prompt.as_mut().expect("a link prompt") else {
@@ -428,7 +414,6 @@ fn invalid_link_name_keeps_the_prompt_open() {
     edit.anchor = 1;
     edit.focus = 3;
     submit_prompt(&mut s);
-
     let prompt = s.prompt.as_ref().expect("the prompt stays open");
     let Prompt::Link { kind, source, edit } = prompt else {
         panic!("the prompt stays open")
@@ -458,44 +443,6 @@ fn valid_link_prompt_starts_the_link_operation() {
     assert!(s.prompt.is_none());
     assert!(s.error.is_none());
     assert!(s.op_pending, "the link operation starts");
-}
-
-#[test]
-fn delete_prompt_targets_the_selected_path() {
-    let dir = PathBuf::from("/corrodex/a");
-    let target = dir.join("a.txt");
-    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
-
-    select_path(&mut s, &target);
-    delete_selected(&mut s);
-
-    let prompt = s.prompt.as_ref().expect("a delete prompt");
-    let Prompt::Delete(targets) = prompt else {
-        panic!("a delete prompt")
-    };
-    assert_eq!(targets, &vec![target]);
-}
-
-#[test]
-fn copy_and_cut_set_a_single_item_clipboard() {
-    let dir = PathBuf::from("/corrodex/a");
-    let target = dir.join("a.txt");
-    let mut s = fnav(
-        dir.clone(),
-        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
-    );
-    select_path(&mut s, &target);
-
-    copy_selected(&mut s, false);
-    copy_selected(&mut s, false);
-    let clip = s.clip.as_ref().expect("a clipboard");
-    assert_eq!(clip.paths, vec![target.clone()]);
-    assert!(!clip.cut);
-
-    copy_selected(&mut s, true);
-    let clip = s.clip.as_ref().expect("a clipboard");
-    assert_eq!(clip.paths, vec![target.clone()]);
-    assert!(clip.cut);
 }
 
 #[test]

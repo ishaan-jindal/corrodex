@@ -675,7 +675,11 @@ mod tests {
             sort_descending: true,
             folders_first: false,
             sidebar_expanded: false,
-            pinned: vec![PathBuf::from("/home/a"), PathBuf::from("/home/b c")],
+            pinned: vec![
+                PathBuf::from("/home/a"),
+                PathBuf::from("/home/b c"),
+                PathBuf::from(r#"/a/"quoted"/back\slash"#),
+            ],
             history: History {
                 folders: vec![
                     FolderHistory {
@@ -701,24 +705,11 @@ mod tests {
             }),
             keys: BTreeMap::from([("copy".to_owned(), vec!["mod+k".to_owned()])]),
         };
+        assert!(Settings::default().sidebar_expanded);
+        assert!(!settings.sidebar_expanded);
         let (read, warnings) = Settings::parse(&settings.render());
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(read, settings);
-    }
-
-    #[test]
-    fn the_sidebar_expanded_state_round_trips() {
-        let settings = Settings {
-            sidebar_expanded: false,
-            ..Settings::default()
-        };
-        let (read, warnings) = Settings::parse(&settings.render());
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert!(!read.sidebar_expanded);
-        assert!(
-            Settings::default().sidebar_expanded,
-            "the sidebar starts expanded"
-        );
     }
 
     #[test]
@@ -751,14 +742,19 @@ mod tests {
     #[test]
     fn unknown_keys_are_ignored() {
         let (settings, warnings) = Settings::parse(
-            "[general]\nshow_hidden = true\nfrom_the_future = 1\n[other]\nx = \"y\"\n",
+            "[general]\nshow_hidden = true\nfrom_the_future = 1\n[history]\npaths = [\"/a\"]\ncounts = [2]\nlast_visit = [10]\nevents = [\"5 6\"]\nfuture = 1\n[other]\nx = \"y\"\n",
         );
         assert!(settings.show_hidden);
         assert!(warnings.is_empty(), "{warnings:?}");
+        let folder = &settings.history.folders[0];
+        assert_eq!(folder.path, PathBuf::from("/a"));
+        assert_eq!(folder.visits, 2);
+        assert_eq!(folder.last_visit, 10);
+        assert_eq!(folder.events, vec![5, 6]);
     }
 
     #[test]
-    fn legacy_frequent_counts_must_line_up_with_their_paths() {
+    fn legacy_sidebar_history_migrates_recent_and_frequent_and_checks_counts() {
         let (settings, warnings) =
             Settings::parse("[sidebar]\nfrequent = [\"/a\", \"/b\"]\nfrequent_counts = [3]\n");
         assert!(settings.history.folders.is_empty());
@@ -776,10 +772,7 @@ mod tests {
         assert_eq!(folders[1].visits, 1);
         assert!(folders.iter().all(|folder| folder.last_visit == 0));
         assert!(folders.iter().all(|folder| folder.events.is_empty()));
-    }
 
-    #[test]
-    fn a_legacy_file_migrates_recent_order_and_ignores_the_old_tab() {
         let (settings, warnings) = Settings::parse(
             "[sidebar]\ntab = \"frequent\"\nrecent = [\"/b\", \"/a\"]\nfrequent = [\"/a\", \"/c\"]\nfrequent_counts = [4, 2]\n",
         );
@@ -837,19 +830,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_history_keys_are_ignored() {
-        let (settings, warnings) = Settings::parse(
-            "[history]\npaths = [\"/a\"]\ncounts = [2]\nlast_visit = [10]\nevents = [\"5 6\"]\nfuture = 1\n",
-        );
-        assert!(warnings.is_empty(), "{warnings:?}");
-        let folder = &settings.history.folders[0];
-        assert_eq!(folder.path, PathBuf::from("/a"));
-        assert_eq!(folder.visits, 2);
-        assert_eq!(folder.last_visit, 10);
-        assert_eq!(folder.events, vec![5, 6]);
-    }
-
-    #[test]
     fn a_count_in_a_path_list_is_a_warning() {
         let (_, warnings) = Settings::parse("[sidebar]\npinned = [1, \"/b\"]\n");
         assert_eq!(warnings.len(), 1);
@@ -863,16 +843,6 @@ mod tests {
             200
         );
         assert_eq!(Settings::parse("[general]\nscale = 10\n").0.ui_percent, 80);
-    }
-
-    #[test]
-    fn quoted_paths_round_trip() {
-        let settings = Settings {
-            pinned: vec![PathBuf::from(r#"/a/"quoted"/back\slash"#)],
-            ..Settings::default()
-        };
-        let (read, _) = Settings::parse(&settings.render());
-        assert_eq!(read.pinned, settings.pinned);
     }
 
     #[test]

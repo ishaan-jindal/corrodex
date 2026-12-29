@@ -1,22 +1,6 @@
 use super::*;
 
 #[test]
-fn focusing_the_address_prefills_the_current_folder() {
-    let dir = PathBuf::from("/corrodex/a");
-    let mut s = fnav(dir.clone(), Vec::new());
-    s.address.text = "stale".into();
-
-    focus_address(&mut s);
-
-    assert!(s.address.focused);
-    assert_eq!(s.address.text, dir.display().to_string());
-    assert_eq!(
-        (s.address.anchor, s.address.focus),
-        (0, s.address.text.len())
-    );
-}
-
-#[test]
 fn typed_addresses_expand_tilde_and_resolve_against_the_current_folder() {
     let base = PathBuf::from("/corrodex/a");
     let home = PathBuf::from("/home/me");
@@ -33,33 +17,20 @@ fn typed_addresses_expand_tilde_and_resolve_against_the_current_folder() {
 }
 
 #[test]
-fn submitting_the_address_navigates_or_reports_the_error() {
-    let base = std::env::temp_dir().join(format!("corrodex-address-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(base.join("sub")).unwrap();
-
-    let mut s = fnav(base.clone(), Vec::new());
-    s.address.text = "sub".into();
-    s.address.focused = true;
-    submit_address(&mut s);
-    assert_eq!(s.dir, std::fs::canonicalize(base.join("sub")).unwrap());
-    assert!(!s.address.focused);
-
-    let mut s = fnav(base.clone(), Vec::new());
-    s.address.text = "nope".into();
-    submit_address(&mut s);
-    assert_eq!(s.dir, base);
-    assert!(s.error.is_some());
-
-    std::fs::remove_dir_all(base).unwrap();
-}
-
-#[test]
 fn address_enter_navigates_and_escape_cancels() {
     let base = std::env::temp_dir().join(format!("corrodex-address-keys-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(base.join("sub")).unwrap();
-    let mut rt = runtime(fnav(base.clone(), Vec::new()));
+    let mut state = fnav(base.clone(), Vec::new());
+    state.address.text = "stale".into();
+    focus_address(&mut state);
+    assert!(state.address.focused);
+    assert_eq!(state.address.text, base.display().to_string());
+    assert_eq!(
+        (state.address.anchor, state.address.focus),
+        (0, state.address.text.len())
+    );
+    let mut rt = runtime(state);
 
     press(&mut rt, Key::Command('l'));
     assert!(rt.state.address.focused);
@@ -84,6 +55,19 @@ fn address_enter_navigates_and_escape_cancels() {
     );
     // Escape puts the folder back in the field.
     assert_eq!(rt.state.address.text, rt.state.dir.display().to_string());
+
+    rt.update(|s, _| s.address.text = "nope".into());
+    submit_address(&mut rt.state);
+    assert_eq!(
+        rt.state.dir,
+        std::fs::canonicalize(base.join("sub")).unwrap()
+    );
+    let error = rt.state.error.as_deref().expect("the error");
+    assert!(error.contains("not a folder"), "{error}");
+    assert!(
+        error.contains(&rt.state.dir.join("nope").display().to_string()),
+        "{error}"
+    );
 
     std::fs::remove_dir_all(base).unwrap();
 }
@@ -157,17 +141,11 @@ fn address_arrows_select_suggestions_and_tab_accepts_a_folder() {
     );
     assert!(rt.state.address_menu.is_none());
     assert!(rt.find("address-suggestions").is_none());
-    std::fs::remove_dir_all(base).unwrap();
-}
 
-#[test]
-fn clicking_an_address_suggestion_accepts_it_and_keeps_focus() {
-    let base = address_fixture("complete-click");
     let mut rt = runtime(fnav(base.clone(), Vec::new()));
     press(&mut rt, Key::Command('l'));
     press(&mut rt, Key::Text("al".into()));
     land_address_completion(&mut rt);
-
     click(&mut rt, "address-suggestion-alpine");
 
     assert_eq!(rt.state.address.text, "alpine/");
@@ -187,7 +165,7 @@ fn clicking_an_address_suggestion_accepts_it_and_keeps_focus() {
 }
 
 #[test]
-fn enter_on_a_half_typed_address_opens_the_selected_folder() {
+fn enter_accepts_the_selected_suggestion_or_an_exact_folder_path() {
     let base = address_fixture("complete-enter");
     let mut rt = runtime(fnav(base.clone(), Vec::new()));
     press(&mut rt, Key::Command('l'));
@@ -204,6 +182,21 @@ fn enter_on_a_half_typed_address_opens_the_selected_folder() {
     assert!(!rt.state.address.focused);
     assert!(rt.state.address_menu.is_none());
     assert!(rt.state.error.is_none());
+    assert_eq!(rt.state.address.text, rt.state.dir.display().to_string());
+
+    let mut rt = runtime(fnav(base.clone(), Vec::new()));
+    press(&mut rt, Key::Command('l'));
+    press(&mut rt, Key::Text("beta".into()));
+    land_address_completion(&mut rt);
+    assert!(rt.state.address_menu.is_some());
+
+    press(&mut rt, Key::Enter);
+
+    assert_eq!(
+        rt.state.dir,
+        std::fs::canonicalize(base.join("beta")).unwrap()
+    );
+    assert!(!rt.state.address.focused);
     assert_eq!(rt.state.address.text, rt.state.dir.display().to_string());
     std::fs::remove_dir_all(base).unwrap();
 }
@@ -235,26 +228,6 @@ fn enter_on_a_selected_file_reports_not_a_folder() {
 }
 
 #[test]
-fn entering_an_exact_folder_path_still_navigates() {
-    let base = address_fixture("complete-exact");
-    let mut rt = runtime(fnav(base.clone(), Vec::new()));
-    press(&mut rt, Key::Command('l'));
-    press(&mut rt, Key::Text("beta".into()));
-    land_address_completion(&mut rt);
-    assert!(rt.state.address_menu.is_some());
-
-    press(&mut rt, Key::Enter);
-
-    assert_eq!(
-        rt.state.dir,
-        std::fs::canonicalize(base.join("beta")).unwrap()
-    );
-    assert!(!rt.state.address.focused);
-    assert_eq!(rt.state.address.text, rt.state.dir.display().to_string());
-    std::fs::remove_dir_all(base).unwrap();
-}
-
-#[test]
 fn escape_restores_the_folder_path_and_clears_address_suggestions() {
     let base = address_fixture("complete-escape");
     let mut rt = runtime(fnav(base.clone(), Vec::new()));
@@ -269,13 +242,7 @@ fn escape_restores_the_folder_path_and_clears_address_suggestions() {
     assert_eq!(rt.state.address.text, base.display().to_string());
     assert!(rt.state.address_menu.is_none());
     assert!(rt.find("address-suggestions").is_none());
-    std::fs::remove_dir_all(base).unwrap();
-}
 
-#[test]
-fn unfocusing_the_address_field_clears_suggestions() {
-    let base = address_fixture("complete-unfocused");
-    let mut rt = runtime(fnav(base.clone(), Vec::new()));
     press(&mut rt, Key::Command('l'));
     press(&mut rt, Key::Text("al".into()));
     land_address_completion(&mut rt);

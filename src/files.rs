@@ -1132,20 +1132,20 @@ mod tests {
 
     #[test]
     fn names_collate_case_insensitively_and_naturally() {
-        assert_eq!(name_cmp("file2", "file10"), Ordering::Less);
-        assert_eq!(name_cmp("File2", "file10"), Ordering::Less);
-        assert_eq!(name_cmp("alpha", "Beta"), Ordering::Less);
-        assert_eq!(name_cmp("file02", "file2"), Ordering::Equal);
-        assert_eq!(name_cmp("a", "a.txt"), Ordering::Less);
-    }
-
-    #[test]
-    fn natural_order_handles_unicode_zeros_and_suffixes() {
-        assert_eq!(name_cmp("Ärger2", "ärger10"), Ordering::Less);
-        assert_eq!(name_cmp("file0002", "file02"), Ordering::Equal);
-        assert_eq!(name_cmp("file2a", "file2b"), Ordering::Less);
-        assert_eq!(name_cmp("file2", "file2.txt"), Ordering::Less);
-        assert_eq!(name_cmp("file2a", "file2"), Ordering::Greater);
+        for (a, b, expected) in [
+            ("file2", "file10", Ordering::Less),
+            ("File2", "file10", Ordering::Less),
+            ("alpha", "Beta", Ordering::Less),
+            ("file02", "file2", Ordering::Equal),
+            ("a", "a.txt", Ordering::Less),
+            ("Ärger2", "ärger10", Ordering::Less),
+            ("file0002", "file02", Ordering::Equal),
+            ("file2a", "file2b", Ordering::Less),
+            ("file2", "file2.txt", Ordering::Less),
+            ("file2a", "file2", Ordering::Greater),
+        ] {
+            assert_eq!(name_cmp(a, b), expected, "{a:?} vs {b:?}");
+        }
     }
 
     #[test]
@@ -1524,7 +1524,7 @@ mod tests {
     }
 
     #[test]
-    fn link_refuses_an_existing_target_for_both_kinds() {
+    fn link_errors_leave_existing_content_and_missing_targets_untouched() {
         let dir = temp_tree("link-exists");
         let source = dir.join("b.txt");
         for (kind, name) in [(LinkKind::Symbolic, "symbolic"), (LinkKind::Hard, "hard")] {
@@ -1537,7 +1537,6 @@ mod tests {
                 to: target.clone(),
                 kind,
             });
-
             assert!(
                 done.error
                     .as_deref()
@@ -1549,49 +1548,37 @@ mod tests {
             assert_eq!(fs::read(&target).unwrap(), content.as_bytes());
             assert_eq!(fs::read(&source).unwrap(), b"hello");
         }
-        fs::remove_dir_all(dir).unwrap();
-    }
 
-    #[test]
-    fn link_reports_a_missing_source_and_creates_nothing() {
-        let dir = temp_tree("link-missing");
-        let source = dir.join("gone.txt");
+        let missing = dir.join("gone.txt");
         for (kind, name) in [(LinkKind::Symbolic, "symbolic"), (LinkKind::Hard, "hard")] {
-            let target = dir.join(format!("{name}-link"));
-
+            let target = dir.join(format!("{name}-missing-link"));
             let done = run_op(Op::Link {
-                from: source.clone(),
+                from: missing.clone(),
                 to: target.clone(),
                 kind,
             });
-
             assert!(done.error.is_some(), "{kind:?}");
             assert!(done.select.is_empty());
             assert!(fs::symlink_metadata(&target).is_err(), "{kind:?}");
         }
-        fs::remove_dir_all(dir).unwrap();
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn hard_link_to_a_folder_reports_an_error_and_creates_nothing() {
-        let dir = temp_tree("link-hard-folder");
-        let target = dir.join("alpha-hard");
-
-        let done = run_op(Op::Link {
-            from: dir.join("alpha"),
-            to: target.clone(),
-            kind: LinkKind::Hard,
-        });
-
-        assert!(done.error.is_some());
-        assert!(done.select.is_empty());
-        assert!(fs::symlink_metadata(&target).is_err());
+        #[cfg(unix)]
+        {
+            let target = dir.join("alpha-hard");
+            let done = run_op(Op::Link {
+                from: dir.join("alpha"),
+                to: target.clone(),
+                kind: LinkKind::Hard,
+            });
+            assert!(done.error.is_some());
+            assert!(done.select.is_empty());
+            assert!(fs::symlink_metadata(&target).is_err());
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn paste_asks_before_overwriting_and_touches_nothing() {
+    fn paste_asks_and_lists_every_conflict_without_touching_anything() {
         let dir = temp_tree("paste-ask");
         let dest = dir.join("dest");
         fs::create_dir(&dest).unwrap();
@@ -1603,34 +1590,33 @@ mod tests {
             cut: false,
             on_conflict: Conflict::Ask,
         });
-
         assert!(done.error.is_none());
         assert_eq!(done.conflicts, vec![dest.join("b.txt")]);
         assert!(done.select.is_empty());
         assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"keep");
         assert_eq!(fs::read(dir.join("b.txt")).unwrap(), b"hello");
-        fs::remove_dir_all(dir).unwrap();
-    }
 
-    #[test]
-    fn ask_lists_every_conflict_in_clipboard_order() {
-        let dir = temp_tree("paste-ask-many");
-        let dest = dir.join("dest");
-        fs::create_dir(&dest).unwrap();
-        fs::write(dest.join("b.txt"), b"keep").unwrap();
-        fs::create_dir(dest.join("alpha")).unwrap();
-
+        let many = temp_tree("paste-ask-many");
+        let many_dest = many.join("dest");
+        fs::create_dir(&many_dest).unwrap();
+        fs::write(many_dest.join("b.txt"), b"keep").unwrap();
+        fs::create_dir(many_dest.join("alpha")).unwrap();
         let done = run_op(Op::Paste {
-            from: vec![dir.join("alpha"), dir.join("b.txt")],
-            dir: dest.clone(),
+            from: vec![many.join("alpha"), many.join("b.txt")],
+            dir: many_dest.clone(),
             cut: false,
             on_conflict: Conflict::Ask,
         });
-
         assert!(done.error.is_none());
-        assert_eq!(done.conflicts, vec![dest.join("alpha"), dest.join("b.txt")]);
+        assert_eq!(
+            done.conflicts,
+            vec![many_dest.join("alpha"), many_dest.join("b.txt")]
+        );
         assert!(done.select.is_empty());
+        assert_eq!(fs::read(many_dest.join("b.txt")).unwrap(), b"keep");
+        assert!(many_dest.join("alpha").is_dir());
         fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(many).unwrap();
     }
 
     #[test]
@@ -1653,26 +1639,6 @@ mod tests {
         assert_eq!(done.conflicts, vec![dest.join("b.txt")]);
         assert!(done.select.is_empty());
         assert!(!dest.join("b.txt").exists());
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn paste_with_no_conflict_needs_no_choice() {
-        let dir = temp_tree("paste-free");
-        let dest = dir.join("dest");
-        fs::create_dir(&dest).unwrap();
-
-        let done = run_op(Op::Paste {
-            from: vec![dir.join("b.txt")],
-            dir: dest.clone(),
-            cut: false,
-            on_conflict: Conflict::Ask,
-        });
-
-        assert!(done.error.is_none());
-        assert!(done.conflicts.is_empty());
-        assert_eq!(done.select, vec![dest.join("b.txt")]);
-        assert!(dest.join("b.txt").is_file());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1761,84 +1727,58 @@ mod tests {
     }
 
     #[test]
-    fn keep_both_lands_the_copy_under_the_next_free_name() {
+    fn keep_both_lands_under_the_next_free_name_and_counts_past_taken_suffixes() {
         let dir = temp_tree("paste-both");
         let dest = dir.join("dest");
         fs::create_dir(&dest).unwrap();
         fs::write(dest.join("b.txt"), b"keep").unwrap();
 
-        let done = run_op(Op::Paste {
-            from: vec![dir.join("b.txt")],
-            dir: dest.clone(),
-            cut: false,
-            on_conflict: Conflict::KeepBoth,
-        });
-
-        assert!(done.error.is_none());
-        assert_eq!(done.select, vec![dest.join("b (1).txt")]);
+        for expected in ["b (1).txt", "b (2).txt"] {
+            let done = run_op(Op::Paste {
+                from: vec![dir.join("b.txt")],
+                dir: dest.clone(),
+                cut: false,
+                on_conflict: Conflict::KeepBoth,
+            });
+            assert!(done.error.is_none());
+            assert_eq!(done.select, vec![dest.join(expected)]);
+            assert_eq!(fs::read(dest.join(expected)).unwrap(), b"hello");
+        }
         assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"keep");
-        assert_eq!(fs::read(dest.join("b (1).txt")).unwrap(), b"hello");
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn keep_both_counts_past_taken_suffixes() {
-        let dir = temp_tree("paste-both-count");
-        let dest = dir.join("dest");
-        fs::create_dir(&dest).unwrap();
-        fs::write(dest.join("b.txt"), b"keep").unwrap();
-        fs::write(dest.join("b (1).txt"), b"taken").unwrap();
-
-        let done = run_op(Op::Paste {
-            from: vec![dir.join("b.txt")],
-            dir: dest.clone(),
-            cut: false,
-            on_conflict: Conflict::KeepBoth,
-        });
-
-        assert_eq!(done.select, vec![dest.join("b (2).txt")]);
-        assert_eq!(fs::read(dest.join("b (2).txt")).unwrap(), b"hello");
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn keep_both_treats_a_folder_name_as_one_piece() {
-        let dir = temp_tree("paste-both-folder");
-        let dest = dir.join("dest");
+    fn keep_both_treats_folders_and_hidden_names_as_one_piece() {
+        let folder = temp_tree("paste-both-folder");
+        let dest = folder.join("dest");
         fs::create_dir_all(dest.join("v1.2")).unwrap();
-        fs::create_dir(dir.join("v1.2")).unwrap();
-
+        fs::create_dir(folder.join("v1.2")).unwrap();
         let done = run_op(Op::Paste {
-            from: vec![dir.join("v1.2")],
+            from: vec![folder.join("v1.2")],
             dir: dest.clone(),
             cut: false,
             on_conflict: Conflict::KeepBoth,
         });
-
         assert_eq!(done.select, vec![dest.join("v1.2 (1)")]);
         assert!(dest.join("v1.2 (1)").is_dir());
-        fs::remove_dir_all(dir).unwrap();
-    }
 
-    #[test]
-    fn keep_both_does_not_split_a_hidden_name() {
-        let dir = temp_tree("paste-both-hidden");
-        let dest = dir.join("dest");
+        let hidden = temp_tree("paste-both-hidden");
+        let dest = hidden.join("dest");
         fs::create_dir(&dest).unwrap();
         fs::write(dest.join(".bashrc"), b"keep").unwrap();
-        fs::write(dir.join(".bashrc"), b"new").unwrap();
-
+        fs::write(hidden.join(".bashrc"), b"new").unwrap();
         let done = run_op(Op::Paste {
-            from: vec![dir.join(".bashrc")],
+            from: vec![hidden.join(".bashrc")],
             dir: dest.clone(),
             cut: false,
             on_conflict: Conflict::KeepBoth,
         });
-
         assert_eq!(done.select, vec![dest.join(".bashrc (1)")]);
         assert_eq!(fs::read(dest.join(".bashrc")).unwrap(), b"keep");
         assert_eq!(fs::read(dest.join(".bashrc (1)")).unwrap(), b"new");
-        fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(folder).unwrap();
+        fs::remove_dir_all(hidden).unwrap();
     }
 
     #[test]
@@ -1936,6 +1876,7 @@ mod tests {
             on_conflict: Conflict::Ask,
         });
         assert!(done.error.is_none());
+        assert!(done.conflicts.is_empty());
         assert_eq!(done.select, vec![dest.join("b.txt"), dest.join("alpha")]);
         assert!(dest.join("b.txt").is_file() && dest.join("alpha").is_dir());
         fs::remove_dir_all(dir).unwrap();
