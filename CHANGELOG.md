@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Files show their default application in the context menu. **Open with…** lists
+  registered apps, accepts a custom command, can remember a choice per extension for the
+  session, and can set the system default when no handler exists.
 - Recent and Frequent are now full pages backed by visit history. They show
   changed and new files since the last visit, 14-day visit charts, trend
   labels, usual-subfolder chips, and page-local 1–6 jumps. The sidebar keeps
