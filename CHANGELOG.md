@@ -7,23 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
 ### Added
 
-- Files show their default application in the context menu. **Open with…** lists
-  registered apps, accepts a custom command, can remember a choice per extension for the
-  session, and can set the system default when no handler exists.
-- Recent and Frequent are now full pages backed by visit history. They show
-  changed and new files since the last visit, 14-day visit charts, trend
-  labels, usual-subfolder chips, and page-local 1–6 jumps. The sidebar keeps
-  only navigation to the pages.
+- Long copy, move, and delete operations show progress with an ETA and can be
+  cancelled from the status bar.
+- Operation failures are kept in a capped operation log with path and reason.
+- Cut and copied items show badges in the file list, with cut rows dimmed and a
+  clipboard summary in the status bar.
+- Files show their default application in the context menu.
+- **Open with…** lists registered applications and accepts a custom command.
+- The Open with dialog can remember a choice per extension for the session.
+- The Open with dialog can set the selected application as the system default.
+- Recent and Frequent are now full pages backed by persisted visit history.
+- Recent folders show files changed and created since the last visit.
+- Frequent folders show ranked cards with 14-day visit charts and trend labels.
+- Recent and Frequent pages show usual-subfolder chips.
+- Number keys jump directly to entries on the Recent and Frequent pages.
 - Path completion in the address bar suggests matching folders and files as
-  you type. Arrow keys pick a suggestion, Tab completes it, and Enter opens
+  you type. Arrow keys select a suggestion, Tab completes it, and Enter opens
   the folder.
-- The file context menu creates symbolic and hard links. Sort options move
-  under a **Sort by** submenu.
+- The file context menu creates symbolic and hard links.
 - Press `?` to open a keyboard shortcut sheet generated from the live keymap
-  and grouped by area. Every control now has a short tooltip, with configured
-  shortcuts on toolbar and status actions.
+  and grouped by area.
+- Every control has a short tooltip.
+- Toolbar and status action tooltips show their configured shortcuts.
+
+### Changed
+
+- Recent and Frequent navigation now sits above Places in the sidebar.
+- The sidebar no longer lists recent and frequent folders.
+- Folder icons use a solid monochrome style.
+- Sort options moved under a **Sort by** submenu in the context menu.
 
 ## [0.4.0] - 2026-12-28
 
