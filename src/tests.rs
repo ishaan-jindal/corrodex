@@ -12,20 +12,22 @@ use crate::actions::{
 };
 #[cfg(unix)]
 use crate::actions::{terminal_cache_key, terminal_entry, terminal_in};
+use crate::activity::{ActivityBatch, activity_requests, apply_activity};
 use crate::app::{
-    ActivityBatch, AddressMenu, Clip, Fnav, Location, Page, Prompt, SettingsTab, SettingsView,
-    SizeState, Sort, SortDir, SortKey, absolute, activity_requests, apply_activity,
-    apply_address_completion, apply_listing, apply_op_done, apply_settings, back, clear_history,
-    ensure_sizes, forward, land_find, land_size, leave_page, navigate, needs_size, open_page,
-    persist_state, places_in, record_visit, refresh, request_find, resort, settings_dirty, sort_by,
-    toggle_folders_first,
+    AddressMenu, Clip, Fnav, Prompt, SettingsTab, SettingsView, SizeState, absolute,
+    apply_address_completion, apply_listing, apply_op_done, apply_settings, ensure_sizes,
+    land_find, land_size, needs_size, persist_state, places_in, refresh, request_find, resort,
+    settings_dirty, sort_by, toggle_folders_first,
 };
 use crate::files::{
-    AddressCandidate, DirStats, Entry, FolderActivity, LinkKind, Listing, OpDone, SortOrder,
-    complete_address, resolve_path,
+    AddressCandidate, DirStats, Entry, FolderActivity, LinkKind, Listing, OpDone, Sort, SortDir,
+    SortKey, SortOrder, complete_address, resolve_path,
 };
-use crate::history::{FolderHistory, History};
+use crate::history::{FolderHistory, History, now_secs};
 use crate::keymap::{Action, ActionGroup};
+use crate::navigation::{
+    Location, Page, back, clear_history, forward, leave_page, navigate, open_page, record_visit,
+};
 use crate::settings::{Settings, Window};
 use crate::ui::dialog::delete_body;
 use crate::ui::icons;
@@ -3771,7 +3773,7 @@ fn every_interactive_control_has_a_tooltip() {
     assert!(rt.find("prompt-input").is_some());
     assert_interactive_roles_have_help(&rt, "name prompt");
 
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let state = history_page_state(
         &dir,
         vec![
@@ -3804,7 +3806,7 @@ fn every_interactive_control_has_a_tooltip() {
 #[test]
 fn sidebar_nav_and_header_switch_stay_in_sync() {
     let dir = PathBuf::from("/corrodex/a");
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let mut state = history_page_state(&dir, vec![hist("/work/one", 3, now - 100)], Page::Folder);
     state.places = vec![("Home".into(), dir.clone())];
     let mut rt = runtime_at(state, (1120.0, 760.0));
@@ -3856,7 +3858,7 @@ fn sidebar_nav_and_header_switch_stay_in_sync() {
 #[test]
 fn typing_in_search_filters_history_pages_by_name_and_path() {
     let dir = PathBuf::from("/corrodex/a");
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let state = history_page_state(
         &dir,
         vec![
@@ -3897,7 +3899,7 @@ fn typing_in_search_filters_history_pages_by_name_and_path() {
 
 #[test]
 fn digits_jump_to_displayed_entries_on_history_pages() {
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let frequent = history_page_state(
         &PathBuf::from("/base"),
         vec![
@@ -4051,7 +4053,7 @@ fn clicking_a_place_from_a_page_enters_that_folder() {
 
 #[test]
 fn nested_card_pin_and_chip_clicks_do_not_fight_navigation() {
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let proj = PathBuf::from("/work/proj");
     let child = PathBuf::from("/work/proj/src");
     let state = history_page_state(
@@ -4095,7 +4097,7 @@ fn nested_card_pin_and_chip_clicks_do_not_fight_navigation() {
 
 #[test]
 fn recent_row_pin_and_resume_buttons_act_without_double_navigation() {
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let hero = PathBuf::from("/work/proj");
     let child = PathBuf::from("/work/proj/src");
     let state = history_page_state(
@@ -4149,7 +4151,7 @@ fn recent_row_pin_and_resume_buttons_act_without_double_navigation() {
 
 #[test]
 fn recent_page_shows_ages_nested_folder_and_activity_chips() {
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let repo = "/work/repo";
     let mut state = history_page_state(
         &PathBuf::from("/work/repo"),
@@ -4205,7 +4207,7 @@ fn recent_page_shows_ages_nested_folder_and_activity_chips() {
 
 #[test]
 fn frequent_page_ranks_six_cards_with_charts_trends_and_chips() {
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let folder = |name: &str, visits: u32, last: u64, events: Vec<u64>| FolderHistory {
         path: PathBuf::from(format!("/work/{name}")),
         visits,
@@ -4278,7 +4280,7 @@ fn frequent_page_ranks_six_cards_with_charts_trends_and_chips() {
 
 #[test]
 fn frequent_suggestion_can_be_dismissed_or_pinned_for_the_session() {
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let rising = FolderHistory {
         path: PathBuf::from("/work/rising"),
         visits: 10,
@@ -4322,7 +4324,7 @@ fn frequent_suggestion_can_be_dismissed_or_pinned_for_the_session() {
 
 #[test]
 fn clearing_history_keeps_pins_and_shows_the_empty_page() {
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let mut state = history_page_state(
         &PathBuf::from("/base"),
         vec![
@@ -4384,7 +4386,7 @@ fn empty_history_pages_explain_themselves() {
 
 #[test]
 fn status_bar_branches_for_history_pages() {
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let folders = vec![
         hist("/work/one", 3, now - 100),
         hist("/work/two", 1, now - 200),
@@ -4426,7 +4428,7 @@ fn status_bar_branches_for_history_pages() {
 
 #[test]
 fn activity_landing_rejects_stale_revisions_and_wrong_pages() {
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let mut state = history_page_state(
         &PathBuf::from("/base"),
         vec![hist("/work/one", 3, now - 100)],
@@ -4469,7 +4471,7 @@ fn activity_landing_rejects_stale_revisions_and_wrong_pages() {
 #[test]
 fn history_pages_gate_folder_actions_and_keep_page_actions() {
     let dir = PathBuf::from("/corrodex/a");
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let mut state = history_page_state(
         &dir,
         vec![
@@ -4568,7 +4570,7 @@ fn folder_actions_still_work_in_folder_mode() {
 
 #[test]
 fn toolbar_hides_folder_only_actions_on_history_pages() {
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let state = history_page_state(
         &PathBuf::from("/base"),
         vec![hist("/work/one", 3, now - 100)],
@@ -4597,7 +4599,7 @@ fn toolbar_hides_folder_only_actions_on_history_pages() {
 
 #[test]
 fn history_pages_keep_the_minimum_window_contained_and_respond_to_width() {
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let folders = vec![
         hist("/work/alpha-with-a-long-folder-name", 10, now - 100),
         hist("/work/beta", 7, now - 200),
@@ -4668,7 +4670,7 @@ fn history_pages_keep_the_minimum_window_contained_and_respond_to_width() {
 #[test]
 fn scenes_seed_recent_and_frequent_pages() {
     let mut state = Fnav::default();
-    crate::app::scene_recent(&mut state);
+    crate::scenes::scene_recent(&mut state);
     assert_eq!(state.page, Page::Recent);
     assert_eq!(state.history.folders.len(), 6);
     assert_eq!(state.pinned.len(), 2);
@@ -4680,7 +4682,7 @@ fn scenes_seed_recent_and_frequent_pages() {
     assert!(rt.find("recent-hero").is_some());
 
     let mut state = Fnav::default();
-    crate::app::scene_frequent(&mut state);
+    crate::scenes::scene_frequent(&mut state);
     assert_eq!(state.page, Page::Frequent);
     assert_eq!(state.history.folders.len(), 6);
     let mut rt = runtime_at(state, (1120.0, 760.0));
@@ -4716,10 +4718,10 @@ fn visiting_a_folder_puts_it_on_both_history_pages() {
     let mut state = fnav(dir.clone(), Vec::new());
     navigate(&mut state, target.clone());
     open_page(&mut state, Page::Recent);
-    let recent = crate::app::recent_entries(&state);
+    let recent = crate::navigation::recent_entries(&state);
     assert!(recent.iter().any(|folder| folder.path == target));
     open_page(&mut state, Page::Frequent);
-    let frequent = crate::app::frequent_entries(&state);
+    let frequent = crate::navigation::frequent_entries(&state);
     assert!(frequent.iter().any(|folder| folder.path == target));
     assert_eq!(
         state.history.get(&target).map(|folder| folder.visits),
@@ -4729,7 +4731,7 @@ fn visiting_a_folder_puts_it_on_both_history_pages() {
 
 #[test]
 fn search_also_filters_the_recent_page() {
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let state = history_page_state(
         &PathBuf::from("/base"),
         vec![
@@ -4751,7 +4753,7 @@ fn search_also_filters_the_recent_page() {
 
 #[test]
 fn recent_activity_requests_cover_the_displayed_recent_folders() {
-    let now = crate::app::now_secs();
+    let now = now_secs();
     let mut folders: Vec<FolderHistory> = (0..8)
         .map(|index| hist(&format!("/work/f{index}"), 1, now - 10 * (index as u64 + 1)))
         .collect();

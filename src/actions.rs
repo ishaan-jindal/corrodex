@@ -11,12 +11,12 @@ use std::sync::{Mutex, OnceLock};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::app::{
-    Clip, Fnav, Page, Prompt, TypeAhead, absolute, apply_settings, back, cycle_sort, flip_sort,
-    forward, home, jump_page, leave_page, navigate, refresh, request_find, resort,
-    toggle_folders_first, toggle_pin,
+    Clip, Fnav, Prompt, TypeAhead, absolute, apply_settings, cycle_sort, flip_sort, home, refresh,
+    request_find, resort, toggle_folders_first, toggle_pin,
 };
-use crate::files::{self, AddressCandidate, Conflict, Entry, LinkKind, Op, resolve_path};
+use crate::files::{self, AddressCandidate, Conflict, Entry, LinkKind, Op, Sort, resolve_path};
 use crate::keymap::{Action, chord_of};
+use crate::navigation::{Page, back, forward, jump_page, leave_page, navigate};
 
 pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
     if s.page != Page::Folder {
@@ -1091,7 +1091,7 @@ pub(crate) fn open_settings(s: &mut Fnav) {
 /// visit history are session state, and stay.
 pub(crate) fn reset_all(s: &mut Fnav) {
     s.show_hidden = false;
-    s.sort = crate::app::Sort::default();
+    s.sort = Sort::default();
     s.single_click = false;
     s.ui_percent = 100;
     s.restore_session = true;

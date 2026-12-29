@@ -7,10 +7,8 @@ use rune::tok;
 use rune::{Color, El, GrowthSpec, PointerPress, ScrollSpec, Spring, Tx, col, el, icon, row, text};
 
 use crate::actions::{focus_row, open_path, select_path};
-use crate::app::{
-    Fnav, Menu, MenuSubmenu, SizeState, SortDir, SortKey, ensure_sizes, is_counting, sort_by,
-};
-use crate::files::Entry;
+use crate::app::{Fnav, Menu, MenuSubmenu, SizeState, ensure_sizes, is_counting, sort_by};
+use crate::files::{Entry, SortDir, SortKey};
 use crate::ui::icons;
 use crate::ui::theme::theme;
 use crate::ui::theme::{

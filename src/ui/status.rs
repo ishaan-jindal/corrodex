@@ -3,8 +3,10 @@
 use rune::{El, Span, icon, rich, row, text};
 
 use crate::actions::{copy_selected, delete_selected, is_pinned, pin_selected, rename_selected};
-use crate::app::{Fnav, Page, SortDir};
+use crate::app::Fnav;
+use crate::files::SortDir;
 use crate::keymap::Action;
+use crate::navigation::Page;
 use crate::ui::icons;
 use crate::ui::list::human_size;
 use crate::ui::theme::{META, MUTED, SECONDARY, STATUS_HEIGHT, TEXT, Width};

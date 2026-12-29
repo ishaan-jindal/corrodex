@@ -1,6 +1,7 @@
 //! Visit history: the folders the app has opened, when, and how often.
 
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const MAX_FOLDERS: usize = 25;
 pub(crate) const MAX_EVENTS: usize = 64;
@@ -8,6 +9,12 @@ pub(crate) const MAX_EVENTS: usize = 64;
 const DAY: u64 = 86_400;
 const TREND_DAYS: u64 = 7;
 const BAR_DAYS: usize = 14;
+
+pub(crate) fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct History {

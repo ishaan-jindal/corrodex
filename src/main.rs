@@ -10,11 +10,14 @@
 #![forbid(unsafe_code)]
 
 mod actions;
+mod activity;
 mod app;
 mod files;
 mod fuzzy;
 mod history;
 mod keymap;
+mod navigation;
+mod scenes;
 mod settings;
 mod ui;
 
@@ -43,12 +46,12 @@ fn main() {
     // Modifier presses arrive as key events, so a click knows Shift and Cmd are held.
     rune::App::new(AppSpec::<Fnav> {
         scenes: &[
-            ("files", app::scene_files),
-            ("recent", app::scene_recent),
-            ("frequent", app::scene_frequent),
-            ("help", app::scene_help),
-            ("settings", app::scene_settings),
-            ("keybindings", app::scene_keybindings),
+            ("files", scenes::scene_files),
+            ("recent", scenes::scene_recent),
+            ("frequent", scenes::scene_frequent),
+            ("help", scenes::scene_help),
+            ("settings", scenes::scene_settings),
+            ("keybindings", scenes::scene_keybindings),
         ],
         setup: Some(app::setup),
         poll: Some(app::poll),

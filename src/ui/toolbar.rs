@@ -9,9 +9,10 @@ use crate::actions::{
     open_settings, open_terminal, request_address_completion, submit_address, toggle_hidden,
     toggle_sidebar, up,
 };
-use crate::app::{Fnav, Page, back, forward, refresh, request_find};
+use crate::app::{Fnav, refresh, request_find};
 use crate::files::AddressCandidate;
 use crate::keymap::Action;
+use crate::navigation::{Page, back, forward};
 use crate::ui::icons;
 use crate::ui::theme::{
     FIELD_BG, FIELD_BORDER, KEYCAP, MENU, MENU_BG, MENU_BORDER, MENU_HOVER, MENU_ICON, META, MUTED,

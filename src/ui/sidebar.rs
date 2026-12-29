@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use rune::{Color, El, Icon, PointerPress, ScrollSpec, Tx, col, icon, row, text};
 
-use crate::app::{Fnav, Page, navigate, open_page};
+use crate::app::Fnav;
+use crate::navigation::{Page, navigate, open_page};
 use crate::ui::icons;
 use crate::ui::menu;
 use crate::ui::theme::{

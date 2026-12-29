@@ -10,12 +10,10 @@ use crate::actions::{
     copy_selected, copy_selected_path, create_link, delete_selected, is_pinned, new_folder,
     open_path, open_settings, open_terminal, paste, rename_selected, toggle_hidden,
 };
-use crate::app::{
-    Fnav, Menu, MenuSubmenu, Page, SortDir, SortKey, refresh, sort_by, toggle_folders_first,
-    toggle_pin,
-};
-use crate::files::LinkKind;
+use crate::app::{Fnav, Menu, MenuSubmenu, refresh, sort_by, toggle_folders_first, toggle_pin};
+use crate::files::{LinkKind, SortDir, SortKey};
 use crate::keymap::Action;
+use crate::navigation::Page;
 use crate::ui::icons;
 use crate::ui::theme::{
     FIELD_BORDER, MENU, MENU_BG, MENU_BORDER, MENU_HOVER, MENU_ICON, MUTED, SHORTCUT, TEXT, theme,
