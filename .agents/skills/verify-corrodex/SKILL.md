@@ -20,8 +20,8 @@ cargo run -- --snap /tmp/opencode/corrodex-verify/evidence/files.png --scene fil
 ```
 
 A run is ready when it exits `0`, prints a `rune: N frames at 60 fps, ...` summary on
-stderr, and writes a non-empty PNG/JSON. `--scene files|settings|keybindings` picks the
-built-in demo scene; without `--scene` the app opens the folder argument (or the cwd).
+stderr, and writes a non-empty PNG/JSON. `--scene files|recent|frequent|help|settings|keybindings`
+picks the built-in demo scene; without `--scene` the app opens the folder argument (or the cwd).
 
 A real window, for a human only: `cargo run -- <folder>`. It needs a Wayland/X11 display
 and a Vulkan driver, and unlike a capture run it reads and writes the user's
@@ -49,7 +49,8 @@ just kept compiling, rerun.
 ```
 
 It rebuilds a throwaway fixture at `/tmp/opencode/corrodex-verify/fixture`, opens it,
-replays the script, and captures at `--at` (default `2.0`, after the script's last event).
+replays the script, and captures at `--at` (default `2.0`; `--at` may be earlier than
+later events to capture an intermediate state).
 Use `/tmp/opencode/corrodex-verify/scripts/` for script files; never add them to the repo.
 
 A script is a JSON array of events. The shapes this app uses:
@@ -61,6 +62,7 @@ A script is a JSON array of events. The shapes this app uses:
   {"t": 0.30, "type": "type", "text": "gamma"},
   {"t": 0.40, "key": "entry-beta.txt", "type": "tap"},
   {"t": 0.50, "key": "entry-alpha", "type": "double-click"},
+  {"t": 0.55, "key": "entry-beta.txt", "type": "secondary-click"},
   {"t": 0.60, "x": 881, "y": 150, "type": "tap"},
   {"t": 0.70, "type": "mark", "name": "done"}
 ]
@@ -68,14 +70,21 @@ A script is a JSON array of events. The shapes this app uses:
 
 - `key` names are case-sensitive (`"Enter"`, `"Backspace"`, `"Delete"`, `"F2"`, `"Down"`).
 - `"cmd": true` is the platform's primary modifier (Ctrl on Linux), as in `mod+f`.
-- `tap`/`double-click` take either an element `key` or window `x`/`y` in points.
+- `tap`/`double-click`/`secondary-click` take either an element `key` or window `x`/`y`
+  in points.
 - `type` emits one character every 0.035 s: schedule the next event after the text ends,
   or it truncates the input.
 
 Element keys come from `src/ui/`. The useful stable ones: `entry-<name>` for a row in a
 folder (`entry-<absolute path>` while filtering), `address`, `search`, `address-field`,
-`header-name|modified|size`, `place-Home|Downloads|Documents|Desktop|Root`,
-`pin-<path>`, `prompt`, `prompt-input`, `menu-anchor`, `context`, `settings-sheet`.
+`address-suggestions`/`address-suggestion-<name>`, `header-name|modified|size`,
+`place-Home|Downloads|Documents|Desktop|Root`,
+`pin-<absolute path>`, `nav-recent|nav-frequent`, `rail-recent|rail-frequent`,
+`recent-page`/`recent-hero`/`recent-resume`/`recent-row-<name>`/`recent-pin-<name>`,
+`frequent-page`/`frequent-card-<name>`/`frequent-pin-<name>`/`frequent-suggestion`/
+`suggestion-pin`/`suggestion-not-now`, `clear-history`,
+`prompt`/`prompt-input`, `menu-anchor`, `context`/`context-links`/`context-sort` and
+`menu-*`, `settings-sheet`, `help-sheet`/`help-action-<id>`.
 Rows are virtualized: only visible rows are in the tree. Controls without keys (most
 settings widgets, toolbar Back/Forward) are driven by `x`/`y`: dump the tree once, take
 the element's `rect`, and tap its centre in a second run.

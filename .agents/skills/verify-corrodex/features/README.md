@@ -49,13 +49,24 @@ behavior. It then uses exactly four H2 sections in this order:
 ## Features
 
 - [Browse and navigate](./browse-and-navigate.md) covers opening folders, going up,
-  address jumps, sidebar places, hidden files and history.
+  address jumps, completion, sidebar places, hidden files and folder/page history.
 - [Filter the folder](./filter-folder.md) covers the search field: matching, empty state,
-  clearing and opening a hit.
-- [Manage files](./manage-files.md) covers rename, new folder, delete and copy/paste.
+  clearing, opening a hit, and history page filtering.
+- [Manage files](./manage-files.md) covers rename, new folder, delete, and copy/paste
+  with conflict handling.
 - [Settings and keybindings](./settings-and-keybindings.md) covers the settings modal,
-  its toggles and the keybinding editor.
+  its toggles, keybinding editor, reset confirmation, and history persistence.
+- [Recent and Frequent pages](./history-pages.md) covers visit history, hero/card pages,
+  activity summaries, page search, jumps, pins, suggestions, and Clear history.
+- [Address bar completion](./address-completion.md) covers suggestions, keyboard and
+  pointer acceptance, path styles, and selected-file errors.
+- [Shortcuts and tooltips](./shortcuts-and-tooltips.md) covers the `?` cheat sheet, live
+  rebinds, key swallowing, and control tooltips.
+- [List and menus](./list-and-menus.md) covers type-ahead, header sorting, row and
+  background context menus, Links/Sort submenus, and pins.
+- [Terminal launch](./terminal-launch.md) covers opening a terminal in the current folder
+  and its missing-terminal error.
 
-This is a seed map, not a complete one: other surfaces (context menus, pins, sorting
-headers, terminal launch) are not covered yet. Add a feature file before claiming them
-verified.
+Keybinding capture is included in the settings file via a live rebind; other surfaces
+such as settings pointer controls beyond the toggles remain outside this seed map. Add a
+feature file before claiming them verified.

@@ -18,8 +18,10 @@ from both the UI state and the filesystem it changed.
 - Press `mod+shift+n`, type a name, press Enter.
 - Select rows, press Delete, confirm the dialog.
 - Press `mod+c` / `mod+x`, navigate, press `mod+v`.
-- The same actions are in the row context menu (`menu-open`, `menu-rename`,
-  `menu-delete`, `menu-cut`, `menu-copy`, `menu-paste`, `menu-new-folder`).
+- The row context menu has `menu-open`, `menu-pin`, `menu-rename`, `menu-cut`,
+  `menu-copy`, `menu-copy-path`, `menu-links`, `menu-delete`; the empty-space menu has
+  `menu-new-folder`, `menu-paste`, `menu-hidden`, `menu-refresh`, `menu-terminal`,
+  `menu-sort`, and `menu-settings`. Links and Sort by are covered in `list-and-menus.md`.
 
 ## Driving it with drive.sh
 
@@ -47,6 +49,10 @@ Preconditions:
   `[{"t":0.1,"type":"key","name":"Down"},{"t":0.2,"type":"key","name":"Enter"},{"t":0.4,"key":"entry-inner.txt","type":"tap"},{"t":0.5,"type":"key","name":"c","cmd":true},{"t":0.6,"type":"key","name":"Backspace"},{"t":0.8,"type":"key","name":"v","cmd":true}]`.
   Run with `--at 1.2`. `file-copy-paste.fixture.txt` contains
   `/fixture/inner.txt` next to `/fixture/alpha/inner.txt`.
+- **Conflict.** Copy `beta.txt` into `beta-dir`, then copy `beta.txt` into `beta-dir`
+  again and capture after the second paste. The tree has `prompt` labeled
+  `Paste conflicts` and `1 item already exists here. Overwrite it, skip it, or keep
+  both.`; the fixture has both `beta.txt` and `beta-dir/beta.txt`.
 - **Proof.** Keep the tree + PNG + fixture listing per journey; for delete keep both
   the dialog capture and the after capture.
 
@@ -60,9 +66,13 @@ Preconditions:
   its mutations: don't reuse a fixture between hand-run commands.
 - Delete is permanent (a confirmation dialog, then unlink). Only ever do it in the
   throwaway fixture.
-- Pasting into the folder the item came from is a no-op: the destination equals the
-  source, so the conflict prompt never appears. Paste into a different folder holding
-  the same name to exercise `files-conflict`.
+- Pasting into the folder the item came from reports `Already in this folder` in the
+  status bar instead of a no-op; conflict detection skips that destination. Paste into a
+  different folder holding the same name to exercise `files-conflict`.
+- File operations are folder-page only: on Recent/Frequent the shortcuts and toolbar
+  actions are gated, and the background context menu is suppressed.
+- Row and empty-space context menus differ in their entries; `menu-paste` is present on
+  the empty-space menu even when disabled without a clipboard.
 - Operations finish on workers. Capture after the operation, not just after the key:
   ~0.3 s is enough, or assert on the refreshed rows.
 - Enter on a file row in the list opens the file with the desktop handler. In scripts,
