@@ -35,6 +35,23 @@ pub(crate) struct Clip {
     pub(crate) cut: bool,
 }
 
+impl Clip {
+    pub(crate) fn contains(&self, path: &Path) -> bool {
+        self.paths.iter().any(|clipped| clipped == path)
+    }
+
+    pub(crate) fn row_label(&self) -> &'static str {
+        if self.cut { "Cut" } else { "Copied" }
+    }
+
+    pub(crate) fn status_summary(&self) -> String {
+        let count = self.paths.len();
+        let item = if count == 1 { "item" } else { "items" };
+        let action = if self.cut { "cut" } else { "copied" };
+        format!("{count} {item} {action}")
+    }
+}
+
 /// The selected rows: a path set, the anchor a Shift range extends from, and the lead row
 /// that one-item actions (open, rename) use.
 #[derive(Default)]

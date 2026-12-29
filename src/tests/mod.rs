@@ -307,6 +307,7 @@ fn assert_interactive_roles_have_help(rt: &Runtime<Fnav>, view: &str) {
 }
 
 mod address_bar;
+mod clipboard_badges;
 mod file_operations;
 mod history_pages;
 mod layout_sidebar_tooltips;

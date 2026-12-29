@@ -14,7 +14,7 @@ use crate::navigation::Page;
 use crate::ui::icons;
 use crate::ui::list::human_size;
 use crate::ui::theme::{CANCEL_BORDER, META, MUTED, SECONDARY, STATUS_HEIGHT, TEXT, Width};
-use crate::ui::widgets::{icon_button, shortcut_help};
+use crate::ui::widgets::{clipboard_pill, icon_button, shortcut_help};
 
 pub(crate) fn status_bar(s: &Fnav, width: Width) -> El {
     let (line, spans) = if s.op_pending || s.page == Page::Folder {
@@ -38,6 +38,13 @@ pub(crate) fn status_bar(s: &Fnav, width: Width) -> El {
         );
     if s.op_pending {
         return bar.child(cancel_button(s).ml(12.0));
+    }
+    if let Some(clip) = &s.clip {
+        bar = bar.child(
+            clipboard_pill(&icons::CLIPBOARD_PASTE, clip.status_summary())
+                .key("clipboard-status")
+                .ml(12.0),
+        );
     }
     if !s.op_log.is_empty() {
         bar = bar.child(op_log_button(s).mr(8.0));
