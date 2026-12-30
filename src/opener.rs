@@ -101,7 +101,7 @@ fn parse_desktop_entry(text: &str, id: &str, path: &Path) -> Option<DesktopEntry
     let name = fields.name.filter(|name| !name.is_empty())?;
     let exec = fields.exec.filter(|exec| !exec.is_empty())?;
     let argv = tokenize_exec(&exec).ok()?;
-    if argv.first().is_none_or(ExecToken::is_empty) {
+    if argv.first().is_none_or(|token| token.is_none()) {
         return None;
     }
     Some(DesktopEntry {
@@ -200,17 +200,7 @@ fn is_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    meta.is_file() && meta.permissions().mode() & 0o111 != 0
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -393,28 +383,12 @@ enum Part {
     Values(Vec<String>),
 }
 
-#[derive(Debug)]
-enum ExecToken {
-    Empty,
-    Text(String),
-}
-
-impl ExecToken {
-    fn is_empty(&self) -> bool {
-        matches!(self, ExecToken::Empty)
-    }
-}
-
-fn push_exec_token(args: &mut Vec<ExecToken>, current: &mut String) {
+fn push_exec_token(args: &mut Vec<Option<String>>, current: &mut String) {
     let text = std::mem::take(current);
-    args.push(if text.is_empty() {
-        ExecToken::Empty
-    } else {
-        ExecToken::Text(text)
-    });
+    args.push((!text.is_empty()).then_some(text));
 }
 
-fn tokenize_exec(command: &str) -> io::Result<Vec<ExecToken>> {
+fn tokenize_exec(command: &str) -> io::Result<Vec<Option<String>>> {
     let mut args = Vec::new();
     let mut current = String::new();
     let mut started = false;
@@ -491,7 +465,7 @@ fn tokenize_exec(command: &str) -> io::Result<Vec<ExecToken>> {
 }
 
 fn expand_tokens(
-    tokens: Vec<ExecToken>,
+    tokens: Vec<Option<String>>,
     paths: &[PathBuf],
     app: Option<&DesktopApp>,
 ) -> (Vec<String>, bool) {
@@ -499,8 +473,8 @@ fn expand_tokens(
     let mut has_file_code = false;
     for token in tokens {
         let (expanded, file_code) = match token {
-            ExecToken::Empty => expand_token("", true, paths, app),
-            ExecToken::Text(text) => expand_token(&text, false, paths, app),
+            None => expand_token("", true, paths, app),
+            Some(text) => expand_token(&text, false, paths, app),
         };
         has_file_code |= file_code;
         out.extend(expanded);
@@ -682,9 +656,6 @@ pub(crate) fn expand_exec(app: &DesktopApp, paths: &[PathBuf]) -> io::Result<Vec
 
 pub(crate) fn expand_command(command: &str, paths: &[PathBuf]) -> io::Result<Vec<String>> {
     let tokens = tokenize_exec(command)?;
-    if tokens.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));
-    }
     let (mut args, has_file_code) = expand_tokens(tokens, paths, None);
     if args.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));

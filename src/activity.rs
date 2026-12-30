@@ -34,8 +34,7 @@ pub(crate) fn request_activity(s: &mut Fnav) {
     }
     let requests = activity_requests(s);
     if requests.is_empty() {
-        s.activity.cancel();
-        s.activity_items.clear();
+        cancel_activity(s);
         s.revision = s.revision.wrapping_add(1);
         return;
     }

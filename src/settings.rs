@@ -72,19 +72,10 @@ pub(crate) fn path() -> PathBuf {
     base.join("corrodex").join("settings.toml")
 }
 
-/// Whether settings may be read and written: captures (`--snap`, scripts) and tests must stay
-/// deterministic and must never touch the user's file.
+/// Whether settings may be read and written: captures and tests must stay deterministic and must
+/// never touch the user's file.
 pub(crate) fn persistent() -> bool {
-    !cfg!(test) && !capturing()
-}
-
-fn capturing() -> bool {
-    std::env::args().skip(1).any(|arg| {
-        matches!(
-            arg.as_str(),
-            "--snap" | "--tree" | "--script" | "--video" | "--trace" | "--strip"
-        )
-    })
+    !cfg!(test) && !rune::is_headless()
 }
 
 pub(crate) fn load() -> (Settings, Vec<String>) {
@@ -575,14 +566,7 @@ struct Values(BTreeMap<String, Value>);
 impl Values {
     fn take(&mut self, key: &str, want: &str, warnings: &mut Vec<String>) -> Option<Value> {
         let value = self.0.remove(key)?;
-        let matches = match (&value, want) {
-            (Value::Bool(_), "true or false")
-            | (Value::Int(_), "a number")
-            | (Value::Str(_), "a string")
-            | (Value::List(_), "a list") => true,
-            _ => false,
-        };
-        if !matches {
+        if value.kind() != want {
             warnings.push(format!(
                 "settings.toml: {key} should be {want}, not {}.",
                 value.kind()

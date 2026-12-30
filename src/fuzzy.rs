@@ -4,6 +4,7 @@
 /// better matches: adjacent characters and word starts count most, and shorter names win ties.
 /// `None` when some query character is missing.
 pub fn score(query: &str, name: &str) -> Option<i32> {
+    // The ASCII fast path scores byte slices without allocating lowercased `char`s.
     if query.is_ascii() && name.is_ascii() {
         return ascii_score(query.as_bytes(), name.as_bytes());
     }
