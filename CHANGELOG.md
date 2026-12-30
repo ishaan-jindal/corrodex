@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Rename several selected items with a pattern using `{n}`, `{name}`, and
+  `{ext}` placeholders. The dialog previews old and new names and refuses
+  existing or duplicate targets.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added

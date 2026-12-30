@@ -6,6 +6,7 @@ from both the UI state and the filesystem it changed.
 ## Sub-features
 
 - `files-rename` renames the selected row with F2, the name preselected.
+- `files-batch-rename` renames a multi-selection with a pattern over `{n}`, `{name}`, and `{ext}`.
 - `files-new-folder` creates a folder with `mod+shift+n` and a typed name.
 - `files-delete` deletes the selection after the confirmation dialog (permanent, no
   trash).
@@ -15,6 +16,7 @@ from both the UI state and the filesystem it changed.
 ## How to get to it (user POV)
 
 - Select a row, press F2, edit the name, press Enter (Escape cancels).
+- Select several rows, press F2, type a pattern, press Enter (Escape cancels).
 - Press `mod+shift+n`, type a name, press Enter.
 - Select rows, press Delete, confirm the dialog.
 - Press `mod+c` / `mod+x`, navigate, press `mod+v`.
@@ -35,6 +37,13 @@ Preconditions:
   Run `drive.sh rename.json file-rename --at 1.2`. The tree rows include
   `entry-renamed.txt` and no `entry-beta.txt`, and `file-rename.fixture.txt` has
   `/fixture/renamed.txt` instead of `/fixture/beta.txt`.
+- **Batch rename.** Script `batch-rename.json`:
+  `[{"t":0.1,"key":"entry-beta.txt","type":"tap"},{"t":0.25,"type":"key","name":"Down","shift":true},{"t":0.35,"type":"key","name":"F2"},{"t":0.5,"type":"type","text":"{n}-{name}.{ext}"}]`.
+  Run `drive.sh batch-rename.json file-batch-rename --at 1.2` to capture the preview:
+  `beta.txt` to `1-beta.txt`, `gamma.md` to `2-gamma.md`, and no filesystem
+  changes. Append `{"t":1.1,"type":"key","name":"Enter"}` and run with
+  `--at 1.6` to confirm; `file-batch-rename.fixture.txt` has `1-beta.txt` and
+  `2-gamma.md` instead of `beta.txt` and `gamma.md`.
 - **New folder.** Script:
   `[{"t":0.1,"type":"key","name":"n","cmd":true,"shift":true},{"t":0.25,"type":"type","text":"made"},{"t":0.5,"type":"key","name":"Enter"}]`.
   Run with `--at 0.9`. `file-new-folder.fixture.txt` contains `/fixture/made`.
@@ -77,3 +86,5 @@ Preconditions:
   ~0.3 s is enough, or assert on the refreshed rows.
 - Enter on a file row in the list opens the file with the desktop handler. In scripts,
   Enter is only for prompts and folder rows.
+- The batch rename preview shows invalid names, existing targets, and duplicate
+  targets. The dialog disables Rename and Enter leaves the prompt open.

@@ -13,6 +13,7 @@ use notify::Watcher;
 use crate::fuzzy;
 
 /// One folder item, as the scanner found it.
+#[derive(Clone)]
 pub struct Entry {
     pub name: String,
     pub path: PathBuf,
@@ -616,12 +617,112 @@ pub fn complete_address(typed: &str, base: &Path, home: &Path) -> AddressComplet
     }
 }
 
+pub const BAD_NAME: &str = "Names can't be empty or contain / or \\";
+
 /// A name typed for a new or renamed item, or `None` when it can't be a file name.
 pub fn clean_name(raw: &str) -> Option<String> {
     let name = raw.trim();
     let bad =
         name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\');
     (!bad).then(|| name.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchRenameRow {
+    pub from: PathBuf,
+    pub old_name: String,
+    pub new_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchRenamePlan {
+    pub rows: Vec<BatchRenameRow>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenamePair {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+fn expand_pattern(pattern: &str, index: usize, name: &str, ext: &str) -> String {
+    let mut out = String::new();
+    let mut rest = pattern;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let at = &rest[open..];
+        let replacement = if at.starts_with("{n}") {
+            Some((index.to_string(), "{n}".len()))
+        } else if at.starts_with("{name}") {
+            Some((name.to_owned(), "{name}".len()))
+        } else if at.starts_with("{ext}") {
+            Some((ext.to_owned(), "{ext}".len()))
+        } else {
+            None
+        };
+        match replacement {
+            Some((value, len)) => {
+                out.push_str(&value);
+                rest = &at[len..];
+            }
+            None => {
+                out.push('{');
+                rest = &at[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+pub fn batch_rename_plan(dir: &Path, targets: &[Entry], pattern: &str) -> BatchRenamePlan {
+    let mut rows = Vec::with_capacity(targets.len());
+    for (index, entry) in targets.iter().enumerate() {
+        let (name, ext) = if entry.dir {
+            (entry.name.clone(), String::new())
+        } else {
+            let path = Path::new(&entry.name);
+            (
+                path.file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path.extension()
+                    .map(|ext| ext.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            )
+        };
+        let raw = expand_pattern(pattern, index + 1, &name, &ext);
+        rows.push(BatchRenameRow {
+            from: entry.path.clone(),
+            old_name: entry.name.clone(),
+            new_name: raw.trim().to_owned(),
+        });
+    }
+    let mut error = None;
+    if pattern.trim().is_empty() {
+        error = Some("Enter a pattern".to_owned());
+    } else if rows.iter().any(|row| clean_name(&row.new_name).is_none()) {
+        error = Some(BAD_NAME.to_owned());
+    } else {
+        for (index, row) in rows.iter().enumerate() {
+            if row.new_name == row.old_name {
+                continue;
+            }
+            if exists(&dir.join(&row.new_name)) {
+                error = Some(format!("{} already exists", row.new_name));
+                break;
+            }
+            let duplicate = rows[..index].iter().any(|earlier| {
+                earlier.new_name != earlier.old_name && earlier.new_name == row.new_name
+            });
+            if duplicate {
+                error = Some(format!("{} would be used more than once", row.new_name));
+                break;
+            }
+        }
+    }
+    BatchRenamePlan { rows, error }
 }
 
 /// What a paste does when a destination already exists.
@@ -709,6 +810,9 @@ pub enum Op {
     Rename {
         from: PathBuf,
         to: PathBuf,
+    },
+    BatchRename {
+        renames: Vec<RenamePair>,
     },
     Link {
         from: PathBuf,
@@ -972,6 +1076,7 @@ pub fn run_op_with(op: Op, mut progress: impl FnMut(OpProgress), cancel: &Atomic
                 }
             }
         }
+        Op::BatchRename { renames } => run_batch_rename(renames),
         Op::Link { from, to, kind } => {
             if exists(&to) {
                 failed_op(
@@ -1013,6 +1118,50 @@ pub fn run_op_with(op: Op, mut progress: impl FnMut(OpProgress), cancel: &Atomic
             cut,
             on_conflict,
         } => run_paste(from, dir, cut, on_conflict, &mut progress, cancel),
+    }
+}
+
+fn run_batch_rename(renames: Vec<RenamePair>) -> OpDone {
+    let mut destinations: Vec<PathBuf> = Vec::with_capacity(renames.len());
+    for pair in &renames {
+        if destinations.contains(&pair.to) {
+            return failed_op(
+                false,
+                pair.to.clone(),
+                "duplicate destination".into(),
+                format!("{} would be used more than once", pair.to.display()),
+            );
+        }
+        if exists(&pair.to) {
+            return failed_op(
+                false,
+                pair.to.clone(),
+                "already exists".into(),
+                format!("{} already exists", pair.to.display()),
+            );
+        }
+        destinations.push(pair.to.clone());
+    }
+    let mut select = Vec::with_capacity(renames.len());
+    for pair in renames {
+        match fs::rename(&pair.from, &pair.to) {
+            Ok(()) => select.push(pair.to),
+            Err(e) => {
+                return OpDone {
+                    select,
+                    error: Some(format!("Can't rename {}: {e}", pair.from.display())),
+                    issues: vec![OpIssue {
+                        path: pair.from,
+                        reason: e.to_string(),
+                    }],
+                    ..op_done(false)
+                };
+            }
+        }
+    }
+    OpDone {
+        select,
+        ..op_done(false)
     }
 }
 
@@ -1571,6 +1720,17 @@ mod tests {
         dir
     }
 
+    fn batch_entry(dir: &Path, name: &str, folder: bool) -> Entry {
+        Entry {
+            name: name.to_owned(),
+            path: dir.join(name),
+            dir: folder,
+            size: 0,
+            modified: None,
+            created: None,
+        }
+    }
+
     #[test]
     fn scan_puts_folders_first_and_hides_dotfiles() {
         let dir = temp_tree("scan");
@@ -1981,6 +2141,240 @@ mod tests {
         });
         assert!(done.error.is_some());
         assert!(dir.join("alpha").is_dir());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_plan_expands_the_three_placeholders_in_order() {
+        let dir = fresh_dir("batch-plan");
+        fs::write(dir.join("a.txt"), b"a").unwrap();
+        fs::write(dir.join("b.md"), b"b").unwrap();
+        fs::create_dir(dir.join("docs.v1")).unwrap();
+        fs::write(dir.join("README"), b"r").unwrap();
+        let targets = vec![
+            batch_entry(&dir, "b.md", false),
+            batch_entry(&dir, "a.txt", false),
+            batch_entry(&dir, "docs.v1", true),
+            batch_entry(&dir, "README", false),
+        ];
+
+        let plan = batch_rename_plan(&dir, &targets, "{n}-{name}.{ext}");
+
+        assert!(plan.error.is_none(), "{:?}", plan.error);
+        let rows: Vec<(&str, &str)> = plan
+            .rows
+            .iter()
+            .map(|row| (row.old_name.as_str(), row.new_name.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("b.md", "1-b.md"),
+                ("a.txt", "2-a.txt"),
+                ("docs.v1", "3-docs.v1."),
+                ("README", "4-README."),
+            ]
+        );
+        assert_eq!(plan.rows[0].from, dir.join("b.md"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_plan_scans_once_and_keeps_unknown_placeholders() {
+        let dir = fresh_dir("batch-scan");
+        fs::write(dir.join("{n}.txt"), b"x").unwrap();
+        let targets = vec![batch_entry(&dir, "{n}.txt", false)];
+
+        let plan = batch_rename_plan(&dir, &targets, "{n}-{name}-{ext}-{other}");
+        assert!(plan.error.is_none(), "{:?}", plan.error);
+        assert_eq!(plan.rows[0].new_name, "1-{n}-txt-{other}");
+
+        let plan = batch_rename_plan(&dir, &targets, "{unknown}-{name}");
+        assert!(plan.error.is_none(), "{:?}", plan.error);
+        assert_eq!(plan.rows[0].new_name, "{unknown}-{n}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_plan_allows_unchanged_rows() {
+        let dir = fresh_dir("batch-unchanged");
+        fs::create_dir(dir.join("docs")).unwrap();
+        fs::write(dir.join("a.txt"), b"a").unwrap();
+        let targets = vec![
+            batch_entry(&dir, "docs", true),
+            batch_entry(&dir, "a.txt", false),
+        ];
+
+        let plan = batch_rename_plan(&dir, &targets, "{name}");
+
+        assert!(plan.error.is_none(), "{:?}", plan.error);
+        let names: Vec<&str> = plan.rows.iter().map(|row| row.new_name.as_str()).collect();
+        assert_eq!(names, ["docs", "a"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_plan_reports_empty_and_bad_patterns_while_keeping_rows() {
+        let dir = fresh_dir("batch-empty");
+        let targets = vec![
+            batch_entry(&dir, "a.txt", false),
+            batch_entry(&dir, "b.txt", false),
+        ];
+
+        let plan = batch_rename_plan(&dir, &targets, "   ");
+        assert_eq!(plan.error.as_deref(), Some("Enter a pattern"));
+        assert_eq!(plan.rows.len(), 2);
+        assert_eq!(plan.rows[0].old_name, "a.txt");
+        assert_eq!(plan.rows[1].old_name, "b.txt");
+        assert_eq!(plan.rows[0].new_name, "");
+
+        let plan = batch_rename_plan(&dir, &targets, "sub/{name}");
+        assert_eq!(plan.error.as_deref(), Some(BAD_NAME));
+        assert_eq!(plan.rows[0].new_name, "sub/a");
+        assert_eq!(plan.rows[1].new_name, "sub/b");
+
+        let plan = batch_rename_plan(&dir, &targets, " {name} ");
+        assert!(plan.error.is_none(), "{:?}", plan.error);
+        assert_eq!(plan.rows[0].new_name, "a");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_plan_refuses_an_existing_target() {
+        let dir = fresh_dir("batch-exists");
+        fs::write(dir.join("a.txt"), b"a").unwrap();
+        fs::write(dir.join("b.txt"), b"existing").unwrap();
+        let targets = vec![batch_entry(&dir, "a.txt", false)];
+
+        let plan = batch_rename_plan(&dir, &targets, "b.txt");
+
+        assert!(
+            plan.error
+                .as_deref()
+                .is_some_and(|error| error.contains("already exists")),
+            "{:?}",
+            plan.error
+        );
+        assert_eq!(plan.rows[0].new_name, "b.txt");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_plan_refuses_duplicate_generated_names() {
+        let dir = fresh_dir("batch-duplicate");
+        let targets = vec![
+            batch_entry(&dir, "a.txt", false),
+            batch_entry(&dir, "b.txt", false),
+        ];
+
+        let plan = batch_rename_plan(&dir, &targets, "same.txt");
+
+        assert!(
+            plan.error
+                .as_deref()
+                .is_some_and(|error| error.contains("more than once")),
+            "{:?}",
+            plan.error
+        );
+        let names: Vec<&str> = plan.rows.iter().map(|row| row.new_name.as_str()).collect();
+        assert_eq!(names, ["same.txt", "same.txt"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_op_renames_every_pair_and_selects_the_new_paths() {
+        let dir = fresh_dir("batch-op");
+        fs::write(dir.join("a.txt"), b"a").unwrap();
+        fs::write(dir.join("b.txt"), b"b").unwrap();
+
+        let done = run_op(Op::BatchRename {
+            renames: vec![
+                RenamePair {
+                    from: dir.join("a.txt"),
+                    to: dir.join("1-a.txt"),
+                },
+                RenamePair {
+                    from: dir.join("b.txt"),
+                    to: dir.join("2-b.txt"),
+                },
+            ],
+        });
+
+        assert!(done.error.is_none(), "{:?}", done.error);
+        assert!(done.issues.is_empty());
+        assert_eq!(done.select, vec![dir.join("1-a.txt"), dir.join("2-b.txt")]);
+        assert!(!dir.join("a.txt").exists() && !dir.join("b.txt").exists());
+        assert_eq!(fs::read(dir.join("1-a.txt")).unwrap(), b"a");
+        assert_eq!(fs::read(dir.join("2-b.txt")).unwrap(), b"b");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_op_refuses_conflicts_before_touching_any_file() {
+        let dir = fresh_dir("batch-op-conflict");
+        fs::write(dir.join("a.txt"), b"a").unwrap();
+        fs::write(dir.join("b.txt"), b"b").unwrap();
+        fs::write(dir.join("taken.txt"), b"keep").unwrap();
+
+        let done = run_op(Op::BatchRename {
+            renames: vec![
+                RenamePair {
+                    from: dir.join("a.txt"),
+                    to: dir.join("fresh.txt"),
+                },
+                RenamePair {
+                    from: dir.join("b.txt"),
+                    to: dir.join("taken.txt"),
+                },
+            ],
+        });
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("already exists")),
+            "{:?}",
+            done.error
+        );
+        assert_eq!(done.select, Vec::<PathBuf>::new());
+        assert_eq!(
+            done.issues,
+            vec![OpIssue {
+                path: dir.join("taken.txt"),
+                reason: "already exists".into(),
+            }]
+        );
+        assert!(dir.join("a.txt").is_file() && !dir.join("fresh.txt").exists());
+        assert_eq!(fs::read(dir.join("b.txt")).unwrap(), b"b");
+        assert_eq!(fs::read(dir.join("taken.txt")).unwrap(), b"keep");
+
+        let done = run_op(Op::BatchRename {
+            renames: vec![
+                RenamePair {
+                    from: dir.join("a.txt"),
+                    to: dir.join("same.txt"),
+                },
+                RenamePair {
+                    from: dir.join("b.txt"),
+                    to: dir.join("same.txt"),
+                },
+            ],
+        });
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("more than once")),
+            "{:?}",
+            done.error
+        );
+        assert_eq!(
+            done.issues,
+            vec![OpIssue {
+                path: dir.join("same.txt"),
+                reason: "duplicate destination".into(),
+            }]
+        );
+        assert!(dir.join("a.txt").is_file() && dir.join("b.txt").is_file());
+        assert!(!dir.join("same.txt").exists());
         fs::remove_dir_all(dir).unwrap();
     }
 

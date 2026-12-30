@@ -198,6 +198,10 @@ pub(crate) struct SettingsView {
 pub(crate) enum Prompt {
     NewFolder(TextEdit),
     Rename(TextEdit),
+    BatchRename {
+        edit: TextEdit,
+        targets: Vec<Entry>,
+    },
     Link {
         kind: LinkKind,
         source: PathBuf,

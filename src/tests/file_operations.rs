@@ -1,5 +1,15 @@
 use super::*;
 
+fn batch_fixture(tag: &str, names: &[&str]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("corrodex-batch-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in names {
+        std::fs::write(dir.join(name), name.as_bytes()).unwrap();
+    }
+    dir
+}
+
 #[test]
 fn a_multi_selection_copies_and_deletes_together() {
     let dir = PathBuf::from("/corrodex/a");
@@ -51,6 +61,218 @@ fn f2_prefills_the_rename_prompt_with_the_selected_name() {
 
     press(&mut rt, Key::Escape);
     assert!(rt.state.prompt.is_none());
+}
+
+#[test]
+fn f2_with_a_multi_selection_opens_batch_rename_in_row_order() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut state = fnav(
+        dir.clone(),
+        vec![
+            entry(&dir, "a.txt"),
+            entry(&dir, "b.txt"),
+            entry(&dir, "c.txt"),
+        ],
+    );
+    state
+        .selected
+        .replace(vec![dir.join("c.txt"), dir.join("a.txt")]);
+    let mut rt = runtime(state);
+
+    press(&mut rt, Key::Function(2));
+    let prompt = rt.state.prompt.as_ref().expect("a batch rename prompt");
+    let Prompt::BatchRename { edit, targets } = prompt else {
+        panic!("a batch rename prompt")
+    };
+    assert!(edit.text.is_empty());
+    assert!(edit.focused);
+    let names: Vec<&str> = targets.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["a.txt", "c.txt"]);
+    assert_eq!(targets[0].path, dir.join("a.txt"));
+    assert_eq!(targets[1].path, dir.join("c.txt"));
+}
+
+#[test]
+fn batch_rename_preview_shows_old_and_new_names_and_updates_with_the_pattern() {
+    let dir = batch_fixture("preview", &["a.txt", "b.txt"]);
+    let mut state = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    state
+        .selected
+        .replace(vec![dir.join("a.txt"), dir.join("b.txt")]);
+    let mut rt = runtime(state);
+    press(&mut rt, Key::Function(2));
+    rt.settle_all();
+    rt.frame(0.0);
+
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|text| text == "Batch rename"), "{shown:?}");
+    assert!(
+        shown
+            .iter()
+            .any(|text| text.contains("{n}") && text.contains("{name}") && text.contains("{ext}")),
+        "placeholder hint: {shown:?}"
+    );
+    assert!(
+        texts_under(&rt, "batch-rename-error")
+            .iter()
+            .any(|text| text == "Enter a pattern"),
+        "{:?}",
+        texts_under(&rt, "batch-rename-error")
+    );
+    assert!(a11y_disabled(&rt, "batch-rename-confirm"));
+
+    rt.update(|s, _| {
+        if let Some(Prompt::BatchRename { edit, .. }) = s.prompt.as_mut() {
+            edit.text = "{n}-{name}.{ext}".into();
+        }
+    });
+    rt.frame(0.0);
+    let preview = texts_under(&rt, "batch-rename-preview");
+    for expected in ["a.txt", "b.txt", "1-a.txt", "2-b.txt", "→"] {
+        assert!(
+            preview.iter().any(|text| text == expected),
+            "{expected}: {preview:?}"
+        );
+    }
+    assert!(!a11y_disabled(&rt, "batch-rename-confirm"));
+
+    rt.update(|s, _| {
+        if let Some(Prompt::BatchRename { edit, .. }) = s.prompt.as_mut() {
+            edit.text = "x-{name}".into();
+        }
+    });
+    rt.frame(0.0);
+    let preview = texts_under(&rt, "batch-rename-preview");
+    assert!(preview.iter().any(|text| text == "x-a"), "{preview:?}");
+    assert!(preview.iter().any(|text| text == "x-b"), "{preview:?}");
+    assert!(!preview.iter().any(|text| text == "1-a.txt"), "{preview:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn batch_rename_prompt_fits_the_minimum_window() {
+    let dir = batch_fixture("fit", &["a.txt", "b.txt", "taken.txt", "2.txt"]);
+    let mut state = fnav(
+        dir.clone(),
+        vec![
+            entry(&dir, "a.txt"),
+            entry(&dir, "b.txt"),
+            entry(&dir, "taken.txt"),
+        ],
+    );
+    state.selected.replace(vec![
+        dir.join("a.txt"),
+        dir.join("b.txt"),
+        dir.join("taken.txt"),
+    ]);
+    let mut rt = runtime_at(state, (520.0, 400.0));
+    press(&mut rt, Key::Function(2));
+    rt.update(|s, _| {
+        if let Some(Prompt::BatchRename { edit, .. }) = s.prompt.as_mut() {
+            edit.text = "{n}.txt".into();
+        }
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+
+    assert!(rt.find("batch-rename-pattern").is_some());
+    assert!(rt.find("batch-rename-confirm").is_some());
+    assert!(a11y_disabled(&rt, "batch-rename-confirm"));
+    assert_inside(&rt, 520.0, 400.0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn batch_rename_refuses_an_existing_target_and_submit_starts_nothing() {
+    let dir = batch_fixture("exists", &["a.txt", "b.txt", "2.txt"]);
+    let mut state = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    state
+        .selected
+        .replace(vec![dir.join("a.txt"), dir.join("b.txt")]);
+    let mut rt = runtime(state);
+    press(&mut rt, Key::Function(2));
+    rt.update(|s, _| {
+        if let Some(Prompt::BatchRename { edit, .. }) = s.prompt.as_mut() {
+            edit.text = "{n}.txt".into();
+        }
+    });
+    rt.frame(0.0);
+
+    let error = texts_under(&rt, "batch-rename-error");
+    assert!(
+        error
+            .iter()
+            .any(|text| text.contains("2.txt") && text.contains("already exists")),
+        "{error:?}"
+    );
+    assert!(a11y_disabled(&rt, "batch-rename-confirm"));
+
+    press(&mut rt, Key::Enter);
+    assert!(!rt.state.op_pending);
+    let prompt = rt.state.prompt.as_ref().expect("the prompt stays open");
+    let Prompt::BatchRename { edit, targets } = prompt else {
+        panic!("the prompt stays open")
+    };
+    assert_eq!(edit.text, "{n}.txt");
+    assert_eq!(targets.len(), 2);
+    assert!(dir.join("a.txt").is_file());
+    assert!(dir.join("b.txt").is_file());
+    assert!(!dir.join("1.txt").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn batch_rename_valid_submit_starts_the_operation_and_clears_the_clip() {
+    let dir = PathBuf::from("/corrodex/a");
+    let mut s = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    s.selected
+        .replace(vec![dir.join("a.txt"), dir.join("b.txt")]);
+    s.clip = Some(Clip {
+        paths: vec![dir.join("a.txt")],
+        cut: false,
+    });
+    rename_selected(&mut s);
+    let Prompt::BatchRename { edit, .. } = s.prompt.as_mut().expect("a batch rename prompt") else {
+        panic!("a batch rename prompt")
+    };
+    edit.text = "{n}-{name}.{ext}".into();
+    submit_prompt(&mut s);
+
+    assert!(s.prompt.is_none());
+    assert!(s.clip.is_none());
+    assert!(s.op_pending);
+    assert!(s.op_cancel.is_some());
+}
+
+#[test]
+fn batch_rename_submit_with_no_changes_closes_without_starting_an_operation() {
+    let dir = batch_fixture("unchanged", &["a.txt", "b.txt"]);
+    let mut s = fnav(
+        dir.clone(),
+        vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+    );
+    s.selected
+        .replace(vec![dir.join("a.txt"), dir.join("b.txt")]);
+    rename_selected(&mut s);
+    let Prompt::BatchRename { edit, .. } = s.prompt.as_mut().expect("a batch rename prompt") else {
+        panic!("a batch rename prompt")
+    };
+    edit.text = "{name}.{ext}".into();
+    submit_prompt(&mut s);
+
+    assert!(s.prompt.is_none());
+    assert!(!s.op_pending);
+    assert!(dir.join("a.txt").is_file() && dir.join("b.txt").is_file());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -521,6 +743,14 @@ fn each_prompt_shows_its_own_title_and_actions() {
     let cases = [
         (Prompt::NewFolder(name("")), "New folder", "Create"),
         (Prompt::Rename(name("a.txt")), "Rename", "Rename"),
+        (
+            Prompt::BatchRename {
+                edit: name(""),
+                targets: vec![entry(&dir, "a.txt"), entry(&dir, "b.txt")],
+            },
+            "Batch rename",
+            "Rename",
+        ),
         (
             Prompt::Link {
                 kind: LinkKind::Symbolic,
