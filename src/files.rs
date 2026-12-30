@@ -34,9 +34,7 @@ fn entry(path: PathBuf, name: String, meta: Option<fs::Metadata>) -> Entry {
     }
 }
 
-/// Reads metadata for a directory entry, following symlinks so a linked folder still counts as
-/// one.
-fn linked_metadata(item: &fs::DirEntry, path: &Path) -> Option<fs::Metadata> {
+fn metadata_following_symlinks(item: &fs::DirEntry, path: &Path) -> Option<fs::Metadata> {
     match item.file_type() {
         Ok(kind) if kind.is_symlink() => fs::metadata(path).ok(),
         Ok(_) => item.metadata().ok(),
@@ -47,7 +45,6 @@ fn linked_metadata(item: &fs::DirEntry, path: &Path) -> Option<fs::Metadata> {
 /// Natural, case-insensitive name order: `file2` before `file10`, `alpha` before `Beta`.
 /// Digit runs compare as numbers, everything else lowercased.
 pub fn name_cmp(a: &str, b: &str) -> Ordering {
-    // The ASCII fast path avoids two lowercased `Vec<char>` allocations per comparison.
     if a.is_ascii() && b.is_ascii() {
         return ascii_name_cmp(a.as_bytes(), b.as_bytes());
     }
@@ -280,7 +277,7 @@ pub fn scan_sorted(dir: PathBuf, show_hidden: bool, sort: &Sort) -> Listing {
                     continue;
                 }
                 let path = item.path();
-                let meta = linked_metadata(&item, &path);
+                let meta = metadata_following_symlinks(&item, &path);
                 entries.push(entry(path, name, meta));
             }
         }
@@ -595,7 +592,7 @@ pub fn complete_address(typed: &str, base: &Path, home: &Path) -> AddressComplet
                 continue;
             };
             let path = item.path();
-            let meta = linked_metadata(&item, &path);
+            let meta = metadata_following_symlinks(&item, &path);
             scored.push((
                 score,
                 AddressCandidate {
@@ -1259,50 +1256,7 @@ fn paste_one(
             }
             Conflict::Skip => return Ok(Pasting::Skipped),
             Conflict::Overwrite => {
-                // Hold the old item aside until its replacement lands: a failed paste must not
-                // lose it. The aside name is a free sibling, so the rename can't clobber anything.
-                let aside = free_name(&to, from.is_dir());
-                fs::rename(&to, &aside).map_err(|e| OpError {
-                    issue: OpIssue {
-                        path: to.clone(),
-                        reason: e.to_string(),
-                    },
-                    message: format!("Can't replace {}: {e}", to.display()),
-                })?;
-                return match paste(from, &to, cut, measure, progress, cancel) {
-                    Ok(Flow::Done) => {
-                        let _ = remove(&aside);
-                        Ok(Pasting::Pasted(to))
-                    }
-                    Ok(Flow::Cancelled) => {
-                        if fs::rename(&aside, &to).is_err() {
-                            return Err(OpError {
-                                issue: OpIssue {
-                                    path: aside.clone(),
-                                    reason: "couldn't restore the old item".into(),
-                                },
-                                message: format!(
-                                    "Operation cancelled; the old item is at {}",
-                                    aside.display()
-                                ),
-                            });
-                        }
-                        Ok(Pasting::Cancelled)
-                    }
-                    Err(err) => {
-                        if fs::rename(&aside, &to).is_err() {
-                            return Err(OpError {
-                                message: format!(
-                                    "{}; the old item is at {}",
-                                    err.message,
-                                    aside.display()
-                                ),
-                                issue: err.issue,
-                            });
-                        }
-                        Err(err)
-                    }
-                };
+                return replace_existing(from, &to, cut, measure, progress, cancel);
             }
             Conflict::KeepBoth => free_name(&to, from.is_dir()),
         }
@@ -1312,6 +1266,54 @@ fn paste_one(
     match paste(from, &to, cut, measure, progress, cancel)? {
         Flow::Done => Ok(Pasting::Pasted(to)),
         Flow::Cancelled => Ok(Pasting::Cancelled),
+    }
+}
+
+fn replace_existing(
+    from: &Path,
+    to: &Path,
+    cut: bool,
+    measure: Measure,
+    progress: &mut Reporter<'_>,
+    cancel: &AtomicBool,
+) -> Result<Pasting, OpError> {
+    let aside = free_name(to, from.is_dir());
+    fs::rename(to, &aside).map_err(|e| OpError {
+        issue: OpIssue {
+            path: to.to_path_buf(),
+            reason: e.to_string(),
+        },
+        message: format!("Can't replace {}: {e}", to.display()),
+    })?;
+    match paste(from, to, cut, measure, progress, cancel) {
+        Ok(Flow::Done) => {
+            let _ = remove(&aside);
+            Ok(Pasting::Pasted(to.to_path_buf()))
+        }
+        Ok(Flow::Cancelled) => {
+            if fs::rename(&aside, to).is_err() {
+                return Err(OpError {
+                    issue: OpIssue {
+                        path: aside.clone(),
+                        reason: "couldn't restore the old item".into(),
+                    },
+                    message: format!(
+                        "Operation cancelled; the old item is at {}",
+                        aside.display()
+                    ),
+                });
+            }
+            Ok(Pasting::Cancelled)
+        }
+        Err(err) => {
+            if fs::rename(&aside, to).is_err() {
+                return Err(OpError {
+                    message: format!("{}; the old item is at {}", err.message, aside.display()),
+                    issue: err.issue,
+                });
+            }
+            Err(err)
+        }
     }
 }
 

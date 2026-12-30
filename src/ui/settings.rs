@@ -1,6 +1,3 @@
-//! The settings dialog: general preferences and the keybinding editor, as two pages of one
-//! modal. Changes apply as they are made; there is no Save.
-
 use rune::tok;
 use rune::{El, ScrollSpec, Transition, col, el, icon, row, text};
 

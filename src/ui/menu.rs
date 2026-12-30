@@ -1,5 +1,3 @@
-//! The context menu, its pointer anchor, and the click-away scrim.
-
 use std::path::{Path, PathBuf};
 
 use rune::{
@@ -380,7 +378,6 @@ fn menu_panel(
         .transition(transition)
 }
 
-/// The keymap's label for an action as a menu shortcut, when it is bound.
 fn shortcut(s: &Fnav, action: Action) -> Option<String> {
     let label = s.keymap.label(action);
     (!label.is_empty()).then_some(label)

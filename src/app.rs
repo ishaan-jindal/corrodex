@@ -123,7 +123,6 @@ impl Selection {
         self.lead = Some(path.to_path_buf());
     }
 
-    /// Replaces the set with `paths` and puts the anchor and lead at its ends.
     pub(crate) fn replace(&mut self, paths: Vec<PathBuf>) {
         self.paths = paths;
         self.anchor = self.paths.first().cloned();
@@ -646,8 +645,6 @@ fn rewatch(s: &mut Fnav) {
     let Some(waker) = s.waker.clone() else { return };
     s.watch = files::watch(s.dir.clone(), move || waker()).ok();
 }
-
-// ── Sorting ─────────────────────────────────────────────────────────────────────────────────
 
 fn row_sort_size(entry: &Entry, sizes: &HashMap<PathBuf, SizeState>) -> u64 {
     if entry.dir {

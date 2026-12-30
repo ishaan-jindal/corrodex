@@ -741,8 +741,6 @@ pub(crate) fn copy_current_path(s: &Fnav, tx: &mut Tx) {
     tx.copy(s.dir.display().to_string());
 }
 
-// ── Prompts ───────────────────────────────────────────────────────────────────────────────────
-
 const BAD_NAME: &str = "Names can't be empty or contain / or \\";
 
 fn clean_prompt_name(s: &mut Fnav, raw: &str) -> Option<String> {

@@ -1,5 +1,3 @@
-//! The sidebar: Recent/Frequent page switches, places, and pinned folders.
-
 use std::path::PathBuf;
 
 use rune::{Color, El, Icon, PointerPress, ScrollSpec, Tx, col, icon, row, text};

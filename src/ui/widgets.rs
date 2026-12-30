@@ -1,5 +1,3 @@
-//! Small controls shared by more than one surface.
-
 use rune::{Color, El, Icon, Transition, Tx, el, icon, row, text};
 
 use crate::app::Fnav;
