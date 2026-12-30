@@ -17,19 +17,14 @@ use crate::opener::{self, DesktopApp, OpenTargets};
 use crate::ui::icons;
 use crate::ui::theme::{
     BUTTON, CANCEL_BORDER, DIALOG_BODY, DIALOG_TITLE, FIELD_BG, FIELD_BORDER, MENU_BG, MENU_BORDER,
-    META, SECONDARY, TEXT, TRACK_OFF, TRACK_ON, Width,
+    META, SECONDARY, TEXT, Width, theme,
 };
+use crate::ui::widgets::{scrim, toggle};
 
 /// The dimming layer, a sibling of the sheet so the two fades don't multiply.
 pub(crate) fn prompt_scrim(s: &Fnav) -> Option<El> {
     s.prompt.as_ref()?;
-    Some(
-        el().key("scrim")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .fill(Color::BLACK.alpha(0.55))
-            .a11y_hidden()
-            .transition(Transition::opacity()),
-    )
+    Some(scrim("scrim"))
 }
 
 pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
@@ -120,24 +115,15 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
             sheet = sheet.child(op_log_body(s));
         }
         Prompt::NewFolder(edit) | Prompt::Rename(edit) | Prompt::Link { edit, .. } => {
-            sheet = sheet.child(
-                text_input(edit, DIALOG_BODY)
-                    .key("prompt-input")
-                    .single_line()
-                    .w_full()
-                    .h(36.0)
-                    .mt(8.0)
-                    .padding(10.0)
-                    .radius(8.0)
-                    .fill(FIELD_BG)
-                    .border(1.0, FIELD_BORDER)
-                    .color(TEXT)
-                    .label("Name")
-                    .help("Name")
-                    .placeholder("Name", SECONDARY)
-                    .on_edit(prompt_edit)
-                    .on_submit(|s: &mut Fnav, _| submit_prompt(s)),
-            );
+            sheet = sheet.child(dialog_input(
+                edit,
+                "prompt-input",
+                "Name",
+                "Name",
+                "Name",
+                8.0,
+                submit_prompt,
+            ));
         }
         Prompt::OpenWith {
             path,
@@ -217,24 +203,15 @@ fn open_with_body(path: &PathBuf, targets: &OpenTargets, edit: &TextEdit, rememb
                 .mt(4.0),
         )
         .child(list)
-        .child(
-            text_input(edit, DIALOG_BODY)
-                .key("open-command")
-                .single_line()
-                .w_full()
-                .h(36.0)
-                .mt(12.0)
-                .padding(10.0)
-                .radius(8.0)
-                .fill(FIELD_BG)
-                .border(1.0, FIELD_BORDER)
-                .color(TEXT)
-                .label("Command")
-                .help("Command to run with the file; %f is the file path")
-                .placeholder("Command (use %f for the file)", SECONDARY)
-                .on_edit(prompt_edit)
-                .on_submit(|s: &mut Fnav, _| run_open_command(s)),
-        )
+        .child(dialog_input(
+            edit,
+            "open-command",
+            "Command",
+            "Command to run with the file; %f is the file path",
+            "Command (use %f for the file)",
+            12.0,
+            run_open_command,
+        ))
         .child(
             text("Use %f for the file path")
                 .font(META)
@@ -266,8 +243,8 @@ fn open_app_row(app: &DesktopApp, targets: &OpenTargets) -> El {
         .radius(8.0)
         .center_y()
         .fill(Color::TRANSPARENT)
-        .hover(oklch(1.0, 0.0, 0.0).alpha(0.04))
-        .press(oklch(1.0, 0.0, 0.0).alpha(0.07))
+        .hover(theme().hover)
+        .press(theme().press)
         .press_scale(0.98)
         .role("button")
         .label(app.name.clone())
@@ -305,8 +282,8 @@ fn open_app_row(app: &DesktopApp, targets: &OpenTargets) -> El {
                 .px(8.0)
                 .radius(6.0)
                 .center()
-                .hover(oklch(1.0, 0.0, 0.0).alpha(0.04))
-                .press(oklch(1.0, 0.0, 0.0).alpha(0.07))
+                .hover(theme().hover)
+                .press(theme().press)
                 .press_scale(0.97)
                 .role("button")
                 .label("Set default")
@@ -319,29 +296,12 @@ fn open_app_row(app: &DesktopApp, targets: &OpenTargets) -> El {
 }
 
 fn open_remember_row(label: &str, remember: bool) -> El {
-    let mut track = row()
-        .key("open-remember")
-        .w(38.0)
-        .h(22.0)
-        .radius(11.0)
-        .padding(3.0)
-        .center_y()
-        .fill(if remember { TRACK_ON } else { TRACK_OFF })
-        .press_scale(0.96)
-        .role("switch")
-        .label(label.to_owned())
-        .help(label.to_owned())
-        .checked(remember)
-        .on_press(|s: &mut Fnav| toggle_open_remember(s));
-    if remember {
-        track = track.justify_end();
-    }
     row()
         .w_full()
         .mt(12.0)
         .gap(10.0)
         .center_y()
-        .child(track.child(el().size(16.0, 16.0).radius(8.0).fill(TEXT)))
+        .child(toggle(label.to_owned(), remember, toggle_open_remember).key("open-remember"))
         .child(
             text(label.to_owned())
                 .font(DIALOG_BODY)
@@ -371,6 +331,33 @@ fn run_command_button(enabled: bool) -> El {
     } else {
         button.disabled(true).dim(0.45)
     }
+}
+
+fn dialog_input(
+    edit: &TextEdit,
+    key: &'static str,
+    label: &'static str,
+    help: &'static str,
+    placeholder: &'static str,
+    mt: f32,
+    submit: fn(&mut Fnav),
+) -> El {
+    text_input(edit, DIALOG_BODY)
+        .key(key)
+        .single_line()
+        .w_full()
+        .h(36.0)
+        .mt(mt)
+        .padding(10.0)
+        .radius(8.0)
+        .fill(FIELD_BG)
+        .border(1.0, FIELD_BORDER)
+        .color(TEXT)
+        .label(label)
+        .help(help)
+        .placeholder(placeholder, SECONDARY)
+        .on_edit(prompt_edit)
+        .on_submit(move |s: &mut Fnav, _| submit(s))
 }
 
 fn prompt_edit(s: &mut Fnav) -> &mut TextEdit {
@@ -465,8 +452,8 @@ fn dialog_outline_button(label: &'static str) -> El {
         .radius(8.0)
         .center()
         .border(1.0, CANCEL_BORDER)
-        .hover(oklch(1.0, 0.0, 0.0).alpha(0.04))
-        .press(oklch(1.0, 0.0, 0.0).alpha(0.07))
+        .hover(theme().hover)
+        .press(theme().press)
         .press_scale(0.97)
         .role("button")
         .label(label)
@@ -509,20 +496,8 @@ fn confirm_button(confirm: &'static str, delete: bool) -> El {
 }
 
 fn choice_button(label: &'static str, conflict: Conflict) -> El {
-    el().h(36.0)
-        .px(16.0)
-        .radius(8.0)
-        .center()
-        .border(1.0, CANCEL_BORDER)
-        .hover(oklch(1.0, 0.0, 0.0).alpha(0.04))
-        .press(oklch(1.0, 0.0, 0.0).alpha(0.07))
-        .press_scale(0.97)
-        .role("button")
-        .label(label)
-        .help(label)
-        .child(text(label).font(BUTTON).color(TEXT))
-        .on_press(move |s: &mut Fnav| {
-            s.prompt = None;
-            paste_with(s, conflict);
-        })
+    dialog_outline_button(label).on_press(move |s: &mut Fnav| {
+        s.prompt = None;
+        paste_with(s, conflict);
+    })
 }

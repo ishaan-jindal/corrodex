@@ -2,7 +2,7 @@
 //! modal. Changes apply as they are made; there is no Save.
 
 use rune::tok;
-use rune::{Color, El, ScrollSpec, Transition, col, el, icon, row, text};
+use rune::{El, ScrollSpec, Transition, col, el, icon, row, text};
 
 use crate::actions::toggle_hidden;
 use crate::actions::{begin_capture, reset_action, reset_scale, scale_by, unbind_action};
@@ -11,21 +11,17 @@ use crate::files::{SortDir, SortKey};
 use crate::keymap::Action;
 use crate::ui::icons;
 use crate::ui::theme::{
-    DIALOG_BODY, DIALOG_TITLE, FIELD_BORDER, MENU_BG, MENU_BORDER, META, MUTED, SECONDARY,
-    SEPARATOR, TEXT, WARNING, theme,
+    DIALOG_BODY, DIALOG_TITLE, FIELD_BORDER, MENU_BG, MENU_BORDER, META, MUTED, SECONDARY, TEXT,
+    WARNING, theme,
 };
-use crate::ui::widgets::{icon_button, keycap, outline_button, segmented, text_button, toggle};
+use crate::ui::widgets::{
+    icon_button, keycap, outline_button, rule, scrim, segmented, text_button, toggle,
+};
 
 /// The dimming layer, a sibling of the sheet so the two fades don't multiply.
 pub(crate) fn settings_scrim(s: &Fnav) -> Option<El> {
     s.settings.as_ref()?;
-    Some(
-        el().key("settings-scrim")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .fill(Color::BLACK.alpha(0.55))
-            .a11y_hidden()
-            .transition(Transition::opacity()),
-    )
+    Some(scrim("settings-scrim"))
 }
 
 pub(crate) fn settings_sheet(s: &Fnav) -> Option<El> {
@@ -177,32 +173,16 @@ fn general(s: &Fnav) -> El {
 
 fn sort_row(s: &Fnav) -> El {
     let open = s.settings.as_ref().is_some_and(|view| view.sort_open);
-    let mut block = col().w_full().child(
-        row()
-            .w_full()
-            .min_h(58.0)
-            .px(20.0)
-            .py(10.0)
-            .center_y()
-            .child(
-                text("Sort by")
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .font(DIALOG_BODY)
-                    .color(TEXT),
-            )
-            .child(
-                row()
-                    .gap(12.0)
-                    .center_y()
-                    .child(sort_select(s.sort.key, open))
-                    .child(segmented(
-                        if s.sort.dir == SortDir::Asc { 0 } else { 1 },
-                        &["Asc", "Desc"],
-                        set_sort_dir,
-                    )),
-            ),
-    );
+    let control = row()
+        .gap(12.0)
+        .center_y()
+        .child(sort_select(s.sort.key, open))
+        .child(segmented(
+            if s.sort.dir == SortDir::Asc { 0 } else { 1 },
+            &["Asc", "Desc"],
+            set_sort_dir,
+        ));
+    let mut block = col().w_full().child(setting_row("Sort by", control));
     if open {
         for key in [
             SortKey::Name,
@@ -412,14 +392,6 @@ fn setting_row(label: &'static str, control: El) -> El {
                 .color(TEXT),
         )
         .child(control)
-}
-
-fn rule() -> El {
-    row()
-        .w_full()
-        .px(20.0)
-        .shrink()
-        .child(el().grow(1.0).h(1.0).fill(SEPARATOR))
 }
 
 fn title(label: &str) -> String {

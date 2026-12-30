@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rune::{El, Span, el, icon, oklch, rich, row, text};
+use rune::{El, Span, el, icon, rich, row, text};
 
 use crate::actions::{
     copy_selected, delete_selected, is_pinned, open_op_log, pin_selected, rename_selected,
@@ -13,7 +13,7 @@ use crate::keymap::Action;
 use crate::navigation::Page;
 use crate::ui::icons;
 use crate::ui::list::human_size;
-use crate::ui::theme::{CANCEL_BORDER, META, MUTED, SECONDARY, STATUS_HEIGHT, TEXT, Width};
+use crate::ui::theme::{CANCEL_BORDER, META, MUTED, SECONDARY, STATUS_HEIGHT, TEXT, Width, theme};
 use crate::ui::widgets::{clipboard_pill, icon_button, shortcut_help};
 
 pub(crate) fn status_bar(s: &Fnav, width: Width) -> El {
@@ -74,8 +74,8 @@ fn cancel_button(s: &Fnav) -> El {
         .radius(7.0)
         .center()
         .border(1.0, CANCEL_BORDER)
-        .hover(oklch(1.0, 0.0, 0.0).alpha(0.04))
-        .press(oklch(1.0, 0.0, 0.0).alpha(0.07))
+        .hover(theme().hover)
+        .press(theme().press)
         .press_scale(0.97)
         .role("button")
         .label(label)
@@ -209,9 +209,6 @@ fn page_hint(s: &Fnav) -> El {
 
 fn actions(s: &Fnav) -> El {
     let mut actions = row().key("status-actions").gap(8.0).center_y();
-    if s.op_pending {
-        return actions;
-    }
     let Some(entry) = s.selected_entry() else {
         return actions;
     };

@@ -1,6 +1,6 @@
 //! The context menu, its pointer anchor, and the click-away scrim.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rune::{
     Align, Color, El, Icon, PointerPress, Side, Transition, Tx, Vec2, col, el, icon, row, text,
@@ -20,14 +20,10 @@ use crate::ui::theme::{
     FIELD_BORDER, MENU, MENU_BG, MENU_BORDER, MENU_HOVER, MENU_ICON, MUTED, SHORTCUT, TEXT, theme,
 };
 
-/// Open the menu for a secondary press that no row or control claimed.
-pub(crate) fn open_background(s: &mut Fnav, p: PointerPress, tx: &mut Tx) {
-    if s.page != Page::Folder {
-        return;
-    }
+fn open_at(s: &mut Fnav, target: Option<PathBuf>, pinned: bool, p: PointerPress, tx: &mut Tx) {
     s.menu = Some(Menu {
-        target: None,
-        pinned: false,
+        target,
+        pinned,
         submenu: MenuSubmenu::None,
         x: p.x,
         y: p.y,
@@ -35,16 +31,21 @@ pub(crate) fn open_background(s: &mut Fnav, p: PointerPress, tx: &mut Tx) {
     tx.instant();
 }
 
+/// Open the menu for a secondary press that no row or control claimed.
+pub(crate) fn open_background(s: &mut Fnav, p: PointerPress, tx: &mut Tx) {
+    if s.page != Page::Folder {
+        return;
+    }
+    open_at(s, None, false, p, tx);
+}
+
 /// Open the menu for a pinned sidebar row: it offers only unpinning.
 pub(crate) fn open_pin(s: &mut Fnav, path: &Path, p: PointerPress, tx: &mut Tx) {
-    s.menu = Some(Menu {
-        target: Some(path.to_path_buf()),
-        pinned: true,
-        submenu: MenuSubmenu::None,
-        x: p.x,
-        y: p.y,
-    });
-    tx.instant();
+    open_at(s, Some(path.to_path_buf()), true, p, tx);
+}
+
+pub(crate) fn open_row(s: &mut Fnav, path: PathBuf, p: PointerPress, tx: &mut Tx) {
+    open_at(s, Some(path), false, p, tx);
 }
 
 /// An out-of-flow zero-size element at the pointer; the menu anchors to it and Rune flips and
@@ -73,25 +74,19 @@ pub(crate) fn menu_scrim(s: &Fnav) -> Option<El> {
 
 pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
     let menu = s.menu.as_ref()?;
-    let mut panel = col()
-        .key("context")
-        .w(220.0)
-        .padding(6.0)
-        .radius(12.0)
-        .fill(MENU_BG)
-        .border(1.0, MENU_BORDER)
-        .shadow(8.0, 24.0, theme().shadow)
-        .role("menu")
-        .label(if menu.target.is_some() {
+    let mut panel = menu_panel(
+        "context",
+        if menu.target.is_some() {
             "Actions"
         } else {
             "Folder actions"
-        })
-        .anchored("menu-anchor", Side::Bottom, Align::Start, 0.0)
-        // A secondary press inside the panel must not reach the window's empty-space handler.
-        .on_secondary_press(|_: &mut Fnav, _, _: &mut Tx| {})
+        },
+        "menu-anchor",
+        Side::Bottom,
+        0.0,
         // Opens instantly (a press must land on it at once); closes toward its anchor.
-        .transition(Transition::scale_anchor(0.96, Vec2::new(1.0, 0.0)));
+        Transition::scale_anchor(0.96, Vec2::new(1.0, 0.0)),
+    );
 
     match &menu.target {
         Some(path) if menu.pinned => {
@@ -283,35 +278,30 @@ pub(crate) fn links_submenu(s: &Fnav) -> Option<El> {
     let dir = entry.dir;
     let target = entry.path.clone();
     let symbolic_target = target.clone();
-    let panel = col()
-        .key("context-links")
-        .w(220.0)
-        .padding(6.0)
-        .radius(12.0)
-        .fill(MENU_BG)
-        .border(1.0, MENU_BORDER)
-        .shadow(8.0, 24.0, theme().shadow)
-        .role("menu")
-        .label("Links")
-        .anchored("menu-links", Side::Right, Align::Start, 4.0)
-        .on_secondary_press(|_: &mut Fnav, _, _: &mut Tx| {})
-        .transition(Transition::none())
-        .child(menu_item(
-            "menu-link-symbolic",
-            "Create symbolic link",
-            &icons::LINK,
-            None,
-            true,
-            move |s, _| create_link(s, &symbolic_target, LinkKind::Symbolic),
-        ))
-        .child(menu_item(
-            "menu-link-hard",
-            "Create hard link",
-            &icons::LINK_2,
-            None,
-            !dir,
-            move |s, _| create_link(s, &target, LinkKind::Hard),
-        ));
+    let panel = menu_panel(
+        "context-links",
+        "Links",
+        "menu-links",
+        Side::Right,
+        4.0,
+        Transition::none(),
+    )
+    .child(menu_item(
+        "menu-link-symbolic",
+        "Create symbolic link",
+        &icons::LINK,
+        None,
+        true,
+        move |s, _| create_link(s, &symbolic_target, LinkKind::Symbolic),
+    ))
+    .child(menu_item(
+        "menu-link-hard",
+        "Create hard link",
+        &icons::LINK_2,
+        None,
+        !dir,
+        move |s, _| create_link(s, &target, LinkKind::Hard),
+    ));
     Some(panel)
 }
 
@@ -320,8 +310,62 @@ pub(crate) fn sort_submenu(s: &Fnav) -> Option<El> {
     if menu.submenu != MenuSubmenu::Sort || menu.target.is_some() {
         return None;
     }
-    let panel = col()
-        .key("context-sort")
+    let panel = menu_panel(
+        "context-sort",
+        "Sort by",
+        "menu-sort",
+        Side::Right,
+        4.0,
+        Transition::none(),
+    )
+    .child(choice_item(
+        "menu-sort-name",
+        "Name",
+        s.sort.key == SortKey::Name,
+        sort_state(s, SortKey::Name),
+        |s, _| sort_by(s, SortKey::Name),
+    ))
+    .child(choice_item(
+        "menu-sort-modified",
+        "Modified",
+        s.sort.key == SortKey::Modified,
+        sort_state(s, SortKey::Modified),
+        |s, _| sort_by(s, SortKey::Modified),
+    ))
+    .child(choice_item(
+        "menu-sort-size",
+        "Size",
+        s.sort.key == SortKey::Size,
+        sort_state(s, SortKey::Size),
+        |s, _| sort_by(s, SortKey::Size),
+    ))
+    .child(choice_item(
+        "menu-sort-created",
+        "Created",
+        s.sort.key == SortKey::Created,
+        sort_state(s, SortKey::Created),
+        |s, _| sort_by(s, SortKey::Created),
+    ))
+    .child(choice_item(
+        "menu-sort-folders",
+        "Folders first",
+        s.sort.folders_first,
+        Some(if s.sort.folders_first { "On" } else { "Off" }),
+        |s, _| toggle_folders_first(s),
+    ));
+    Some(panel)
+}
+
+fn menu_panel(
+    key: &'static str,
+    label: &'static str,
+    anchor: &'static str,
+    side: Side,
+    offset: f32,
+    transition: Transition,
+) -> El {
+    col()
+        .key(key)
         .w(220.0)
         .padding(6.0)
         .radius(12.0)
@@ -329,46 +373,11 @@ pub(crate) fn sort_submenu(s: &Fnav) -> Option<El> {
         .border(1.0, MENU_BORDER)
         .shadow(8.0, 24.0, theme().shadow)
         .role("menu")
-        .label("Sort by")
-        .anchored("menu-sort", Side::Right, Align::Start, 4.0)
+        .label(label)
+        .anchored(anchor, side, Align::Start, offset)
+        // A secondary press inside the panel must not reach the window's empty-space handler.
         .on_secondary_press(|_: &mut Fnav, _, _: &mut Tx| {})
-        .transition(Transition::none())
-        .child(choice_item(
-            "menu-sort-name",
-            "Name",
-            s.sort.key == SortKey::Name,
-            sort_state(s, SortKey::Name),
-            |s, _| sort_by(s, SortKey::Name),
-        ))
-        .child(choice_item(
-            "menu-sort-modified",
-            "Modified",
-            s.sort.key == SortKey::Modified,
-            sort_state(s, SortKey::Modified),
-            |s, _| sort_by(s, SortKey::Modified),
-        ))
-        .child(choice_item(
-            "menu-sort-size",
-            "Size",
-            s.sort.key == SortKey::Size,
-            sort_state(s, SortKey::Size),
-            |s, _| sort_by(s, SortKey::Size),
-        ))
-        .child(choice_item(
-            "menu-sort-created",
-            "Created",
-            s.sort.key == SortKey::Created,
-            sort_state(s, SortKey::Created),
-            |s, _| sort_by(s, SortKey::Created),
-        ))
-        .child(choice_item(
-            "menu-sort-folders",
-            "Folders first",
-            s.sort.folders_first,
-            Some(if s.sort.folders_first { "On" } else { "Off" }),
-            |s, _| toggle_folders_first(s),
-        ));
-    Some(panel)
+        .transition(transition)
 }
 
 /// The keymap's label for an action as a menu shortcut, when it is bound.

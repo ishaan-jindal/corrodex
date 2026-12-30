@@ -7,7 +7,7 @@ use rune::tok;
 use rune::{Color, El, GrowthSpec, PointerPress, ScrollSpec, Spring, Tx, col, el, icon, row, text};
 
 use crate::actions::{focus_row, open_path, request_open_lookup, select_path};
-use crate::app::{Fnav, Menu, MenuSubmenu, SizeState, ensure_sizes, is_counting, sort_by};
+use crate::app::{Fnav, SizeState, ensure_sizes, is_counting, sort_by};
 use crate::files::{Entry, SortDir, SortKey};
 use crate::ui::icons;
 use crate::ui::theme::theme;
@@ -290,14 +290,7 @@ fn entry_row(s: &Fnav, entry: &Entry, width: Width) -> El {
             if file_lookup {
                 request_open_lookup(s, &menu_path);
             }
-            s.menu = Some(Menu {
-                target: Some(menu_path.clone()),
-                pinned: false,
-                submenu: MenuSubmenu::None,
-                x: p.x,
-                y: p.y,
-            });
-            tx.instant();
+            crate::ui::menu::open_row(s, menu_path.clone(), p, tx);
         })
 }
 

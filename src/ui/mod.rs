@@ -35,6 +35,7 @@ pub(crate) fn view(s: &Fnav, cx: &mut Cx<Fnav>) -> El {
         .unwrap_or(theme::SIDEBAR_BREAKPOINT);
     let address_width = cx
         .layout_with("address-field", |rect| rect[2])
+        .filter(|width| width.is_finite() && *width > 0.0)
         .unwrap_or(240.0);
     let width = theme::Width::of(points);
     let mode = sidebar::sidebar_mode(s.sidebar_prefers_full, points);

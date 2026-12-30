@@ -7,6 +7,7 @@ use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
 use super::history::{
     clip, display_path, empty_state, folder_name, page_header, page_padding, pin_button, rank_box,
 };
+use crate::actions::is_pinned;
 use crate::app::{Fnav, toggle_pin};
 use crate::history::{FolderHistory, Trend, now_secs};
 use crate::navigation::{frequent_entries, navigate};
@@ -84,7 +85,7 @@ fn frequent_card(
     let t = theme();
     let path = folder.path.clone();
     let name = folder_name(&path);
-    let pinned = s.pinned.iter().any(|pinned| pinned == &path);
+    let pinned = is_pinned(s, &path);
     let bars = folder.daily(now);
     let trend = folder.trend(now);
     let chips = s.history.usual_subfolders(&path, 2);
@@ -206,9 +207,10 @@ fn rising_suggestion(s: &Fnav, now: u64) -> Option<&FolderHistory> {
     if s.suggestion_dismissed {
         return None;
     }
-    s.history.frequent().into_iter().find(|folder| {
-        folder.trend(now) == Trend::Rising && !s.pinned.iter().any(|pinned| pinned == &folder.path)
-    })
+    s.history
+        .frequent()
+        .into_iter()
+        .find(|folder| folder.trend(now) == Trend::Rising && !is_pinned(s, &folder.path))
 }
 
 fn suggestion_banner(folder: &FolderHistory, width: Width) -> El {

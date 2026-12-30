@@ -1,12 +1,29 @@
 //! Small controls shared by more than one surface.
 
-use rune::{Color, El, Icon, Tx, el, icon, row, text};
+use rune::{Color, El, Icon, Transition, Tx, el, icon, row, text};
 
 use crate::app::Fnav;
 use crate::keymap::Action;
 use crate::ui::theme::{
-    CONTROL_BG, FIELD_BORDER, KEYCAP, META, MUTED, SECONDARY, TEXT, TRACK_OFF, TRACK_ON, theme,
+    CONTROL_BG, FIELD_BORDER, KEYCAP, META, MUTED, SECONDARY, SEPARATOR, TEXT, TRACK_OFF, TRACK_ON,
+    theme,
 };
+
+pub(crate) fn scrim(key: &'static str) -> El {
+    el().key(key)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(0.55))
+        .a11y_hidden()
+        .transition(Transition::opacity())
+}
+
+pub(crate) fn rule() -> El {
+    row()
+        .w_full()
+        .px(20.0)
+        .shrink()
+        .child(el().grow(1.0).h(1.0).fill(SEPARATOR))
+}
 
 pub(crate) fn shortcut_help(s: &Fnav, label: &str, action: Action) -> String {
     let key = s.keymap.label(action);
@@ -79,7 +96,8 @@ pub(crate) fn text_button(label: &'static str, enabled: bool, f: fn(&mut Fnav)) 
 }
 
 /// A switch: a track whose knob sits right when on. The label names the setting it changes.
-pub(crate) fn toggle(label: &'static str, on: bool, f: fn(&mut Fnav)) -> El {
+pub(crate) fn toggle(label: impl Into<String> + Clone, on: bool, f: fn(&mut Fnav)) -> El {
+    let label = label.into();
     let mut track = row()
         .w(38.0)
         .h(22.0)
@@ -89,7 +107,7 @@ pub(crate) fn toggle(label: &'static str, on: bool, f: fn(&mut Fnav)) -> El {
         .fill(if on { TRACK_ON } else { TRACK_OFF })
         .press_scale(0.96)
         .role("switch")
-        .label(label)
+        .label(label.clone())
         .help(label)
         .checked(on)
         .on_press(f);

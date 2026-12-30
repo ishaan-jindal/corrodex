@@ -57,18 +57,14 @@ pub(crate) fn toolbar(s: &Fnav, width: Width) -> El {
                     })
                     .help(shortcut_help(s, "Forward", Action::Forward)),
                 )
-                .child(if s.page == Page::Folder {
-                    icon_button("Up", &icons::UP, 18.0, SECONDARY, |s, _| up(s))
-                        .help(shortcut_help(s, "Up", Action::Parent))
-                } else {
-                    el().size(26.0, 26.0)
-                        .center()
-                        .dim(0.4)
-                        .disabled(true)
-                        .role("button")
-                        .label("Up")
-                        .help(shortcut_help(s, "Up", Action::Parent))
-                        .child(icon(&icons::UP, 18.0).color(SECONDARY))
+                .child({
+                    let up = icon_button("Up", &icons::UP, 18.0, SECONDARY, |s, _| up(s))
+                        .help(shortcut_help(s, "Up", Action::Parent));
+                    if s.page == Page::Folder {
+                        up
+                    } else {
+                        up.disabled(true).dim(0.4)
+                    }
                 }),
         )
         .child(address_field(s, width).ml(15.0).mr(6.0));
@@ -230,11 +226,6 @@ pub(crate) fn address_suggestions(s: &Fnav, width: f32) -> Option<El> {
     if menu.candidates.is_empty() {
         return None;
     }
-    let width = if width.is_finite() && width > 0.0 {
-        width
-    } else {
-        240.0
-    };
     let t = theme();
     let mut rows = col().key("address-suggestions-rows").w_full();
     for (index, candidate) in menu.candidates.iter().enumerate() {
