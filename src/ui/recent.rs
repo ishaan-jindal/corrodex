@@ -8,6 +8,7 @@ use super::history::{
     age_short, age_with_ago, change_row, display_path, empty_state, folder_name, page_header,
     page_padding, pin_button, rank_box,
 };
+use crate::actions::is_pinned;
 use crate::app::Fnav;
 use crate::history::{FolderHistory, now_secs};
 use crate::navigation::{navigate, recent_entries};
@@ -185,7 +186,7 @@ fn recent_row(
     let t = theme();
     let path = folder.path.clone();
     let name = folder_name(&path);
-    let pinned = s.pinned.iter().any(|pinned| pinned == &path);
+    let pinned = is_pinned(s, &path);
     let navigate_path = path.clone();
     let pin_path = path.clone();
     let activity = s.activity_items.get(&path);

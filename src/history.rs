@@ -6,9 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(crate) const MAX_FOLDERS: usize = 25;
 pub(crate) const MAX_EVENTS: usize = 64;
 
-const DAY: u64 = 86_400;
+pub(crate) const DAY: u64 = 86_400;
 const TREND_DAYS: u64 = 7;
-const BAR_DAYS: usize = 14;
+pub(crate) const BAR_DAYS: usize = 14;
 
 pub(crate) fn now_secs() -> u64 {
     SystemTime::now()
@@ -200,65 +200,54 @@ impl History {
 }
 
 impl FolderHistory {
+    /// Visit counts for the last 14 UTC days, oldest first, today last.
     pub(crate) fn daily(&self, now_secs: u64) -> [u32; BAR_DAYS] {
-        daily(self, now_secs)
+        let mut buckets = [0u32; BAR_DAYS];
+        let today = now_secs / DAY;
+        for &event in &self.events {
+            let day = event / DAY;
+            if day > today {
+                continue;
+            }
+            let ago = today - day;
+            if ago < BAR_DAYS as u64 {
+                let index = BAR_DAYS - 1 - ago as usize;
+                buckets[index] = buckets[index].saturating_add(1);
+            }
+        }
+        buckets
     }
 
+    /// Last 7 days against the 7 before, with no visits at all before as a new folder.
     pub(crate) fn trend(&self, now_secs: u64) -> Trend {
-        trend(self, now_secs)
-    }
-}
-
-/// Visit counts for the last 14 UTC days, oldest first, today last.
-pub(crate) fn daily(folder: &FolderHistory, now_secs: u64) -> [u32; BAR_DAYS] {
-    let mut buckets = [0u32; BAR_DAYS];
-    let today = now_secs / DAY;
-    for &event in &folder.events {
-        let day = event / DAY;
-        if day > today {
-            continue;
+        let recent_start = now_secs.saturating_sub(TREND_DAYS * DAY);
+        let prior_start = now_secs.saturating_sub(2 * TREND_DAYS * DAY);
+        let mut recent = 0u32;
+        let mut prior = 0u32;
+        let mut older = false;
+        for &event in &self.events {
+            if event > now_secs {
+                continue;
+            }
+            if event > recent_start {
+                recent = recent.saturating_add(1);
+            } else if event > prior_start {
+                prior = prior.saturating_add(1);
+            } else {
+                older = true;
+            }
         }
-        let ago = today - day;
-        if ago < BAR_DAYS as u64 {
-            let index = BAR_DAYS - 1 - ago as usize;
-            buckets[index] = buckets[index].saturating_add(1);
-        }
-    }
-    buckets
-}
-
-/// Last 7 days against the 7 before, with no visits at all before as a new folder.
-pub(crate) fn trend(folder: &FolderHistory, now_secs: u64) -> Trend {
-    let recent_start = now_secs.saturating_sub(TREND_DAYS * DAY);
-    let prior_start = now_secs.saturating_sub(2 * TREND_DAYS * DAY);
-    let mut recent = 0u32;
-    let mut prior = 0u32;
-    for &event in &folder.events {
-        if event > now_secs {
-            continue;
-        }
-        if event > recent_start {
-            recent = recent.saturating_add(1);
-        } else if event > prior_start {
-            prior = prior.saturating_add(1);
-        }
-    }
-    if recent > prior {
-        if prior == 0
-            && folder
-                .events
-                .iter()
-                .filter(|&&event| event <= now_secs)
-                .all(|&event| event > recent_start)
-        {
-            Trend::NewThisWeek
+        if recent > prior {
+            if prior == 0 && !older {
+                Trend::NewThisWeek
+            } else {
+                Trend::Rising
+            }
+        } else if recent < prior {
+            Trend::Cooling
         } else {
-            Trend::Rising
+            Trend::Steady
         }
-    } else if recent < prior {
-        Trend::Cooling
-    } else {
-        Trend::Steady
     }
 }
 
@@ -397,7 +386,7 @@ mod tests {
             now,
             &[now, now - DAY, now - 13 * DAY, now - 14 * DAY, now + DAY],
         );
-        let bars = daily(&entry, now);
+        let bars = entry.daily(now);
         assert_eq!(bars[13], 1);
         assert_eq!(bars[12], 1);
         assert_eq!(bars[0], 1);
@@ -408,7 +397,7 @@ mod tests {
     fn trend_compares_last_week_with_the_week_before() {
         let now = 30 * DAY;
         let rising = folder("r", 5, now, &[now - DAY, now - 2 * DAY, now - 8 * DAY]);
-        assert_eq!(trend(&rising, now), Trend::Rising);
+        assert_eq!(rising.trend(now), Trend::Rising);
 
         let cooling = folder(
             "c",
@@ -416,19 +405,19 @@ mod tests {
             now,
             &[now - DAY, now - 8 * DAY, now - 9 * DAY, now - 10 * DAY],
         );
-        assert_eq!(trend(&cooling, now), Trend::Cooling);
+        assert_eq!(cooling.trend(now), Trend::Cooling);
 
         let steady = folder("s", 2, now, &[now - DAY, now - 8 * DAY]);
-        assert_eq!(trend(&steady, now), Trend::Steady);
+        assert_eq!(steady.trend(now), Trend::Steady);
 
         let new = folder("n", 2, now, &[now - DAY, now - 2 * DAY]);
-        assert_eq!(trend(&new, now), Trend::NewThisWeek);
+        assert_eq!(new.trend(now), Trend::NewThisWeek);
 
         let returning = folder("r", 2, now, &[now - 20 * DAY, now - DAY]);
-        assert_eq!(trend(&returning, now), Trend::Rising);
+        assert_eq!(returning.trend(now), Trend::Rising);
 
         let legacy = folder("l", 3, 0, &[]);
-        assert_eq!(trend(&legacy, now), Trend::Steady);
+        assert_eq!(legacy.trend(now), Trend::Steady);
     }
 
     #[test]

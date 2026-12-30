@@ -7,23 +7,21 @@ use rune::Chord;
 
 use crate::app::{Fnav, SettingsTab, SettingsView, SizeState, apply_listing, home};
 use crate::files::{self, FolderActivity};
-use crate::history::{FolderHistory, History, now_secs};
+use crate::history::{BAR_DAYS, DAY, FolderHistory, History, now_secs};
 use crate::keymap::Action;
 use crate::navigation::Page;
 
-const DEMO_DAY: u64 = 86_400;
-
-fn demo_events(now: u64, bars: &[u32; 14]) -> Vec<u64> {
+fn demo_events(now: u64, bars: &[u32; BAR_DAYS]) -> Vec<u64> {
     let mut events = Vec::new();
     for (index, count) in bars.iter().enumerate() {
-        let days_ago = (13 - index) as u64;
+        let days_ago = (BAR_DAYS - 1 - index) as u64;
         for step in 0..*count {
             let offset = if days_ago == 0 {
                 60 + step as u64 * 90
             } else {
                 600 + step as u64 * 600
             };
-            events.push(now.saturating_sub(days_ago * DEMO_DAY + offset));
+            events.push(now.saturating_sub(days_ago * DAY + offset));
         }
     }
     events.sort_unstable();
@@ -38,7 +36,7 @@ fn demo_folder(
     path: PathBuf,
     visits: u32,
     age_secs: u64,
-    bars: &[u32; 14],
+    bars: &[u32; BAR_DAYS],
 ) -> FolderHistory {
     FolderHistory {
         path,
@@ -98,7 +96,7 @@ fn seed_demo_history(s: &mut Fnav) {
             now,
             nested.clone(),
             7,
-            4 * DEMO_DAY,
+            4 * DAY,
             &[0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1],
         ),
     ];
@@ -132,7 +130,7 @@ fn seed_demo_history(s: &mut Fnav) {
     ]);
 }
 
-fn scene_workspace(s: &mut Fnav) {
+pub(crate) fn scene_files(s: &mut Fnav) {
     s.dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     s.page = Page::Folder;
     s.address.text = s.dir.display().to_string();
@@ -155,18 +153,14 @@ fn scene_workspace(s: &mut Fnav) {
     seed_demo_history(s);
 }
 
-pub(crate) fn scene_files(s: &mut Fnav) {
-    scene_workspace(s);
-}
-
 pub(crate) fn scene_recent(s: &mut Fnav) {
-    scene_workspace(s);
+    scene_files(s);
     s.page = Page::Recent;
     s.search.clear();
 }
 
 pub(crate) fn scene_frequent(s: &mut Fnav) {
-    scene_workspace(s);
+    scene_files(s);
     s.page = Page::Frequent;
     s.search.clear();
 }

@@ -1,9 +1,8 @@
-//! The sidebar: Recent/Frequent page switches, places, and pinned folders.
-
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use rune::{Color, El, Icon, PointerPress, ScrollSpec, Tx, col, icon, row, text};
 
+use super::history::folder_name;
 use crate::app::Fnav;
 use crate::navigation::{Page, navigate, open_page};
 use crate::ui::icons;
@@ -51,7 +50,7 @@ pub(crate) fn sidebar(s: &Fnav, mode: SidebarMode) -> El {
             sidebar_row(
                 rail,
                 format!("pin-{}", path.display()),
-                name_of(path),
+                folder_name(path),
                 &icons::PIN,
                 s.page == Page::Folder && &s.dir == path,
                 path.clone(),
@@ -99,24 +98,11 @@ fn place_icon(name: &str) -> &'static Icon {
     }
 }
 
-fn name_of(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
-}
-
 fn section_label(label: &'static str) -> El {
     text(label).h(14.0).pl(10.0).font(SECTION).color(MUTED)
 }
 
-fn sidebar_row(
-    rail: bool,
-    key: String,
-    label: String,
-    glyph: &'static Icon,
-    active: bool,
-    target: PathBuf,
-) -> El {
+fn sidebar_base(rail: bool, key: String, label: String, glyph: &'static Icon, active: bool) -> El {
     let t = theme();
     let mut item = row()
         .key(key)
@@ -135,10 +121,10 @@ fn sidebar_row(
         .label(label.clone())
         .help(label.clone())
         .child(icon(glyph, 16.0).color(if active { TEXT } else { SECONDARY }));
-    item = if rail {
-        item.justify_center()
+    if rail {
+        item = item.justify_center();
     } else {
-        item.px(10.0).child(
+        item = item.px(10.0).child(
             text(label)
                 .pl(11.0)
                 .grow(1.0)
@@ -146,95 +132,42 @@ fn sidebar_row(
                 .truncate()
                 .font(SIDEBAR)
                 .color(if active { TEXT } else { SECONDARY }),
-        )
-    };
-    item.on_press(move |s: &mut Fnav| navigate(s, target.clone()))
+        );
+    }
+    item
+}
+
+fn sidebar_row(
+    rail: bool,
+    key: String,
+    label: String,
+    glyph: &'static Icon,
+    active: bool,
+    target: PathBuf,
+) -> El {
+    sidebar_base(rail, key, label, glyph, active)
+        .on_press(move |s: &mut Fnav| navigate(s, target.clone()))
 }
 
 fn page_nav(s: &Fnav, rail: bool) -> El {
-    if rail {
-        col()
-            .w_full()
-            .gap(4.0)
-            .child(page_nav_button(
-                true,
-                "rail-recent",
-                "Recent",
-                &icons::CLOCK,
-                s.page == Page::Recent,
-                Page::Recent,
-            ))
-            .child(page_nav_button(
-                true,
-                "rail-frequent",
-                "Frequent",
-                &icons::TRENDING_UP,
-                s.page == Page::Frequent,
-                Page::Frequent,
-            ))
-    } else {
-        col()
-            .w_full()
-            .gap(2.0)
-            .child(page_nav_button(
-                false,
-                "nav-recent",
-                "Recent",
-                &icons::CLOCK,
-                s.page == Page::Recent,
-                Page::Recent,
-            ))
-            .child(page_nav_button(
-                false,
-                "nav-frequent",
-                "Frequent",
-                &icons::TRENDING_UP,
-                s.page == Page::Frequent,
-                Page::Frequent,
-            ))
+    let prefix = if rail { "rail" } else { "nav" };
+    let mut nav = col().w_full().gap(if rail { 4.0 } else { 2.0 });
+    for (page, slug, label, glyph) in [
+        (Page::Recent, "recent", "Recent", &icons::CLOCK),
+        (Page::Frequent, "frequent", "Frequent", &icons::TRENDING_UP),
+    ] {
+        nav = nav.child(
+            sidebar_base(
+                rail,
+                format!("{prefix}-{slug}"),
+                label.to_owned(),
+                glyph,
+                s.page == page,
+            )
+            .on_press(move |s: &mut Fnav| open_page(s, page)),
+        );
     }
-}
-
-fn page_nav_button(
-    rail: bool,
-    key: &'static str,
-    label: &'static str,
-    glyph: &'static Icon,
-    active: bool,
-    page: Page,
-) -> El {
-    let t = theme();
-    let mut item = row()
-        .key(key)
-        .w_full()
-        .h(SIDEBAR_ROW)
-        .radius(8.0)
-        .center_y()
-        .fill(if active {
-            SIDEBAR_SELECTED
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(t.hover)
-        .press(t.press)
-        .role("button")
-        .label(label)
-        .help(label)
-        .child(icon(glyph, 16.0).color(if active { TEXT } else { SECONDARY }));
-    item = if rail {
-        item.justify_center()
-    } else {
-        item.px(10.0).child(
-            text(label)
-                .pl(11.0)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate()
-                .font(SIDEBAR)
-                .color(if active { TEXT } else { SECONDARY }),
-        )
-    };
-    item.on_press(move |s: &mut Fnav| open_page(s, page))
+    nav
 }
 
 #[cfg(test)]

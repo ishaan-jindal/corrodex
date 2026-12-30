@@ -146,26 +146,23 @@ pub(crate) fn forward(s: &mut Fnav) {
     restore_location(s, next);
 }
 
-/// The recent page's visible entries: at most the hero plus five rows, filtered by the query.
-pub(crate) fn recent_entries(s: &Fnav) -> Vec<&FolderHistory> {
+fn visible_entries<'a>(s: &Fnav, ordered: Vec<&'a FolderHistory>) -> Vec<&'a FolderHistory> {
     let query = s.search.text.trim().to_lowercase();
-    s.history
-        .recent()
+    ordered
         .into_iter()
         .filter(|folder| folder_matches(folder, &query))
         .take(6)
         .collect()
 }
 
+/// The recent page's visible entries: at most the hero plus five rows, filtered by the query.
+pub(crate) fn recent_entries(s: &Fnav) -> Vec<&FolderHistory> {
+    visible_entries(s, s.history.recent())
+}
+
 /// The frequent page's visible cards, at most six, filtered by the query.
 pub(crate) fn frequent_entries(s: &Fnav) -> Vec<&FolderHistory> {
-    let query = s.search.text.trim().to_lowercase();
-    s.history
-        .frequent()
-        .into_iter()
-        .filter(|folder| folder_matches(folder, &query))
-        .take(6)
-        .collect()
+    visible_entries(s, s.history.frequent())
 }
 
 fn folder_matches(folder: &FolderHistory, query: &str) -> bool {

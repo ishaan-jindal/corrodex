@@ -35,12 +35,26 @@ fn enter_opens_a_folder_and_backspace_returns() {
     press(&mut rt, Key::Enter);
     assert_eq!(rt.state.dir, dir.join("sub"));
     assert!(rt.state.entries.is_empty());
-    assert!(rt.state.loading);
     assert!(rt.state.selected.is_empty());
 
     press(&mut rt, Key::Backspace);
     assert_eq!(rt.state.dir, dir);
-    assert!(rt.state.loading);
+    assert!(rt.state.entries.is_empty());
+}
+
+#[test]
+fn navigating_starts_a_fresh_load() {
+    let dir = PathBuf::from("/corrodex/a");
+    let other = PathBuf::from("/corrodex/b");
+    let mut s = fnav(dir.clone(), vec![entry(&dir, "a.txt")]);
+    s.selected.select(dir.join("a.txt"));
+
+    navigate(&mut s, other.clone());
+
+    assert_eq!(s.dir, other);
+    assert!(s.entries.is_empty());
+    assert!(s.selected.is_empty());
+    assert!(s.loading);
 }
 
 #[test]
@@ -60,7 +74,6 @@ fn clicking_a_place_navigates_to_it() {
     assert_eq!(rt.state.dir, other);
     assert!(rt.state.entries.is_empty());
     assert!(rt.state.selected.is_empty());
-    assert!(rt.state.loading);
 }
 
 #[test]

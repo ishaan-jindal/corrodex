@@ -11,6 +11,7 @@ use crate::ui::icons;
 use crate::ui::theme::{
     CONTROL_BG, FIELD_BORDER, KEYCAP, META, MUTED, SECONDARY, TAB, TAB_ACTIVE, TEXT, Width, theme,
 };
+use crate::ui::widgets::icon_button;
 
 pub(super) fn page_padding(width: Width) -> f32 {
     match width {
@@ -264,15 +265,16 @@ fn activity_files(activity: Option<&FolderActivity>, limit: usize) -> (Vec<Strin
     if item.error.is_some() {
         return (Vec::new(), 0, false);
     }
-    let files: Vec<&String> = item.changed.iter().chain(item.new.iter()).collect();
-    let has_changes = !files.is_empty();
-    let shown = files
+    let total = item.changed.len() + item.new.len();
+    let shown = item
+        .changed
         .iter()
+        .chain(item.new.iter())
         .take(limit)
         .map(|name| clip(name, 26))
         .collect();
-    let extra = files.len().saturating_sub(limit);
-    (shown, extra, has_changes)
+    let extra = total.saturating_sub(limit);
+    (shown, extra, total > 0)
 }
 
 pub(super) fn rank_box(rank: usize) -> El {
@@ -285,26 +287,20 @@ pub(super) fn rank_box(rank: usize) -> El {
 }
 
 pub(super) fn pin_button(key: String, pinned: bool, path: PathBuf) -> El {
-    let t = theme();
     let label = if pinned {
         "Unpin from sidebar"
     } else {
         "Pin to sidebar"
     };
-    el().key(key)
-        .size(26.0, 26.0)
-        .shrink()
-        .radius(6.0)
-        .center()
-        .fill(Color::TRANSPARENT)
-        .hover(t.hover)
-        .press(t.press)
-        .press_scale(0.94)
-        .role("button")
-        .label(label)
-        .help(label)
-        .child(icon(&icons::PIN, 14.0).color(if pinned { TEXT } else { SECONDARY }))
-        .on_press(move |s: &mut Fnav| toggle_pin(s, &path))
+    icon_button(
+        label,
+        &icons::PIN,
+        14.0,
+        if pinned { TEXT } else { SECONDARY },
+        move |s, _| toggle_pin(s, &path),
+    )
+    .key(key)
+    .shrink()
 }
 
 fn file_chip(key: String, name: &str) -> El {
@@ -367,10 +363,8 @@ pub(super) fn age_with_ago(last_visit: u64, now: u64) -> String {
     if secs < 60 {
         return "just now".into();
     }
-    let short = age_short(last_visit, now);
-    if short == "Yesterday" {
-        short
-    } else {
-        format!("{short} ago")
+    if (86_400..=172_799).contains(&secs) {
+        return "Yesterday".into();
     }
+    format!("{} ago", age_short(last_visit, now))
 }

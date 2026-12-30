@@ -1,25 +1,19 @@
 use rune::tok;
-use rune::{Color, El, ScrollSpec, Transition, col, el, row, text};
+use rune::{El, ScrollSpec, Transition, col, el, row, text};
 
 use crate::app::Fnav;
 use crate::keymap::{Action, ActionGroup};
 use crate::ui::icons;
 use crate::ui::theme::{
-    DIALOG_TITLE, MENU_BG, MENU_BORDER, META, MUTED, SECONDARY, SEPARATOR, TEXT, Width, theme,
+    DIALOG_TITLE, MENU_BG, MENU_BORDER, META, MUTED, SECONDARY, TEXT, Width, theme,
 };
-use crate::ui::widgets::{icon_button, keycap};
+use crate::ui::widgets::{icon_button, keycap, rule, scrim};
 
 pub(crate) fn help_scrim(s: &Fnav) -> Option<El> {
     if !s.help_open {
         return None;
     }
-    Some(
-        el().key("help-scrim")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .fill(Color::BLACK.alpha(0.55))
-            .a11y_hidden()
-            .transition(Transition::opacity()),
-    )
+    Some(scrim("help-scrim"))
 }
 
 pub(crate) fn help_sheet(s: &Fnav, width: Width) -> Option<El> {
@@ -69,14 +63,6 @@ fn header() -> El {
             })
             .ml(14.0),
         )
-}
-
-fn rule() -> El {
-    row()
-        .w_full()
-        .px(20.0)
-        .shrink()
-        .child(el().grow(1.0).h(1.0).fill(SEPARATOR))
 }
 
 fn body(s: &Fnav, width: Width) -> El {

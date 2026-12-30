@@ -16,19 +16,21 @@ use crate::keymap::{Action, chord_of};
 use crate::navigation::{Page, back, forward, jump_page, leave_page, navigate};
 use crate::opener::{self, DesktopApp, OpenChoice, OpenKey, OpenTargets};
 
+fn row_position(s: &Fnav) -> (usize, Option<usize>) {
+    let rows = s.rows();
+    (
+        rows.len(),
+        s.selected
+            .lead()
+            .and_then(|path| rows.iter().position(|e| e.path == path)),
+    )
+}
+
 pub(crate) fn move_selection(s: &mut Fnav, delta: isize) {
     if s.page != Page::Folder {
         return;
     }
-    let (len, current) = {
-        let rows = s.rows();
-        (
-            rows.len(),
-            s.selected
-                .lead()
-                .and_then(|path| rows.iter().position(|e| e.path == path)),
-        )
-    };
+    let (len, current) = row_position(s);
     let len = len as isize;
     if len == 0 {
         s.selected.clear();
@@ -60,15 +62,7 @@ pub(crate) fn page_selection(s: &mut Fnav, dir: isize) {
         return;
     }
     let step = page_rows(s) as isize;
-    let (len, current) = {
-        let rows = s.rows();
-        (
-            rows.len(),
-            s.selected
-                .lead()
-                .and_then(|path| rows.iter().position(|e| e.path == path)),
-        )
-    };
+    let (len, current) = row_position(s);
     if len == 0 {
         s.selected.clear();
         return;
@@ -96,15 +90,7 @@ pub(crate) fn extend_selection(s: &mut Fnav, delta: isize) {
     if s.page != Page::Folder {
         return;
     }
-    let (len, lead) = {
-        let rows = s.rows();
-        (
-            rows.len(),
-            s.selected
-                .lead()
-                .and_then(|path| rows.iter().position(|entry| entry.path == path)),
-        )
-    };
+    let (len, lead) = row_position(s);
     if len == 0 {
         return;
     }
@@ -308,18 +294,9 @@ pub(crate) fn open_choice_for(s: &Fnav, path: &Path) -> Option<OpenChoice> {
 }
 
 pub(crate) fn open_label(s: &Fnav, path: &Path) -> String {
-    let app = match opener::extension_key(path).and_then(|ext| s.open_overrides.get(&ext)) {
-        Some(OpenChoice::App(app)) => Some(app.name.clone()),
-        Some(OpenChoice::Command(_)) => None,
-        None => s
-            .open_infos
-            .get(&opener::open_info_key(path))
-            .and_then(|targets| targets.default.as_ref())
-            .map(|app| app.name.clone()),
-    };
-    match app {
-        Some(name) => format!("Open in {name}"),
-        None => "Open".to_owned(),
+    match open_choice_for(s, path) {
+        Some(OpenChoice::App(app)) => format!("Open in {}", app.name),
+        _ => "Open".to_owned(),
     }
 }
 
@@ -472,25 +449,24 @@ fn run_open_steps(
     failure
 }
 
+fn launch_with_choice(path: PathBuf, choice: OpenChoice) -> Result<(), OpenStep> {
+    let paths = [path.clone()];
+    last_open_failure(std::iter::once(path), |_| {
+        opener::launch_choice(&choice, &paths)
+    })
+    .map_or(Ok(()), |failure| Err(OpenStep::Failed(failure)))
+}
+
 fn open_request(request: OpenRequest) -> Result<(), OpenStep> {
     let path = request.path;
     if let Some(choice) = request.choice {
-        let paths = [path.clone()];
-        return last_open_failure(std::iter::once(path), |_| {
-            opener::launch_choice(&choice, &paths)
-        })
-        .map_or(Ok(()), |failure| Err(OpenStep::Failed(failure)));
+        return launch_with_choice(path, choice);
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let targets = opener::detect_targets(&path);
         if let Some(app) = targets.default.clone() {
-            let choice = OpenChoice::App(app);
-            let paths = [path.clone()];
-            return last_open_failure(std::iter::once(path), |_| {
-                opener::launch_choice(&choice, &paths)
-            })
-            .map_or(Ok(()), |failure| Err(OpenStep::Failed(failure)));
+            return launch_with_choice(path, OpenChoice::App(app));
         }
         Err(OpenStep::Choose {
             path,
@@ -699,13 +675,15 @@ pub(crate) fn accept_address_candidate(s: &mut Fnav, candidate: &AddressCandidat
     s.address_complete.cancel();
 }
 
-fn accept_selected_address(s: &mut Fnav) -> bool {
-    let Some(candidate) = s
-        .address_menu
+fn selected_address_candidate(s: &Fnav) -> Option<AddressCandidate> {
+    s.address_menu
         .as_ref()
         .and_then(|menu| menu.candidates.get(menu.selected))
         .cloned()
-    else {
+}
+
+fn accept_selected_address(s: &mut Fnav) -> bool {
+    let Some(candidate) = selected_address_candidate(s) else {
         return false;
     };
     accept_address_candidate(s, &candidate);
@@ -742,12 +720,7 @@ pub(crate) fn submit_address(s: &mut Fnav) {
         navigate(s, path);
         return;
     }
-    if let Some(candidate) = s
-        .address_menu
-        .as_ref()
-        .and_then(|menu| menu.candidates.get(menu.selected))
-        .cloned()
-    {
+    if let Some(candidate) = selected_address_candidate(s) {
         if candidate.dir {
             s.address.focused = false;
             s.address_menu = None;
@@ -768,7 +741,15 @@ pub(crate) fn copy_current_path(s: &Fnav, tx: &mut Tx) {
     tx.copy(s.dir.display().to_string());
 }
 
-// ── Prompts ───────────────────────────────────────────────────────────────────────────────────
+const BAD_NAME: &str = "Names can't be empty or contain / or \\";
+
+fn clean_prompt_name(s: &mut Fnav, raw: &str) -> Option<String> {
+    let name = files::clean_name(raw);
+    if name.is_none() {
+        s.error = Some(BAD_NAME.into());
+    }
+    name
+}
 
 fn name_edit(initial: String) -> TextEdit {
     let mut edit = TextEdit::new(initial);
@@ -844,8 +825,7 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
         Prompt::Conflict(_) => paste_with(s, Conflict::Overwrite),
         Prompt::OpLog => s.prompt = Some(Prompt::OpLog),
         Prompt::NewFolder(edit) => {
-            let Some(name) = files::clean_name(&edit.text) else {
-                s.error = Some("Names can't be empty or contain / or \\".into());
+            let Some(name) = clean_prompt_name(s, &edit.text) else {
                 s.prompt = Some(Prompt::NewFolder(edit));
                 return;
             };
@@ -858,8 +838,7 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
             );
         }
         Prompt::Rename(edit) => {
-            let Some(name) = files::clean_name(&edit.text) else {
-                s.error = Some("Names can't be empty or contain / or \\".into());
+            let Some(name) = clean_prompt_name(s, &edit.text) else {
                 s.prompt = Some(Prompt::Rename(edit));
                 return;
             };
@@ -880,8 +859,7 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
             start_op(s, Op::Rename { from, to });
         }
         Prompt::Link { kind, source, edit } => {
-            let Some(name) = files::clean_name(&edit.text) else {
-                s.error = Some("Names can't be empty or contain / or \\".into());
+            let Some(name) = clean_prompt_name(s, &edit.text) else {
                 s.prompt = Some(Prompt::Link { kind, source, edit });
                 return;
             };
@@ -1047,17 +1025,7 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
             jump_page(s, digit as usize);
             return true;
         }
-        if let Some(action) = action {
-            if action == Action::Help && s.search.focused {
-                return false;
-            }
-            s.typeahead = None;
-            action.run(s, tx);
-            return true;
-        }
-        return false;
-    }
-    if !s.search.focused && plain && ev.key == Key::Backspace {
+    } else if !s.search.focused && plain && ev.key == Key::Backspace {
         if typeahead_active(s, Instant::now()) {
             backspace_type_ahead(s, tx);
             return true;
@@ -1072,7 +1040,7 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
         action.run(s, tx);
         return true;
     }
-    if !s.search.focused && plain {
+    if s.page == Page::Folder && !s.search.focused && plain {
         if let Key::Text(text) = &ev.key {
             if let Some(text) = typeahead_text(text) {
                 type_ahead(s, &text, tx);

@@ -15,7 +15,7 @@ use crate::actions::{OpenEvent, OpenLookup};
 use crate::activity::{ActivityBatch, apply_activity, request_activity};
 use crate::files::{
     self, AddressCandidate, AddressCompletion, DirStats, Entry, FolderActivity, LinkKind, Listing,
-    OpDone, OpIssue, OpProgress, Sort, SortDir, SortKey, SortSize,
+    OpDone, OpIssue, OpProgress, Sort, SortDir, SortKey,
 };
 use crate::history::History;
 use crate::keymap::{Action, Keymap};
@@ -123,7 +123,6 @@ impl Selection {
         self.lead = Some(path.to_path_buf());
     }
 
-    /// Replaces the set with `paths` (an operation's results), keeping only valid entries.
     pub(crate) fn replace(&mut self, paths: Vec<PathBuf>) {
         self.paths = paths;
         self.anchor = self.paths.first().cloned();
@@ -647,16 +646,13 @@ fn rewatch(s: &mut Fnav) {
     s.watch = files::watch(s.dir.clone(), move || waker()).ok();
 }
 
-// ── Sorting ─────────────────────────────────────────────────────────────────────────────────
-
-fn row_sort_size(entry: &Entry, sizes: &HashMap<PathBuf, SizeState>) -> SortSize {
+fn row_sort_size(entry: &Entry, sizes: &HashMap<PathBuf, SizeState>) -> u64 {
     if entry.dir {
-        match sizes.get(&entry.path) {
-            Some(state) => SortSize::Known(state.bytes),
-            None => SortSize::Pending(entry.size),
-        }
+        sizes
+            .get(&entry.path)
+            .map_or(entry.size, |state| state.bytes)
     } else {
-        SortSize::Known(entry.size)
+        entry.size
     }
 }
 
@@ -903,15 +899,13 @@ pub(crate) fn apply_listing(s: &mut Fnav, listing: Listing) -> bool {
     s.loading = false;
     if !s.select_after.is_empty() {
         let paths = std::mem::take(&mut s.select_after);
-        let rows = if s.search.text.is_empty() {
-            &s.entries
-        } else {
-            &s.hits
+        let present = {
+            let rows = s.rows();
+            paths
+                .into_iter()
+                .filter(|path| rows.iter().any(|entry| &entry.path == path))
+                .collect()
         };
-        let present = paths
-            .into_iter()
-            .filter(|path| rows.iter().any(|entry| &entry.path == path))
-            .collect();
         s.selected.replace(present);
     }
     true
