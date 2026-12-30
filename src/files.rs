@@ -34,9 +34,20 @@ fn entry(path: PathBuf, name: String, meta: Option<fs::Metadata>) -> Entry {
     }
 }
 
+/// Reads metadata for a directory entry, following symlinks so a linked folder still counts as
+/// one.
+fn linked_metadata(item: &fs::DirEntry, path: &Path) -> Option<fs::Metadata> {
+    match item.file_type() {
+        Ok(kind) if kind.is_symlink() => fs::metadata(path).ok(),
+        Ok(_) => item.metadata().ok(),
+        Err(_) => fs::metadata(path).ok(),
+    }
+}
+
 /// Natural, case-insensitive name order: `file2` before `file10`, `alpha` before `Beta`.
 /// Digit runs compare as numbers, everything else lowercased.
 pub fn name_cmp(a: &str, b: &str) -> Ordering {
+    // The ASCII fast path avoids two lowercased `Vec<char>` allocations per comparison.
     if a.is_ascii() && b.is_ascii() {
         return ascii_name_cmp(a.as_bytes(), b.as_bytes());
     }
@@ -187,20 +198,6 @@ impl Default for Sort {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum SortSize {
-    Known(u64),
-    Pending(u64),
-}
-
-impl SortSize {
-    fn bytes(self) -> u64 {
-        match self {
-            SortSize::Known(bytes) | SortSize::Pending(bytes) => bytes,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SizeResolution {
     Metadata,
@@ -237,14 +234,14 @@ impl SortOrder {
 impl Sort {
     /// Orders entries in place; the name breaks every tie so equal keys never shuffle.
     pub(crate) fn apply(&self, entries: &mut [Entry]) {
-        self.apply_with(entries, |entry| SortSize::Known(entry.size));
+        self.apply_with(entries, |entry| entry.size);
     }
 
-    pub(crate) fn apply_with(&self, entries: &mut [Entry], size: impl Fn(&Entry) -> SortSize) {
+    pub(crate) fn apply_with(&self, entries: &mut [Entry], size: impl Fn(&Entry) -> u64) {
         entries.sort_by(|a, b| self.cmp(a, b, &size));
     }
 
-    fn cmp(&self, a: &Entry, b: &Entry, size: &impl Fn(&Entry) -> SortSize) -> Ordering {
+    fn cmp(&self, a: &Entry, b: &Entry, size: &impl Fn(&Entry) -> u64) -> Ordering {
         let group = if self.folders_first {
             b.dir.cmp(&a.dir)
         } else {
@@ -253,7 +250,7 @@ impl Sort {
         let key = match self.key {
             SortKey::Name => name_cmp(&a.name, &b.name),
             SortKey::Modified => a.modified.cmp(&b.modified),
-            SortKey::Size => size(a).bytes().cmp(&size(b).bytes()),
+            SortKey::Size => size(a).cmp(&size(b)),
             SortKey::Created => a.created.cmp(&b.created),
         };
         let key = match self.dir {
@@ -283,11 +280,7 @@ pub fn scan_sorted(dir: PathBuf, show_hidden: bool, sort: &Sort) -> Listing {
                     continue;
                 }
                 let path = item.path();
-                let meta = match item.file_type() {
-                    Ok(kind) if kind.is_symlink() => fs::metadata(&path).ok(),
-                    Ok(_) => item.metadata().ok(),
-                    Err(_) => fs::metadata(&path).ok(),
-                };
+                let meta = linked_metadata(&item, &path);
                 entries.push(entry(path, name, meta));
             }
         }
@@ -572,45 +565,24 @@ pub fn complete_address(typed: &str, base: &Path, home: &Path) -> AddressComplet
         segments.push((start, &typed[start..i]));
     }
 
-    let (directory, partial, replace_from) = if typed.is_empty() {
-        (root, "", 0)
-    } else if typed == "~" {
-        (root, "", 1)
-    } else if trailing_sep {
-        let mut dir = root;
-        let mut missing = None;
-        for &(start, segment) in &segments {
-            let next = dir.join(segment);
-            if next.is_dir() {
-                dir = next;
-            } else {
-                missing = Some((segment, start));
-                break;
-            }
-        }
-        match missing {
-            Some((segment, start)) => (dir, segment, start),
-            None => (dir, "", typed.len()),
-        }
-    } else if let Some(&(last_start, last)) = segments.last() {
-        let mut dir = root;
-        let mut missing = None;
-        for &(start, segment) in &segments[..segments.len() - 1] {
-            let next = dir.join(segment);
-            if next.is_dir() {
-                dir = next;
-            } else {
-                missing = Some((segment, start));
-                break;
-            }
-        }
-        match missing {
-            Some((segment, start)) => (dir, segment, start),
-            None => (dir, last, last_start),
-        }
+    let (walk, mut partial) = if trailing_sep {
+        (&segments[..], ("", typed.len()))
+    } else if let Some(&(start, last)) = segments.last() {
+        (&segments[..segments.len() - 1], (last, start))
     } else {
-        (root, "", typed.len())
+        (&segments[..], ("", typed.len()))
     };
+    let mut directory = root;
+    for &(start, segment) in walk {
+        let next = directory.join(segment);
+        if next.is_dir() {
+            directory = next;
+        } else {
+            partial = (segment, start);
+            break;
+        }
+    }
+    let (directory, partial, replace_from) = (directory, partial.0, partial.1);
 
     let mut scored: Vec<(i32, AddressCandidate)> = Vec::new();
     if let Ok(read) = fs::read_dir(&directory) {
@@ -623,11 +595,7 @@ pub fn complete_address(typed: &str, base: &Path, home: &Path) -> AddressComplet
                 continue;
             };
             let path = item.path();
-            let meta = match item.file_type() {
-                Ok(kind) if kind.is_symlink() => fs::metadata(&path).ok(),
-                Ok(_) => item.metadata().ok(),
-                Err(_) => fs::metadata(&path).ok(),
-            };
+            let meta = linked_metadata(&item, &path);
             scored.push((
                 score,
                 AddressCandidate {
@@ -958,6 +926,14 @@ fn op_done(cut: bool) -> OpDone {
     }
 }
 
+fn failed_op(cut: bool, path: PathBuf, reason: String, message: String) -> OpDone {
+    OpDone {
+        error: Some(message),
+        issues: vec![OpIssue { path, reason }],
+        ..op_done(cut)
+    }
+}
+
 pub fn run_op_with(op: Op, mut progress: impl FnMut(OpProgress), cancel: &AtomicBool) -> OpDone {
     let cut = matches!(&op, Op::Paste { cut: true, .. });
     match op {
@@ -968,62 +944,52 @@ pub fn run_op_with(op: Op, mut progress: impl FnMut(OpProgress), cancel: &Atomic
                     select: vec![path],
                     ..op_done(cut)
                 },
-                Err(e) => OpDone {
-                    error: Some(format!("Can't create {}: {e}", path.display())),
-                    issues: vec![OpIssue {
-                        path: path.clone(),
-                        reason: e.to_string(),
-                    }],
-                    ..op_done(cut)
-                },
+                Err(e) => failed_op(
+                    cut,
+                    path.clone(),
+                    e.to_string(),
+                    format!("Can't create {}: {e}", path.display()),
+                ),
             }
         }
         Op::Rename { from, to } => {
             if exists(&to) {
-                OpDone {
-                    error: Some(format!("{} already exists", to.display())),
-                    issues: vec![OpIssue {
-                        path: to.clone(),
-                        reason: "already exists".into(),
-                    }],
-                    ..op_done(cut)
-                }
+                failed_op(
+                    cut,
+                    to.clone(),
+                    "already exists".into(),
+                    format!("{} already exists", to.display()),
+                )
             } else {
                 match fs::rename(&from, &to) {
                     Ok(()) => OpDone {
                         select: vec![to],
                         ..op_done(cut)
                     },
-                    Err(e) => OpDone {
-                        error: Some(format!("Can't rename {}: {e}", from.display())),
-                        issues: vec![OpIssue {
-                            path: from.clone(),
-                            reason: e.to_string(),
-                        }],
-                        ..op_done(cut)
-                    },
+                    Err(e) => failed_op(
+                        cut,
+                        from.clone(),
+                        e.to_string(),
+                        format!("Can't rename {}: {e}", from.display()),
+                    ),
                 }
             }
         }
         Op::Link { from, to, kind } => {
             if exists(&to) {
-                OpDone {
-                    error: Some(format!("{} already exists", to.display())),
-                    issues: vec![OpIssue {
-                        path: to.clone(),
-                        reason: "already exists".into(),
-                    }],
-                    ..op_done(cut)
-                }
+                failed_op(
+                    cut,
+                    to.clone(),
+                    "already exists".into(),
+                    format!("{} already exists", to.display()),
+                )
             } else if let Err(e) = fs::symlink_metadata(&from) {
-                OpDone {
-                    error: Some(format!("Can't create link {}: {e}", from.display())),
-                    issues: vec![OpIssue {
-                        path: from.clone(),
-                        reason: e.to_string(),
-                    }],
-                    ..op_done(cut)
-                }
+                failed_op(
+                    cut,
+                    from.clone(),
+                    e.to_string(),
+                    format!("Can't create link {}: {e}", from.display()),
+                )
             } else {
                 let result = match kind {
                     LinkKind::Symbolic => symbolic_link(&from, &to),
@@ -1034,14 +1000,12 @@ pub fn run_op_with(op: Op, mut progress: impl FnMut(OpProgress), cancel: &Atomic
                         select: vec![to],
                         ..op_done(cut)
                     },
-                    Err(e) => OpDone {
-                        error: Some(format!("Can't create link {}: {e}", to.display())),
-                        issues: vec![OpIssue {
-                            path: to.clone(),
-                            reason: e.to_string(),
-                        }],
-                        ..op_done(cut)
-                    },
+                    Err(e) => failed_op(
+                        cut,
+                        to.clone(),
+                        e.to_string(),
+                        format!("Can't create link {}: {e}", to.display()),
+                    ),
                 }
             }
         }
@@ -1197,50 +1161,40 @@ fn run_paste(
 }
 
 fn measure_copy(path: &Path, cancel: &AtomicBool) -> Option<Measure> {
-    if cancel.load(AtomicOrdering::Relaxed) {
-        return None;
-    }
-    let Ok(meta) = fs::metadata(path) else {
-        return Some(Measure::default());
-    };
-    let mut measure = Measure {
-        items: 1,
-        bytes: if meta.is_dir() { 0 } else { meta.len() },
-    };
-    if meta.is_dir() {
-        let Ok(read) = fs::read_dir(path) else {
-            return Some(measure);
-        };
-        for item in read {
-            let Ok(item) = item else { continue };
-            measure.add(measure_copy(&item.path(), cancel)?);
-        }
-    }
-    Some(measure)
+    measure_tree(path, cancel, true)
 }
 
 fn measure_delete(path: &Path, cancel: &AtomicBool) -> Option<Measure> {
+    measure_tree(path, cancel, false)
+}
+
+fn measure_tree(path: &Path, cancel: &AtomicBool, follow_links: bool) -> Option<Measure> {
     if cancel.load(AtomicOrdering::Relaxed) {
         return None;
     }
-    let Ok(meta) = fs::symlink_metadata(path) else {
+    let meta = if follow_links {
+        fs::metadata(path)
+    } else {
+        fs::symlink_metadata(path)
+    };
+    let Ok(meta) = meta else {
         return Some(Measure::default());
     };
-    let mut measure = Measure {
-        items: 1,
-        bytes: if meta.file_type().is_file() {
-            meta.len()
-        } else {
-            0
-        },
+    let bytes = if follow_links {
+        if meta.is_dir() { 0 } else { meta.len() }
+    } else if meta.file_type().is_file() {
+        meta.len()
+    } else {
+        0
     };
+    let mut measure = Measure { items: 1, bytes };
     if meta.is_dir() {
         let Ok(read) = fs::read_dir(path) else {
             return Some(measure);
         };
         for item in read {
             let Ok(item) = item else { continue };
-            measure.add(measure_delete(&item.path(), cancel)?);
+            measure.add(measure_tree(&item.path(), cancel, follow_links)?);
         }
     }
     Some(measure)
@@ -1287,19 +1241,23 @@ fn paste_one(
         return Err(OpError::simple(from, "This item can't be pasted here"));
     };
     if to == from {
-        Err(OpError::simple(from, "Already in this folder"))
-    } else if to.starts_with(from) {
-        Err(OpError::simple(from, "Can't paste a folder into itself"))
-    } else if exists(&to) {
+        return Err(OpError::simple(from, "Already in this folder"));
+    }
+    if to.starts_with(from) {
+        return Err(OpError::simple(from, "Can't paste a folder into itself"));
+    }
+    let to = if exists(&to) {
         match on_conflict {
-            Conflict::Ask => Err(OpError {
-                issue: OpIssue {
-                    path: to.clone(),
-                    reason: "already exists".into(),
-                },
-                message: format!("{} already exists", to.display()),
-            }),
-            Conflict::Skip => Ok(Pasting::Skipped),
+            Conflict::Ask => {
+                return Err(OpError {
+                    issue: OpIssue {
+                        path: to.clone(),
+                        reason: "already exists".into(),
+                    },
+                    message: format!("{} already exists", to.display()),
+                });
+            }
+            Conflict::Skip => return Ok(Pasting::Skipped),
             Conflict::Overwrite => {
                 // Hold the old item aside until its replacement lands: a failed paste must not
                 // lose it. The aside name is a free sibling, so the rename can't clobber anything.
@@ -1311,7 +1269,7 @@ fn paste_one(
                     },
                     message: format!("Can't replace {}: {e}", to.display()),
                 })?;
-                match paste(from, &to, cut, measure, progress, cancel) {
+                return match paste(from, &to, cut, measure, progress, cancel) {
                     Ok(Flow::Done) => {
                         let _ = remove(&aside);
                         Ok(Pasting::Pasted(to))
@@ -1344,21 +1302,16 @@ fn paste_one(
                         }
                         Err(err)
                     }
-                }
+                };
             }
-            Conflict::KeepBoth => {
-                let to = free_name(&to, from.is_dir());
-                match paste(from, &to, cut, measure, progress, cancel)? {
-                    Flow::Done => Ok(Pasting::Pasted(to)),
-                    Flow::Cancelled => Ok(Pasting::Cancelled),
-                }
-            }
+            Conflict::KeepBoth => free_name(&to, from.is_dir()),
         }
     } else {
-        match paste(from, &to, cut, measure, progress, cancel)? {
-            Flow::Done => Ok(Pasting::Pasted(to)),
-            Flow::Cancelled => Ok(Pasting::Cancelled),
-        }
+        to
+    };
+    match paste(from, &to, cut, measure, progress, cancel)? {
+        Flow::Done => Ok(Pasting::Pasted(to)),
+        Flow::Cancelled => Ok(Pasting::Cancelled),
     }
 }
 
