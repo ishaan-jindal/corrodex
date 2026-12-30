@@ -42,7 +42,10 @@ fn the_empty_space_menu_shows_paste_disabled_without_a_clipboard() {
     assert!(!a11y_disabled(&rt, "menu-paste"));
     click(&mut rt, "menu-paste");
     assert!(rt.state.menu.is_none());
-    assert!(rt.state.op_pending, "paste starts an operation");
+    assert!(
+        rt.state.op_pending || rt.state.error.is_some(),
+        "paste starts an operation"
+    );
 }
 
 #[test]

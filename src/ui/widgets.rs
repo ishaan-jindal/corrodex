@@ -38,7 +38,7 @@ pub(crate) fn icon_button(
         .label(label)
         .help(label)
         .child(icon(glyph, size).color(color))
-        .on_press_tx(f)
+        .on_press(f)
 }
 
 /// A hairline-bordered square icon button, for a stepper or a row's controls.
@@ -131,7 +131,7 @@ pub(crate) fn segmented(active: usize, options: &[&'static str], f: fn(&mut Fnav
     group
 }
 
-pub(crate) fn clipboard_pill(glyph: &'static Icon, label: impl Into<String>) -> El {
+pub(crate) fn clipboard_pill(glyph: &'static Icon, label: impl rune::IntoTextStr) -> El {
     row()
         .h(20.0)
         .px(6.0)

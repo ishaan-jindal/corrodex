@@ -428,7 +428,7 @@ fn choice_item(
     if let Some(state) = state {
         item = item.child(text(state).font(SHORTCUT).color(MUTED));
     }
-    item.on_press_tx(move |s: &mut Fnav, tx: &mut Tx| {
+    item.on_press(move |s: &mut Fnav, tx: &mut Tx| {
         s.menu = None;
         f(s, tx);
     })
@@ -470,7 +470,7 @@ fn submenu_item(
                 open_submenu(s, target, tx);
             }
         })
-        .on_press_tx(move |s: &mut Fnav, tx: &mut Tx| open_submenu(s, target, tx))
+        .on_press(move |s: &mut Fnav, tx: &mut Tx| open_submenu(s, target, tx))
 }
 
 fn open_submenu(s: &mut Fnav, target: MenuSubmenu, tx: &mut Tx) {
@@ -518,13 +518,13 @@ fn menu_item(
         // No tx.instant(): the menu's exit scale/fade plays on close.
         item.hover(MENU_HOVER)
             .press(theme().press)
-            .on_press_tx(move |s: &mut Fnav, tx: &mut Tx| {
+            .on_press(move |s: &mut Fnav, tx: &mut Tx| {
                 s.menu = None;
                 f(s, tx);
             })
     } else {
         item.disabled(true)
             .dim(0.45)
-            .on_press_tx(|_: &mut Fnav, _: &mut Tx| {})
+            .on_press(|_: &mut Fnav, _: &mut Tx| {})
     }
 }

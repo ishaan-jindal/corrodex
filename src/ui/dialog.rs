@@ -505,7 +505,7 @@ fn confirm_button(confirm: &'static str, delete: bool) -> El {
     }
     button
         .child(text(confirm).font(BUTTON).color(Color::BLACK))
-        .on_press(|s| submit_prompt(s))
+        .on_press(|s: &mut Fnav| submit_prompt(s))
 }
 
 fn choice_button(label: &'static str, conflict: Conflict) -> El {

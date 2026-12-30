@@ -7,7 +7,7 @@ description = "A native file manager written in Rust with Rune."
 
 [dependencies]
 notify = "9.0.1"
-rune = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "0fd8df2c22868b647138cae634ff9f9911ac6344" }
 
 [profile.release]
 strip = true
@@ -27,13 +27,3 @@ assets = [
     ["assets/corrodex-icon.png", "usr/share/icons/hicolor/256x256/apps/corrodex.png", "644"],
     ["assets/corrodex-icon-small.png", "usr/share/icons/hicolor/32x32/apps/corrodex.png", "644"],
 ]
-
-# Cargo does not inherit a dependency's patches: Rune's winit/sctk-adwaita fork is required for
-# Wayland frames, and each vendored crate must come from the same revision as Rune.
-[patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "9a915b1face3445afd025059eabc190977db6f24" }
