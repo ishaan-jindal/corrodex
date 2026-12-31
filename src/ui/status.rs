@@ -7,7 +7,7 @@ use rune::{El, Span, el, icon, rich, row, text};
 use crate::actions::{
     copy_selected, delete_selected, is_pinned, open_op_log, pin_selected, rename_selected,
 };
-use crate::app::{Fnav, cancel_op};
+use crate::app::{Fnav, cancel_op, toggle_properties};
 use crate::files::{OpProgress, SortDir};
 use crate::keymap::Action;
 use crate::navigation::Page;
@@ -249,6 +249,24 @@ fn actions(s: &Fnav) -> El {
             .help(shortcut_help(s, label, Action::Pin)),
         );
     }
+    let properties_active = s
+        .properties
+        .as_ref()
+        .is_some_and(|panel| panel.path == entry.path);
+    actions = actions.child(
+        icon_button(
+            "Properties",
+            &icons::INFO,
+            16.0,
+            if properties_active { TEXT } else { SECONDARY },
+            |s, tx| {
+                toggle_properties(s);
+                tx.instant();
+            },
+        )
+        .key("status-properties")
+        .help("Properties · Hold Alt to toggle"),
+    );
     actions.child(
         icon_button("Delete", &icons::TRASH, 16.0, SECONDARY, |s, _| {
             delete_selected(s)

@@ -71,6 +71,7 @@ fn the_menus_group_their_actions_in_order() {
             "menu-open-with",
             "menu-pin",
             "menu-rename",
+            "menu-properties",
             "menu-cut",
             "menu-copy",
             "menu-copy-path",

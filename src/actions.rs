@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::app::{
-    Clip, Fnav, Prompt, TypeAhead, absolute, apply_settings, cycle_sort, flip_sort, home,
-    open_chooser, refresh, request_find, resort, toggle_folders_first, toggle_pin,
+    Clip, Fnav, Prompt, TypeAhead, absolute, apply_settings, close_properties, cycle_sort,
+    flip_sort, home, open_chooser, refresh, request_find, resort, show_properties,
+    toggle_folders_first, toggle_pin,
 };
 use crate::files::{
     self, AddressCandidate, Conflict, Entry, LinkKind, Op, RenamePair, Sort, resolve_path,
@@ -526,6 +527,20 @@ pub(crate) fn open_op_log(s: &mut Fnav) {
     s.prompt = Some(Prompt::OpLog);
 }
 
+pub(crate) fn open_properties(s: &mut Fnav, path: &Path) {
+    if s.page != Page::Folder {
+        return;
+    }
+    show_properties(s, path);
+}
+
+pub(crate) fn copy_properties_path(s: &Fnav, tx: &mut Tx) {
+    let Some(path) = s.properties.as_ref().map(|panel| &panel.path) else {
+        return;
+    };
+    tx.copy(path.display().to_string());
+}
+
 pub(crate) fn copy_selected(s: &mut Fnav, cut: bool) {
     if s.page == Page::Folder && !s.selected.is_empty() {
         s.clip = Some(Clip {
@@ -1030,6 +1045,11 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.settings.is_some() {
         return settings_key(s, ev);
+    }
+    if ev.key == Key::Escape && s.properties.is_some() {
+        close_properties(s);
+        tx.instant();
+        return true;
     }
     if ev.key == Key::Escape && !s.search.text.is_empty() {
         clear_search(s);

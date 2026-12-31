@@ -12,6 +12,121 @@ use notify::Watcher;
 
 use crate::fuzzy;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Folder,
+    Other,
+}
+
+impl EntryKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            EntryKind::File => "File",
+            EntryKind::Folder => "Folder",
+            EntryKind::Other => "Other",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FileProperties {
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: EntryKind,
+    pub size: u64,
+    pub mode: Option<u32>,
+    pub permissions: Option<String>,
+    pub owner: Option<String>,
+    pub group: Option<String>,
+    pub created: Option<SystemTime>,
+    pub modified: Option<SystemTime>,
+    pub accessed: Option<SystemTime>,
+}
+
+pub fn file_properties(path: &Path) -> Result<FileProperties, String> {
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("Can't read properties for {}: {e}", path.display()))?;
+    let kind = if meta.is_dir() {
+        EntryKind::Folder
+    } else if meta.is_file() {
+        EntryKind::File
+    } else {
+        EntryKind::Other
+    };
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    let mut properties = FileProperties {
+        path: path.to_path_buf(),
+        name,
+        kind,
+        size: meta.len(),
+        mode: None,
+        permissions: None,
+        owner: None,
+        group: None,
+        created: meta.created().ok(),
+        modified: meta.modified().ok(),
+        accessed: meta.accessed().ok(),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mode = meta.mode() & 0o7777;
+        properties.mode = Some(mode);
+        properties.permissions = Some(permissions_label(mode));
+        properties.owner = Some(account_name(meta.uid(), "/etc/passwd"));
+        properties.group = Some(account_name(meta.gid(), "/etc/group"));
+    }
+    #[cfg(not(unix))]
+    {
+        properties.permissions = Some(if meta.permissions().readonly() {
+            "Read-only".to_owned()
+        } else {
+            "Read-write".to_owned()
+        });
+    }
+    Ok(properties)
+}
+
+#[cfg(unix)]
+fn permissions_label(mode: u32) -> String {
+    let special = |set: bool, exec: bool, with_x: char, without_x: char| match (set, exec) {
+        (true, true) => with_x,
+        (true, false) => without_x,
+        (false, true) => 'x',
+        (false, false) => '-',
+    };
+    let mut symbolic = String::with_capacity(9);
+    symbolic.push(if mode & 0o400 != 0 { 'r' } else { '-' });
+    symbolic.push(if mode & 0o200 != 0 { 'w' } else { '-' });
+    symbolic.push(special(mode & 0o4000 != 0, mode & 0o100 != 0, 's', 'S'));
+    symbolic.push(if mode & 0o040 != 0 { 'r' } else { '-' });
+    symbolic.push(if mode & 0o020 != 0 { 'w' } else { '-' });
+    symbolic.push(special(mode & 0o2000 != 0, mode & 0o010 != 0, 's', 'S'));
+    symbolic.push(if mode & 0o004 != 0 { 'r' } else { '-' });
+    symbolic.push(if mode & 0o002 != 0 { 'w' } else { '-' });
+    symbolic.push(special(mode & 0o1000 != 0, mode & 0o001 != 0, 't', 'T'));
+    format!("{symbolic} ({:04o})", mode & 0o7777)
+}
+
+#[cfg(unix)]
+fn account_name(id: u32, file: &str) -> String {
+    fs::read_to_string(file)
+        .ok()
+        .and_then(|contents| {
+            contents.lines().find_map(|line| {
+                let mut fields = line.split(':');
+                let name = fields.next()?;
+                let value = fields.nth(1)?;
+                (value.parse::<u32>().ok() == Some(id)).then(|| name.to_owned())
+            })
+        })
+        .unwrap_or_else(|| id.to_string())
+}
+
 /// One folder item, as the scanner found it.
 #[derive(Clone)]
 pub struct Entry {
@@ -343,6 +458,101 @@ fn walk(dir: &Path, bytes: &mut u64) {
             *bytes += item.metadata().map_or(0, |m| m.len());
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DirProgress {
+    pub items: u64,
+    pub bytes: u64,
+}
+
+pub struct DirContents {
+    pub path: PathBuf,
+    pub items: u64,
+    pub bytes: u64,
+    pub error: Option<io::ErrorKind>,
+    pub cancelled: bool,
+}
+
+const DIR_CONTENTS_ITEM_BATCH: u64 = 32;
+const DIR_CONTENTS_BYTE_BATCH: u64 = 4 * 1024 * 1024;
+
+/// Walks a folder recursively without following symlinked directories, counting every
+/// descendant entry in `items` and file bytes in `bytes`. Progress lands in batches and at the
+/// end; `cancel` stops the walk before the next entry.
+pub fn dir_contents(
+    path: PathBuf,
+    mut progress: impl FnMut(DirProgress),
+    cancel: &AtomicBool,
+) -> DirContents {
+    let mut contents = DirContents {
+        path: path.clone(),
+        items: 0,
+        bytes: 0,
+        error: None,
+        cancelled: false,
+    };
+    if cancel.load(AtomicOrdering::Relaxed) {
+        contents.cancelled = true;
+        return contents;
+    }
+
+    let mut items = 0;
+    let mut bytes = 0;
+    let mut last = None;
+    let mut last_items = 0;
+    let mut last_bytes = 0;
+    let mut stack = vec![path];
+    let mut root_read = true;
+    'walk: while let Some(dir) = stack.pop() {
+        if cancel.load(AtomicOrdering::Relaxed) {
+            contents.cancelled = true;
+            break;
+        }
+        let read = match fs::read_dir(&dir) {
+            Ok(read) => read,
+            Err(error) => {
+                if root_read {
+                    contents.error = Some(error.kind());
+                    break;
+                }
+                continue;
+            }
+        };
+        root_read = false;
+        for item in read.flatten() {
+            if cancel.load(AtomicOrdering::Relaxed) {
+                contents.cancelled = true;
+                break 'walk;
+            }
+            let Ok(kind) = item.file_type() else { continue };
+            items += 1;
+            if kind.is_file() {
+                bytes += item.metadata().map_or(0, |meta| meta.len());
+            }
+            if kind.is_dir() {
+                stack.push(item.path());
+            }
+            if items - last_items >= DIR_CONTENTS_ITEM_BATCH
+                || bytes - last_bytes >= DIR_CONTENTS_BYTE_BATCH
+            {
+                let snapshot = DirProgress { items, bytes };
+                if last != Some(snapshot) {
+                    progress(snapshot);
+                    last = Some(snapshot);
+                }
+                last_items = items;
+                last_bytes = bytes;
+            }
+        }
+    }
+    let final_progress = DirProgress { items, bytes };
+    if last != Some(final_progress) {
+        progress(final_progress);
+    }
+    contents.items = items;
+    contents.bytes = bytes;
+    contents
 }
 
 /// The most hits one search returns: enough for the list, and a bound on a walk of a huge tree.
@@ -2046,6 +2256,203 @@ mod tests {
         assert_eq!(stats.items, 0);
         assert_eq!(stats.bytes, 0);
         assert_eq!(stats.error, Some(io::ErrorKind::NotFound));
+    }
+
+    #[test]
+    fn dir_contents_counts_every_descendant_and_file_bytes_recursively() {
+        let dir = fresh_dir("contents-count");
+        fs::create_dir_all(dir.join("sub/deep")).unwrap();
+        fs::write(dir.join("a.txt"), b"abc").unwrap();
+        fs::write(dir.join("sub/b.txt"), b"hello").unwrap();
+        fs::write(dir.join("sub/deep/c.txt"), b"xy").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("sub"), dir.join("link")).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let contents = dir_contents(dir.clone(), |_| {}, &cancel);
+        assert_eq!(contents.path, dir);
+        assert!(!contents.cancelled);
+        assert!(contents.error.is_none());
+        assert_eq!(contents.items, if cfg!(unix) { 6 } else { 5 });
+        assert_eq!(contents.bytes, 10);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dir_contents_reports_final_counts_through_progress() {
+        let dir = fresh_dir("contents-progress");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("a.txt"), b"abc").unwrap();
+        fs::write(dir.join("sub/b.txt"), b"hello").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let mut progress = Vec::new();
+        let contents = dir_contents(dir.clone(), |step| progress.push(step), &cancel);
+        assert_eq!(
+            progress.last().copied(),
+            Some(DirProgress {
+                items: contents.items,
+                bytes: contents.bytes,
+            })
+        );
+        assert_eq!(
+            contents.items, 3,
+            "a.txt, sub, and sub/b.txt are all descendants"
+        );
+        assert_eq!(contents.bytes, 8);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dir_contents_stops_when_cancelled_before_or_during_the_walk() {
+        let dir = fresh_dir("contents-cancel");
+        for index in 0..64 {
+            fs::write(dir.join(format!("f{index:02}.txt")), b"x").unwrap();
+        }
+
+        let pre = AtomicBool::new(true);
+        let mut calls = 0;
+        let contents = dir_contents(dir.clone(), |_| calls += 1, &pre);
+        assert!(contents.cancelled);
+        assert_eq!(contents.items, 0);
+        assert_eq!(contents.bytes, 0);
+        assert_eq!(calls, 0);
+
+        let mid = AtomicBool::new(false);
+        let contents = dir_contents(
+            dir.clone(),
+            |step| {
+                if step.items >= 32 {
+                    mid.store(true, AtomicOrdering::Relaxed);
+                }
+            },
+            &mid,
+        );
+        assert!(contents.cancelled);
+        assert_eq!(contents.items, 32);
+        assert_eq!(contents.bytes, 32);
+        assert!(contents.error.is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn expected_account(id: u32, file: &str) -> String {
+        let contents = fs::read_to_string(file).unwrap_or_default();
+        for line in contents.lines() {
+            let fields: Vec<&str> = line.split(':').collect();
+            if fields.len() > 2 && fields[2] == id.to_string() {
+                return fields[0].to_owned();
+            }
+        }
+        id.to_string()
+    }
+
+    #[test]
+    fn file_properties_reads_a_real_file() {
+        let dir = temp_tree("props-file");
+        let file = dir.join("b.txt");
+        let props = file_properties(&file).expect("file properties");
+        assert_eq!(props.path, file);
+        assert_eq!(props.name, "b.txt");
+        assert_eq!(props.kind, EntryKind::File);
+        assert_eq!(props.kind.label(), "File");
+        assert_eq!(props.size, 5);
+        assert!(props.modified.is_some());
+        assert!(props.accessed.is_some());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+            let props = file_properties(&file).expect("file properties");
+            assert_eq!(props.permissions.as_deref(), Some("rw-r----- (0640)"));
+            assert_eq!(props.mode, Some(0o640));
+            let meta = fs::metadata(&file).unwrap();
+            assert_eq!(
+                props.owner,
+                Some(expected_account(meta.uid(), "/etc/passwd"))
+            );
+            assert_eq!(
+                props.group,
+                Some(expected_account(meta.gid(), "/etc/group"))
+            );
+        }
+        #[cfg(not(unix))]
+        {
+            assert!(props.permissions.is_some());
+            assert!(props.mode.is_none());
+            assert!(props.owner.is_none());
+            assert!(props.group.is_none());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn file_properties_reads_a_real_folder() {
+        let dir = fresh_dir("props-folder");
+        let folder = dir.join("sub");
+        fs::create_dir(&folder).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o750)).unwrap();
+        }
+        let props = file_properties(&folder).expect("folder properties");
+        assert_eq!(props.path, folder);
+        assert_eq!(props.name, "sub");
+        assert_eq!(props.kind, EntryKind::Folder);
+        assert_eq!(props.kind.label(), "Folder");
+        assert_eq!(props.size, fs::metadata(&folder).unwrap().len());
+        #[cfg(unix)]
+        {
+            assert_eq!(props.permissions.as_deref(), Some("rwxr-x--- (0750)"));
+            assert_eq!(props.mode, Some(0o750));
+        }
+        #[cfg(not(unix))]
+        assert!(props.permissions.is_some());
+        assert!(props.modified.is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_properties_formats_special_permission_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = fresh_dir("props-bits");
+        let file = dir.join("bits");
+        fs::write(&file, b"x").unwrap();
+        for (mode, expected) in [
+            (0o4755, "rwsr-xr-x (4755)"),
+            (0o2644, "rw-r-Sr-- (2644)"),
+            (0o1777, "rwxrwxrwt (1777)"),
+            (0o1666, "rw-rw-rwT (1666)"),
+        ] {
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            let props = file_properties(&file).expect("file properties");
+            assert_eq!(props.permissions.as_deref(), Some(expected), "{mode:o}");
+            assert_eq!(props.mode, Some(mode), "{mode:o}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn file_properties_reports_a_missing_path() {
+        let missing =
+            std::env::temp_dir().join(format!("corrodex-props-missing-{}", std::process::id()));
+        let _ = fs::remove_file(&missing);
+        let error = file_properties(&missing).expect_err("a missing path");
+        let detail = fs::metadata(&missing).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!("Can't read properties for {}: {detail}", missing.display())
+        );
+    }
+
+    #[test]
+    fn entry_kind_labels_file_folder_and_other() {
+        assert_eq!(EntryKind::File.label(), "File");
+        assert_eq!(EntryKind::Folder.label(), "Folder");
+        assert_eq!(EntryKind::Other.label(), "Other");
     }
 
     #[test]

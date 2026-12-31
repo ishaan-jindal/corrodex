@@ -8,8 +8,8 @@ use rune::{Chord, Env, Key, KeyEvent, Mods, Runtime};
 use crate::actions::{
     OpenEvent, OpenFailure, begin_capture, choose_open_app, copy_selected, create_link,
     delete_selected, focus_address, last_open_failure, on_key, open_choice_for, open_label,
-    open_plan, open_settings, pin_selected, remember_open_choice, rename_selected, reset_all,
-    reset_scale, scale_by, select_path, start_op, submit_address, submit_prompt,
+    open_plan, open_properties, open_settings, pin_selected, remember_open_choice, rename_selected,
+    reset_all, reset_scale, scale_by, select_path, start_op, submit_address, submit_prompt,
 };
 use crate::activity::{ActivityBatch, activity_requests, apply_activity};
 use crate::app::{
@@ -315,6 +315,7 @@ mod list_sorting_sizes_labels;
 mod menus_pins;
 mod navigation_places;
 mod open_open_with;
+mod properties;
 mod recent_frequent_activity;
 mod search;
 mod selection_typeahead;

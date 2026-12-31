@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::activity::{cancel_activity, request_activity};
-use crate::app::{Fnav, end_search, reload};
+use crate::app::{Fnav, close_properties, end_search, reload};
 use crate::history::{FolderHistory, now_secs};
 
 /// The main surface: the open folder, or one of the two history pages.
@@ -36,6 +36,8 @@ fn set_dir(s: &mut Fnav, dir: PathBuf) {
     s.rows_revision = s.rows_revision.wrapping_add(1);
     s.menu = None;
     s.size_queue.clear();
+    close_properties(s);
+    s.alt_toggle_due = None;
     cancel_activity(s);
     end_search(s);
     reload(s);
@@ -97,6 +99,8 @@ fn enter_page(s: &mut Fnav, page: Page) {
     s.menu = None;
     s.typeahead = None;
     s.search.focused = false;
+    close_properties(s);
+    s.alt_toggle_due = None;
     end_search(s);
     if leaving_recent || page != Page::Recent {
         cancel_activity(s);
@@ -118,6 +122,8 @@ pub(crate) fn leave_page(s: &mut Fnav) {
     cancel_activity(s);
     s.menu = None;
     s.typeahead = None;
+    close_properties(s);
+    s.alt_toggle_due = None;
     s.revision = s.revision.wrapping_add(1);
 }
 

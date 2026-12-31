@@ -66,6 +66,7 @@ fn main() {
     })
     .on_close(save_window)
     .on_quit(save_window)
+    .on_modifiers(app::on_modifiers)
     .modifier_keys()
     .run();
 }

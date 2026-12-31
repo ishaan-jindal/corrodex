@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rename several selected items with a pattern using `{n}`, `{name}`, and
   `{ext}` placeholders. The dialog previews old and new names and refuses
   existing or duplicate targets.
+- Hold **Alt** for 350 ms to toggle a docked, read-only Properties panel, or
+  right-click a row and choose **Properties** to open it. The panel shows name,
+  location, type, size or live folder contents, dates, and Unix permissions
+  (owner, group, and a read/write/run matrix).
 
 ## [0.5.0] - 2026-12-29
 

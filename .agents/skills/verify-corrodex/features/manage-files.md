@@ -12,6 +12,8 @@ from both the UI state and the filesystem it changed.
   trash).
 - `files-copy-paste` copies the selection and pastes it into another folder.
 - `files-conflict` asks before overwriting an existing name on paste.
+- `files-properties` toggles the docked read-only Properties panel by holding Alt for
+  350 ms or from the row context menu.
 
 ## How to get to it (user POV)
 
@@ -20,10 +22,15 @@ from both the UI state and the filesystem it changed.
 - Press `mod+shift+n`, type a name, press Enter.
 - Select rows, press Delete, confirm the dialog.
 - Press `mod+c` / `mod+x`, navigate, press `mod+v`.
-- The row context menu has `menu-open`, `menu-pin`, `menu-rename`, `menu-cut`,
-  `menu-copy`, `menu-copy-path`, `menu-links`, `menu-delete`; the empty-space menu has
-  `menu-new-folder`, `menu-paste`, `menu-hidden`, `menu-refresh`, `menu-terminal`,
-  `menu-sort`, and `menu-settings`. Links and Sort by are covered in `list-and-menus.md`.
+- Hold Alt for 350 ms while a row is selected to toggle its Properties panel: the first
+  hold opens it, releasing Alt keeps it open, and a second hold closes it. Right-click
+  a row and choose `menu-properties` to open it, or press the status-bar Properties
+  button to toggle it; Escape, X, navigation, or clearing the selection closes it.
+- The row context menu has `menu-open`, `menu-pin`, `menu-rename`, `menu-properties`,
+  `menu-cut`, `menu-copy`, `menu-copy-path`, `menu-links`, `menu-delete`; the empty-space
+  menu has `menu-new-folder`, `menu-paste`, `menu-hidden`, `menu-refresh`,
+  `menu-terminal`, `menu-sort`, and `menu-settings`. Links and Sort by are covered in
+  `list-and-menus.md`.
 
 ## Driving it with drive.sh
 
@@ -62,6 +69,23 @@ Preconditions:
   again and capture after the second paste. The tree has `prompt` labeled
   `Paste conflicts` and `1 item already exists here. Overwrite it, skip it, or keep
   both.`; the fixture has both `beta.txt` and `beta-dir/beta.txt`.
+- **Properties.** Script:
+  `[{"t":0.1,"key":"entry-beta.txt","type":"tap"},{"t":0.25,"hold":"alt"},{"t":0.75,"hold":""},{"t":0.9,"hold":"alt"},{"t":1.4,"hold":""},{"t":1.5,"key":"entry-beta.txt","type":"secondary-click"},{"t":1.75,"key":"menu-properties","type":"tap"},{"t":2.0,"type":"key","name":"Escape"},{"t":2.15,"key":"entry-beta.txt","type":"secondary-click"},{"t":2.4,"key":"menu-properties","type":"tap"},{"t":2.65,"key":"properties-close","type":"tap"}]`.
+  Run with `--at 0.70` to capture the first Alt-hold after the 350 ms delay while
+  `hold` is still `"alt"`: the docked `properties-panel` is open beside the
+  still-visible list, with no `prompt` or scrim, and has `properties-close`,
+  `properties-open`, and `properties-copy-path`. Its text includes `Properties`,
+  `Text document`, `Size` with `0 B 0 bytes` for empty `beta.txt`, `Location`
+  (paths under your home folder abbreviate with `~`), `DATES`, and `PERMISSIONS`
+  (`Owner`, `Group`, and the Read/Write/Run matrix on Unix). Run with `--at 0.85`
+  to prove release at 0.75 keeps the panel open. Run with `--at 1.35` to prove a
+  second Alt-hold from 0.9 closes it after the 350 ms delay, still while `hold`
+  is `"alt"`. Run with `--at 1.85` to see `menu-properties` open the panel again
+  after Alt was released at 1.4, and `--at 2.10` to prove Escape closes it. Run
+  with `--at 2.75` to prove the X button closes the panel reopened at 2.4:
+  `properties-panel`, `properties-close`, `properties-open`, and
+  `properties-copy-path` are gone, the fixture listing is unchanged, and the
+  list remains usable.
 - **Proof.** Keep the tree + PNG + fixture listing per journey; for delete keep both
   the dialog capture and the after capture.
 
@@ -88,3 +112,7 @@ Preconditions:
   Enter is only for prompts and folder rows.
 - The batch rename preview shows invalid names, existing targets, and duplicate
   targets. The dialog disables Rename and Enter leaves the prompt open.
+- The Properties panel has no scrim or modal prompt: the list stays interactive, and
+  clicking another row moves an open panel to that row. Alt is a toggle: holding it
+  for 350 ms opens a closed panel or closes an open one; releasing it before the
+  delay cancels the toggle.

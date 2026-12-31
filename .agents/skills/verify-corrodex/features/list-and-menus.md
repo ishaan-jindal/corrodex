@@ -9,8 +9,9 @@ symbolic/hard link creation, the Sort by submenu, and sidebar pins.
   shortens with Backspace, wraps, and resets after a one-second pause.
 - `list-sort-headers` sorts by Name/Modified/Size from the column headers, flips direction
   on re-click, and updates the status bar label.
-- `menu-row` opens the grouped row menu with Open, Pin, Rename, Cut, Copy, Copy path,
-  Links, Delete, and Settings; unavailable items stay visible and disabled.
+- `menu-row` opens the grouped row menu with Open, Pin, Rename, Properties (opening the
+  docked panel), Cut, Copy, Copy path, Links, Delete, and Settings; unavailable items
+  stay visible and disabled.
 - `menu-background` opens the folder menu with New folder, Paste, Show hidden, Refresh,
   Terminal, Sort by, and Settings; Paste is disabled without a clipboard.
 - `menu-links` creates symbolic and hard links through the Links submenu and prompt; hard
@@ -87,8 +88,9 @@ Capture at checkpoints with `drive.sh list-menus.json list-<at> --at <time>`:
   and the address is still the fixture; `2.25`: rows are Name-desc with folders grouped
   (`beta-dir, alpha, gamma.md, beta.txt`) and status `Sorted by name`; `2.85`: `Sorted by
   size`.
-- `3.25`: row menu order includes `menu-open, menu-pin, menu-rename, menu-cut, menu-copy,
-  menu-copy-path, menu-links, menu-delete, menu-settings`; `menu-pin` disabled on a file.
+- `3.25`: row menu order includes `menu-open, menu-pin, menu-rename, menu-properties,
+  menu-cut, menu-copy, menu-copy-path, menu-links, menu-delete, menu-settings`;
+  `menu-pin` disabled on a file.
   `3.60`: `context` and `context-links` both present. `3.95`: prompt labeled `New symbolic
   link` with `beta.txt symlink`. `4.55`: row `entry-beta.txt symlink` and fixture symlink.
   `5.25`: `New hard link` prompt with `beta.txt hardlink`; `5.85`: hard-link row and same
