@@ -477,9 +477,6 @@ pub struct DirContents {
 const DIR_CONTENTS_ITEM_BATCH: u64 = 32;
 const DIR_CONTENTS_BYTE_BATCH: u64 = 4 * 1024 * 1024;
 
-/// Walks a folder recursively without following symlinked directories, counting every
-/// descendant entry in `items` and file bytes in `bytes`. Progress lands in batches and at the
-/// end; `cancel` stops the walk before the next entry.
 pub fn dir_contents(
     path: PathBuf,
     mut progress: impl FnMut(DirProgress),

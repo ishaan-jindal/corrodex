@@ -910,8 +910,6 @@ pub(crate) fn setup(s: &mut Fnav, waker: Waker) {
     refresh(s);
 }
 
-// ── Properties ──────────────────────────────────────────────────────────────────────────────
-
 pub(crate) fn on_modifiers(s: &mut Fnav, mods: Mods, tx: &mut Tx) {
     if mods.alt && !s.alt_held {
         s.alt_held = true;
