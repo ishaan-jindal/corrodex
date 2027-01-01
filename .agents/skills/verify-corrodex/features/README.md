@@ -52,7 +52,7 @@ behavior. It then uses exactly four H2 sections in this order:
   address jumps, completion, sidebar places, hidden files and folder/page history.
 - [Filter the folder](./filter-folder.md) covers the search field: matching, empty state,
   clearing, opening a hit, and history page filtering.
-- [Manage files](./manage-files.md) covers rename, new folder, delete, and copy/paste
+- [Manage files](./manage-files.md) covers rename, batch rename, new folder, delete, and copy/paste
   with conflict handling.
 - [Settings and keybindings](./settings-and-keybindings.md) covers the settings modal,
   its toggles, keybinding editor, reset confirmation, and history persistence.

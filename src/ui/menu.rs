@@ -6,8 +6,8 @@ use rune::{
 
 use crate::actions::{
     copy_selected, copy_selected_path, create_link, delete_selected, is_pinned, new_folder,
-    open_label, open_path, open_settings, open_terminal, open_with, paste, rename_selected,
-    toggle_hidden,
+    open_label, open_path, open_properties, open_settings, open_terminal, open_with, paste,
+    rename_selected, toggle_hidden,
 };
 use crate::app::{Fnav, Menu, MenuSubmenu, refresh, sort_by, toggle_folders_first, toggle_pin};
 use crate::files::{LinkKind, SortDir, SortKey};
@@ -103,6 +103,7 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
             let dir = entry.dir;
             let target = entry.path.clone();
             let open_with_target = target.clone();
+            let properties_target = target.clone();
             let open_text = if dir {
                 "Open".to_owned()
             } else {
@@ -149,6 +150,17 @@ pub(crate) fn context_menu(s: &Fnav) -> Option<El> {
                     shortcut(s, Action::Rename),
                     true,
                     |s, _| rename_selected(s),
+                ))
+                .child(menu_item(
+                    "menu-properties",
+                    "Properties",
+                    &icons::INFO,
+                    None,
+                    true,
+                    move |s, tx| {
+                        open_properties(s, &properties_target);
+                        tx.instant();
+                    },
                 ))
                 .child(separator())
                 .child(menu_item(

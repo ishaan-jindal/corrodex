@@ -12,7 +12,123 @@ use notify::Watcher;
 
 use crate::fuzzy;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Folder,
+    Other,
+}
+
+impl EntryKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            EntryKind::File => "File",
+            EntryKind::Folder => "Folder",
+            EntryKind::Other => "Other",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FileProperties {
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: EntryKind,
+    pub size: u64,
+    pub mode: Option<u32>,
+    pub permissions: Option<String>,
+    pub owner: Option<String>,
+    pub group: Option<String>,
+    pub created: Option<SystemTime>,
+    pub modified: Option<SystemTime>,
+    pub accessed: Option<SystemTime>,
+}
+
+pub fn file_properties(path: &Path) -> Result<FileProperties, String> {
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("Can't read properties for {}: {e}", path.display()))?;
+    let kind = if meta.is_dir() {
+        EntryKind::Folder
+    } else if meta.is_file() {
+        EntryKind::File
+    } else {
+        EntryKind::Other
+    };
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    let mut properties = FileProperties {
+        path: path.to_path_buf(),
+        name,
+        kind,
+        size: meta.len(),
+        mode: None,
+        permissions: None,
+        owner: None,
+        group: None,
+        created: meta.created().ok(),
+        modified: meta.modified().ok(),
+        accessed: meta.accessed().ok(),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mode = meta.mode() & 0o7777;
+        properties.mode = Some(mode);
+        properties.permissions = Some(permissions_label(mode));
+        properties.owner = Some(account_name(meta.uid(), "/etc/passwd"));
+        properties.group = Some(account_name(meta.gid(), "/etc/group"));
+    }
+    #[cfg(not(unix))]
+    {
+        properties.permissions = Some(if meta.permissions().readonly() {
+            "Read-only".to_owned()
+        } else {
+            "Read-write".to_owned()
+        });
+    }
+    Ok(properties)
+}
+
+#[cfg(unix)]
+fn permissions_label(mode: u32) -> String {
+    let special = |set: bool, exec: bool, with_x: char, without_x: char| match (set, exec) {
+        (true, true) => with_x,
+        (true, false) => without_x,
+        (false, true) => 'x',
+        (false, false) => '-',
+    };
+    let mut symbolic = String::with_capacity(9);
+    symbolic.push(if mode & 0o400 != 0 { 'r' } else { '-' });
+    symbolic.push(if mode & 0o200 != 0 { 'w' } else { '-' });
+    symbolic.push(special(mode & 0o4000 != 0, mode & 0o100 != 0, 's', 'S'));
+    symbolic.push(if mode & 0o040 != 0 { 'r' } else { '-' });
+    symbolic.push(if mode & 0o020 != 0 { 'w' } else { '-' });
+    symbolic.push(special(mode & 0o2000 != 0, mode & 0o010 != 0, 's', 'S'));
+    symbolic.push(if mode & 0o004 != 0 { 'r' } else { '-' });
+    symbolic.push(if mode & 0o002 != 0 { 'w' } else { '-' });
+    symbolic.push(special(mode & 0o1000 != 0, mode & 0o001 != 0, 't', 'T'));
+    format!("{symbolic} ({:04o})", mode & 0o7777)
+}
+
+#[cfg(unix)]
+fn account_name(id: u32, file: &str) -> String {
+    fs::read_to_string(file)
+        .ok()
+        .and_then(|contents| {
+            contents.lines().find_map(|line| {
+                let mut fields = line.split(':');
+                let name = fields.next()?;
+                let value = fields.nth(1)?;
+                (value.parse::<u32>().ok() == Some(id)).then(|| name.to_owned())
+            })
+        })
+        .unwrap_or_else(|| id.to_string())
+}
+
 /// One folder item, as the scanner found it.
+#[derive(Clone)]
 pub struct Entry {
     pub name: String,
     pub path: PathBuf,
@@ -344,6 +460,98 @@ fn walk(dir: &Path, bytes: &mut u64) {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DirProgress {
+    pub items: u64,
+    pub bytes: u64,
+}
+
+pub struct DirContents {
+    pub path: PathBuf,
+    pub items: u64,
+    pub bytes: u64,
+    pub error: Option<io::ErrorKind>,
+    pub cancelled: bool,
+}
+
+const DIR_CONTENTS_ITEM_BATCH: u64 = 32;
+const DIR_CONTENTS_BYTE_BATCH: u64 = 4 * 1024 * 1024;
+
+pub fn dir_contents(
+    path: PathBuf,
+    mut progress: impl FnMut(DirProgress),
+    cancel: &AtomicBool,
+) -> DirContents {
+    let mut contents = DirContents {
+        path: path.clone(),
+        items: 0,
+        bytes: 0,
+        error: None,
+        cancelled: false,
+    };
+    if cancel.load(AtomicOrdering::Relaxed) {
+        contents.cancelled = true;
+        return contents;
+    }
+
+    let mut items = 0;
+    let mut bytes = 0;
+    let mut last = None;
+    let mut last_items = 0;
+    let mut last_bytes = 0;
+    let mut stack = vec![path];
+    let mut root_read = true;
+    'walk: while let Some(dir) = stack.pop() {
+        if cancel.load(AtomicOrdering::Relaxed) {
+            contents.cancelled = true;
+            break;
+        }
+        let read = match fs::read_dir(&dir) {
+            Ok(read) => read,
+            Err(error) => {
+                if root_read {
+                    contents.error = Some(error.kind());
+                    break;
+                }
+                continue;
+            }
+        };
+        root_read = false;
+        for item in read.flatten() {
+            if cancel.load(AtomicOrdering::Relaxed) {
+                contents.cancelled = true;
+                break 'walk;
+            }
+            let Ok(kind) = item.file_type() else { continue };
+            items += 1;
+            if kind.is_file() {
+                bytes += item.metadata().map_or(0, |meta| meta.len());
+            }
+            if kind.is_dir() {
+                stack.push(item.path());
+            }
+            if items - last_items >= DIR_CONTENTS_ITEM_BATCH
+                || bytes - last_bytes >= DIR_CONTENTS_BYTE_BATCH
+            {
+                let snapshot = DirProgress { items, bytes };
+                if last != Some(snapshot) {
+                    progress(snapshot);
+                    last = Some(snapshot);
+                }
+                last_items = items;
+                last_bytes = bytes;
+            }
+        }
+    }
+    let final_progress = DirProgress { items, bytes };
+    if last != Some(final_progress) {
+        progress(final_progress);
+    }
+    contents.items = items;
+    contents.bytes = bytes;
+    contents
+}
+
 /// The most hits one search returns: enough for the list, and a bound on a walk of a huge tree.
 const FIND_LIMIT: usize = 200;
 
@@ -616,12 +824,112 @@ pub fn complete_address(typed: &str, base: &Path, home: &Path) -> AddressComplet
     }
 }
 
+pub const BAD_NAME: &str = "Names can't be empty or contain / or \\";
+
 /// A name typed for a new or renamed item, or `None` when it can't be a file name.
 pub fn clean_name(raw: &str) -> Option<String> {
     let name = raw.trim();
     let bad =
         name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\');
     (!bad).then(|| name.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchRenameRow {
+    pub from: PathBuf,
+    pub old_name: String,
+    pub new_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchRenamePlan {
+    pub rows: Vec<BatchRenameRow>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenamePair {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+fn expand_pattern(pattern: &str, index: usize, name: &str, ext: &str) -> String {
+    let mut out = String::new();
+    let mut rest = pattern;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let at = &rest[open..];
+        let replacement = if at.starts_with("{n}") {
+            Some((index.to_string(), "{n}".len()))
+        } else if at.starts_with("{name}") {
+            Some((name.to_owned(), "{name}".len()))
+        } else if at.starts_with("{ext}") {
+            Some((ext.to_owned(), "{ext}".len()))
+        } else {
+            None
+        };
+        match replacement {
+            Some((value, len)) => {
+                out.push_str(&value);
+                rest = &at[len..];
+            }
+            None => {
+                out.push('{');
+                rest = &at[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+pub fn batch_rename_plan(dir: &Path, targets: &[Entry], pattern: &str) -> BatchRenamePlan {
+    let mut rows = Vec::with_capacity(targets.len());
+    for (index, entry) in targets.iter().enumerate() {
+        let (name, ext) = if entry.dir {
+            (entry.name.clone(), String::new())
+        } else {
+            let path = Path::new(&entry.name);
+            (
+                path.file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path.extension()
+                    .map(|ext| ext.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            )
+        };
+        let raw = expand_pattern(pattern, index + 1, &name, &ext);
+        rows.push(BatchRenameRow {
+            from: entry.path.clone(),
+            old_name: entry.name.clone(),
+            new_name: raw.trim().to_owned(),
+        });
+    }
+    let mut error = None;
+    if pattern.trim().is_empty() {
+        error = Some("Enter a pattern".to_owned());
+    } else if rows.iter().any(|row| clean_name(&row.new_name).is_none()) {
+        error = Some(BAD_NAME.to_owned());
+    } else {
+        for (index, row) in rows.iter().enumerate() {
+            if row.new_name == row.old_name {
+                continue;
+            }
+            if exists(&dir.join(&row.new_name)) {
+                error = Some(format!("{} already exists", row.new_name));
+                break;
+            }
+            let duplicate = rows[..index].iter().any(|earlier| {
+                earlier.new_name != earlier.old_name && earlier.new_name == row.new_name
+            });
+            if duplicate {
+                error = Some(format!("{} would be used more than once", row.new_name));
+                break;
+            }
+        }
+    }
+    BatchRenamePlan { rows, error }
 }
 
 /// What a paste does when a destination already exists.
@@ -709,6 +1017,9 @@ pub enum Op {
     Rename {
         from: PathBuf,
         to: PathBuf,
+    },
+    BatchRename {
+        renames: Vec<RenamePair>,
     },
     Link {
         from: PathBuf,
@@ -972,6 +1283,7 @@ pub fn run_op_with(op: Op, mut progress: impl FnMut(OpProgress), cancel: &Atomic
                 }
             }
         }
+        Op::BatchRename { renames } => run_batch_rename(renames),
         Op::Link { from, to, kind } => {
             if exists(&to) {
                 failed_op(
@@ -1013,6 +1325,50 @@ pub fn run_op_with(op: Op, mut progress: impl FnMut(OpProgress), cancel: &Atomic
             cut,
             on_conflict,
         } => run_paste(from, dir, cut, on_conflict, &mut progress, cancel),
+    }
+}
+
+fn run_batch_rename(renames: Vec<RenamePair>) -> OpDone {
+    let mut destinations: Vec<PathBuf> = Vec::with_capacity(renames.len());
+    for pair in &renames {
+        if destinations.contains(&pair.to) {
+            return failed_op(
+                false,
+                pair.to.clone(),
+                "duplicate destination".into(),
+                format!("{} would be used more than once", pair.to.display()),
+            );
+        }
+        if exists(&pair.to) {
+            return failed_op(
+                false,
+                pair.to.clone(),
+                "already exists".into(),
+                format!("{} already exists", pair.to.display()),
+            );
+        }
+        destinations.push(pair.to.clone());
+    }
+    let mut select = Vec::with_capacity(renames.len());
+    for pair in renames {
+        match fs::rename(&pair.from, &pair.to) {
+            Ok(()) => select.push(pair.to),
+            Err(e) => {
+                return OpDone {
+                    select,
+                    error: Some(format!("Can't rename {}: {e}", pair.from.display())),
+                    issues: vec![OpIssue {
+                        path: pair.from,
+                        reason: e.to_string(),
+                    }],
+                    ..op_done(false)
+                };
+            }
+        }
+    }
+    OpDone {
+        select,
+        ..op_done(false)
     }
 }
 
@@ -1571,6 +1927,17 @@ mod tests {
         dir
     }
 
+    fn batch_entry(dir: &Path, name: &str, folder: bool) -> Entry {
+        Entry {
+            name: name.to_owned(),
+            path: dir.join(name),
+            dir: folder,
+            size: 0,
+            modified: None,
+            created: None,
+        }
+    }
+
     #[test]
     fn scan_puts_folders_first_and_hides_dotfiles() {
         let dir = temp_tree("scan");
@@ -1889,6 +2256,203 @@ mod tests {
     }
 
     #[test]
+    fn dir_contents_counts_every_descendant_and_file_bytes_recursively() {
+        let dir = fresh_dir("contents-count");
+        fs::create_dir_all(dir.join("sub/deep")).unwrap();
+        fs::write(dir.join("a.txt"), b"abc").unwrap();
+        fs::write(dir.join("sub/b.txt"), b"hello").unwrap();
+        fs::write(dir.join("sub/deep/c.txt"), b"xy").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("sub"), dir.join("link")).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let contents = dir_contents(dir.clone(), |_| {}, &cancel);
+        assert_eq!(contents.path, dir);
+        assert!(!contents.cancelled);
+        assert!(contents.error.is_none());
+        assert_eq!(contents.items, if cfg!(unix) { 6 } else { 5 });
+        assert_eq!(contents.bytes, 10);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dir_contents_reports_final_counts_through_progress() {
+        let dir = fresh_dir("contents-progress");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("a.txt"), b"abc").unwrap();
+        fs::write(dir.join("sub/b.txt"), b"hello").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let mut progress = Vec::new();
+        let contents = dir_contents(dir.clone(), |step| progress.push(step), &cancel);
+        assert_eq!(
+            progress.last().copied(),
+            Some(DirProgress {
+                items: contents.items,
+                bytes: contents.bytes,
+            })
+        );
+        assert_eq!(
+            contents.items, 3,
+            "a.txt, sub, and sub/b.txt are all descendants"
+        );
+        assert_eq!(contents.bytes, 8);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dir_contents_stops_when_cancelled_before_or_during_the_walk() {
+        let dir = fresh_dir("contents-cancel");
+        for index in 0..64 {
+            fs::write(dir.join(format!("f{index:02}.txt")), b"x").unwrap();
+        }
+
+        let pre = AtomicBool::new(true);
+        let mut calls = 0;
+        let contents = dir_contents(dir.clone(), |_| calls += 1, &pre);
+        assert!(contents.cancelled);
+        assert_eq!(contents.items, 0);
+        assert_eq!(contents.bytes, 0);
+        assert_eq!(calls, 0);
+
+        let mid = AtomicBool::new(false);
+        let contents = dir_contents(
+            dir.clone(),
+            |step| {
+                if step.items >= 32 {
+                    mid.store(true, AtomicOrdering::Relaxed);
+                }
+            },
+            &mid,
+        );
+        assert!(contents.cancelled);
+        assert_eq!(contents.items, 32);
+        assert_eq!(contents.bytes, 32);
+        assert!(contents.error.is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn expected_account(id: u32, file: &str) -> String {
+        let contents = fs::read_to_string(file).unwrap_or_default();
+        for line in contents.lines() {
+            let fields: Vec<&str> = line.split(':').collect();
+            if fields.len() > 2 && fields[2] == id.to_string() {
+                return fields[0].to_owned();
+            }
+        }
+        id.to_string()
+    }
+
+    #[test]
+    fn file_properties_reads_a_real_file() {
+        let dir = temp_tree("props-file");
+        let file = dir.join("b.txt");
+        let props = file_properties(&file).expect("file properties");
+        assert_eq!(props.path, file);
+        assert_eq!(props.name, "b.txt");
+        assert_eq!(props.kind, EntryKind::File);
+        assert_eq!(props.kind.label(), "File");
+        assert_eq!(props.size, 5);
+        assert!(props.modified.is_some());
+        assert!(props.accessed.is_some());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+            let props = file_properties(&file).expect("file properties");
+            assert_eq!(props.permissions.as_deref(), Some("rw-r----- (0640)"));
+            assert_eq!(props.mode, Some(0o640));
+            let meta = fs::metadata(&file).unwrap();
+            assert_eq!(
+                props.owner,
+                Some(expected_account(meta.uid(), "/etc/passwd"))
+            );
+            assert_eq!(
+                props.group,
+                Some(expected_account(meta.gid(), "/etc/group"))
+            );
+        }
+        #[cfg(not(unix))]
+        {
+            assert!(props.permissions.is_some());
+            assert!(props.mode.is_none());
+            assert!(props.owner.is_none());
+            assert!(props.group.is_none());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn file_properties_reads_a_real_folder() {
+        let dir = fresh_dir("props-folder");
+        let folder = dir.join("sub");
+        fs::create_dir(&folder).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o750)).unwrap();
+        }
+        let props = file_properties(&folder).expect("folder properties");
+        assert_eq!(props.path, folder);
+        assert_eq!(props.name, "sub");
+        assert_eq!(props.kind, EntryKind::Folder);
+        assert_eq!(props.kind.label(), "Folder");
+        assert_eq!(props.size, fs::metadata(&folder).unwrap().len());
+        #[cfg(unix)]
+        {
+            assert_eq!(props.permissions.as_deref(), Some("rwxr-x--- (0750)"));
+            assert_eq!(props.mode, Some(0o750));
+        }
+        #[cfg(not(unix))]
+        assert!(props.permissions.is_some());
+        assert!(props.modified.is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_properties_formats_special_permission_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = fresh_dir("props-bits");
+        let file = dir.join("bits");
+        fs::write(&file, b"x").unwrap();
+        for (mode, expected) in [
+            (0o4755, "rwsr-xr-x (4755)"),
+            (0o2644, "rw-r-Sr-- (2644)"),
+            (0o1777, "rwxrwxrwt (1777)"),
+            (0o1666, "rw-rw-rwT (1666)"),
+        ] {
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            let props = file_properties(&file).expect("file properties");
+            assert_eq!(props.permissions.as_deref(), Some(expected), "{mode:o}");
+            assert_eq!(props.mode, Some(mode), "{mode:o}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn file_properties_reports_a_missing_path() {
+        let missing =
+            std::env::temp_dir().join(format!("corrodex-props-missing-{}", std::process::id()));
+        let _ = fs::remove_file(&missing);
+        let error = file_properties(&missing).expect_err("a missing path");
+        let detail = fs::metadata(&missing).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!("Can't read properties for {}: {detail}", missing.display())
+        );
+    }
+
+    #[test]
+    fn entry_kind_labels_file_folder_and_other() {
+        assert_eq!(EntryKind::File.label(), "File");
+        assert_eq!(EntryKind::Folder.label(), "Folder");
+        assert_eq!(EntryKind::Other.label(), "Other");
+    }
+
+    #[test]
     fn names_reject_separators_and_dots() {
         assert_eq!(clean_name("  notes.txt "), Some("notes.txt".into()));
         for bad in ["", " ", ".", "..", "a/b", "a\\b"] {
@@ -1981,6 +2545,240 @@ mod tests {
         });
         assert!(done.error.is_some());
         assert!(dir.join("alpha").is_dir());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_plan_expands_the_three_placeholders_in_order() {
+        let dir = fresh_dir("batch-plan");
+        fs::write(dir.join("a.txt"), b"a").unwrap();
+        fs::write(dir.join("b.md"), b"b").unwrap();
+        fs::create_dir(dir.join("docs.v1")).unwrap();
+        fs::write(dir.join("README"), b"r").unwrap();
+        let targets = vec![
+            batch_entry(&dir, "b.md", false),
+            batch_entry(&dir, "a.txt", false),
+            batch_entry(&dir, "docs.v1", true),
+            batch_entry(&dir, "README", false),
+        ];
+
+        let plan = batch_rename_plan(&dir, &targets, "{n}-{name}.{ext}");
+
+        assert!(plan.error.is_none(), "{:?}", plan.error);
+        let rows: Vec<(&str, &str)> = plan
+            .rows
+            .iter()
+            .map(|row| (row.old_name.as_str(), row.new_name.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("b.md", "1-b.md"),
+                ("a.txt", "2-a.txt"),
+                ("docs.v1", "3-docs.v1."),
+                ("README", "4-README."),
+            ]
+        );
+        assert_eq!(plan.rows[0].from, dir.join("b.md"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_plan_scans_once_and_keeps_unknown_placeholders() {
+        let dir = fresh_dir("batch-scan");
+        fs::write(dir.join("{n}.txt"), b"x").unwrap();
+        let targets = vec![batch_entry(&dir, "{n}.txt", false)];
+
+        let plan = batch_rename_plan(&dir, &targets, "{n}-{name}-{ext}-{other}");
+        assert!(plan.error.is_none(), "{:?}", plan.error);
+        assert_eq!(plan.rows[0].new_name, "1-{n}-txt-{other}");
+
+        let plan = batch_rename_plan(&dir, &targets, "{unknown}-{name}");
+        assert!(plan.error.is_none(), "{:?}", plan.error);
+        assert_eq!(plan.rows[0].new_name, "{unknown}-{n}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_plan_allows_unchanged_rows() {
+        let dir = fresh_dir("batch-unchanged");
+        fs::create_dir(dir.join("docs")).unwrap();
+        fs::write(dir.join("a.txt"), b"a").unwrap();
+        let targets = vec![
+            batch_entry(&dir, "docs", true),
+            batch_entry(&dir, "a.txt", false),
+        ];
+
+        let plan = batch_rename_plan(&dir, &targets, "{name}");
+
+        assert!(plan.error.is_none(), "{:?}", plan.error);
+        let names: Vec<&str> = plan.rows.iter().map(|row| row.new_name.as_str()).collect();
+        assert_eq!(names, ["docs", "a"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_plan_reports_empty_and_bad_patterns_while_keeping_rows() {
+        let dir = fresh_dir("batch-empty");
+        let targets = vec![
+            batch_entry(&dir, "a.txt", false),
+            batch_entry(&dir, "b.txt", false),
+        ];
+
+        let plan = batch_rename_plan(&dir, &targets, "   ");
+        assert_eq!(plan.error.as_deref(), Some("Enter a pattern"));
+        assert_eq!(plan.rows.len(), 2);
+        assert_eq!(plan.rows[0].old_name, "a.txt");
+        assert_eq!(plan.rows[1].old_name, "b.txt");
+        assert_eq!(plan.rows[0].new_name, "");
+
+        let plan = batch_rename_plan(&dir, &targets, "sub/{name}");
+        assert_eq!(plan.error.as_deref(), Some(BAD_NAME));
+        assert_eq!(plan.rows[0].new_name, "sub/a");
+        assert_eq!(plan.rows[1].new_name, "sub/b");
+
+        let plan = batch_rename_plan(&dir, &targets, " {name} ");
+        assert!(plan.error.is_none(), "{:?}", plan.error);
+        assert_eq!(plan.rows[0].new_name, "a");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_plan_refuses_an_existing_target() {
+        let dir = fresh_dir("batch-exists");
+        fs::write(dir.join("a.txt"), b"a").unwrap();
+        fs::write(dir.join("b.txt"), b"existing").unwrap();
+        let targets = vec![batch_entry(&dir, "a.txt", false)];
+
+        let plan = batch_rename_plan(&dir, &targets, "b.txt");
+
+        assert!(
+            plan.error
+                .as_deref()
+                .is_some_and(|error| error.contains("already exists")),
+            "{:?}",
+            plan.error
+        );
+        assert_eq!(plan.rows[0].new_name, "b.txt");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_plan_refuses_duplicate_generated_names() {
+        let dir = fresh_dir("batch-duplicate");
+        let targets = vec![
+            batch_entry(&dir, "a.txt", false),
+            batch_entry(&dir, "b.txt", false),
+        ];
+
+        let plan = batch_rename_plan(&dir, &targets, "same.txt");
+
+        assert!(
+            plan.error
+                .as_deref()
+                .is_some_and(|error| error.contains("more than once")),
+            "{:?}",
+            plan.error
+        );
+        let names: Vec<&str> = plan.rows.iter().map(|row| row.new_name.as_str()).collect();
+        assert_eq!(names, ["same.txt", "same.txt"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_op_renames_every_pair_and_selects_the_new_paths() {
+        let dir = fresh_dir("batch-op");
+        fs::write(dir.join("a.txt"), b"a").unwrap();
+        fs::write(dir.join("b.txt"), b"b").unwrap();
+
+        let done = run_op(Op::BatchRename {
+            renames: vec![
+                RenamePair {
+                    from: dir.join("a.txt"),
+                    to: dir.join("1-a.txt"),
+                },
+                RenamePair {
+                    from: dir.join("b.txt"),
+                    to: dir.join("2-b.txt"),
+                },
+            ],
+        });
+
+        assert!(done.error.is_none(), "{:?}", done.error);
+        assert!(done.issues.is_empty());
+        assert_eq!(done.select, vec![dir.join("1-a.txt"), dir.join("2-b.txt")]);
+        assert!(!dir.join("a.txt").exists() && !dir.join("b.txt").exists());
+        assert_eq!(fs::read(dir.join("1-a.txt")).unwrap(), b"a");
+        assert_eq!(fs::read(dir.join("2-b.txt")).unwrap(), b"b");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn batch_rename_op_refuses_conflicts_before_touching_any_file() {
+        let dir = fresh_dir("batch-op-conflict");
+        fs::write(dir.join("a.txt"), b"a").unwrap();
+        fs::write(dir.join("b.txt"), b"b").unwrap();
+        fs::write(dir.join("taken.txt"), b"keep").unwrap();
+
+        let done = run_op(Op::BatchRename {
+            renames: vec![
+                RenamePair {
+                    from: dir.join("a.txt"),
+                    to: dir.join("fresh.txt"),
+                },
+                RenamePair {
+                    from: dir.join("b.txt"),
+                    to: dir.join("taken.txt"),
+                },
+            ],
+        });
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("already exists")),
+            "{:?}",
+            done.error
+        );
+        assert_eq!(done.select, Vec::<PathBuf>::new());
+        assert_eq!(
+            done.issues,
+            vec![OpIssue {
+                path: dir.join("taken.txt"),
+                reason: "already exists".into(),
+            }]
+        );
+        assert!(dir.join("a.txt").is_file() && !dir.join("fresh.txt").exists());
+        assert_eq!(fs::read(dir.join("b.txt")).unwrap(), b"b");
+        assert_eq!(fs::read(dir.join("taken.txt")).unwrap(), b"keep");
+
+        let done = run_op(Op::BatchRename {
+            renames: vec![
+                RenamePair {
+                    from: dir.join("a.txt"),
+                    to: dir.join("same.txt"),
+                },
+                RenamePair {
+                    from: dir.join("b.txt"),
+                    to: dir.join("same.txt"),
+                },
+            ],
+        });
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("more than once")),
+            "{:?}",
+            done.error
+        );
+        assert_eq!(
+            done.issues,
+            vec![OpIssue {
+                path: dir.join("same.txt"),
+                reason: "duplicate destination".into(),
+            }]
+        );
+        assert!(dir.join("a.txt").is_file() && dir.join("b.txt").is_file());
+        assert!(!dir.join("same.txt").exists());
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -8,10 +8,13 @@ use std::time::{Duration, Instant};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::app::{
-    Clip, Fnav, Prompt, TypeAhead, absolute, apply_settings, cycle_sort, flip_sort, home,
-    open_chooser, refresh, request_find, resort, toggle_folders_first, toggle_pin,
+    Clip, Fnav, Prompt, TypeAhead, absolute, apply_settings, close_properties, cycle_sort,
+    flip_sort, home, open_chooser, refresh, request_find, resort, show_properties,
+    toggle_folders_first, toggle_pin,
 };
-use crate::files::{self, AddressCandidate, Conflict, Entry, LinkKind, Op, Sort, resolve_path};
+use crate::files::{
+    self, AddressCandidate, Conflict, Entry, LinkKind, Op, RenamePair, Sort, resolve_path,
+};
 use crate::keymap::{Action, chord_of};
 use crate::navigation::{Page, back, forward, jump_page, leave_page, navigate};
 use crate::opener::{self, DesktopApp, OpenChoice, OpenKey, OpenTargets};
@@ -524,6 +527,20 @@ pub(crate) fn open_op_log(s: &mut Fnav) {
     s.prompt = Some(Prompt::OpLog);
 }
 
+pub(crate) fn open_properties(s: &mut Fnav, path: &Path) {
+    if s.page != Page::Folder {
+        return;
+    }
+    show_properties(s, path);
+}
+
+pub(crate) fn copy_properties_path(s: &Fnav, tx: &mut Tx) {
+    let Some(path) = s.properties.as_ref().map(|panel| &panel.path) else {
+        return;
+    };
+    tx.copy(path.display().to_string());
+}
+
 pub(crate) fn copy_selected(s: &mut Fnav, cut: bool) {
     if s.page == Page::Folder && !s.selected.is_empty() {
         s.clip = Some(Clip {
@@ -741,12 +758,10 @@ pub(crate) fn copy_current_path(s: &Fnav, tx: &mut Tx) {
     tx.copy(s.dir.display().to_string());
 }
 
-const BAD_NAME: &str = "Names can't be empty or contain / or \\";
-
 fn clean_prompt_name(s: &mut Fnav, raw: &str) -> Option<String> {
     let name = files::clean_name(raw);
     if name.is_none() {
-        s.error = Some(BAD_NAME.into());
+        s.error = Some(files::BAD_NAME.into());
     }
     name
 }
@@ -770,11 +785,20 @@ pub(crate) fn rename_selected(s: &mut Fnav) {
     if s.page != Page::Folder {
         return;
     }
-    let Some(entry) = s.selected_entry() else {
-        return;
-    };
-    let name = entry.name.clone();
-    s.prompt = Some(Prompt::Rename(name_edit(name)));
+    let targets: Vec<Entry> = s.selected_entries().into_iter().cloned().collect();
+    match targets.len() {
+        0 => {}
+        1 => {
+            let name = targets[0].name.clone();
+            s.prompt = Some(Prompt::Rename(name_edit(name)));
+        }
+        _ => {
+            s.prompt = Some(Prompt::BatchRename {
+                edit: name_edit(String::new()),
+                targets,
+            });
+        }
+    }
 }
 
 pub(crate) fn create_link(s: &mut Fnav, source: &Path, kind: LinkKind) {
@@ -857,6 +881,32 @@ pub(crate) fn submit_prompt(s: &mut Fnav) {
             }
             let to = s.dir.join(&name);
             start_op(s, Op::Rename { from, to });
+        }
+        Prompt::BatchRename { edit, targets } => {
+            let plan = files::batch_rename_plan(&s.dir, &targets, &edit.text);
+            if plan.error.is_some() {
+                s.prompt = Some(Prompt::BatchRename { edit, targets });
+                return;
+            }
+            let renames: Vec<RenamePair> = plan
+                .rows
+                .into_iter()
+                .filter(|row| row.new_name != row.old_name)
+                .map(|row| RenamePair {
+                    from: row.from,
+                    to: s.dir.join(&row.new_name),
+                })
+                .collect();
+            if renames.is_empty() {
+                return;
+            }
+            if s.clip
+                .as_ref()
+                .is_some_and(|clip| renames.iter().any(|pair| clip.paths.contains(&pair.from)))
+            {
+                s.clip = None;
+            }
+            start_op(s, Op::BatchRename { renames });
         }
         Prompt::Link { kind, source, edit } => {
             let Some(name) = clean_prompt_name(s, &edit.text) else {
@@ -995,6 +1045,11 @@ pub(crate) fn on_key(s: &mut Fnav, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.settings.is_some() {
         return settings_key(s, ev);
+    }
+    if ev.key == Key::Escape && s.properties.is_some() {
+        close_properties(s);
+        tx.instant();
+        return true;
     }
     if ev.key == Key::Escape && !s.search.text.is_empty() {
         clear_search(s);

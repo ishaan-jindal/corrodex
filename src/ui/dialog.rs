@@ -12,12 +12,12 @@ use crate::actions::{
     toggle_open_remember,
 };
 use crate::app::{Fnav, Prompt};
-use crate::files::{Conflict, LinkKind};
+use crate::files::{self, BatchRenamePlan, Conflict, LinkKind};
 use crate::opener::{self, DesktopApp, OpenTargets};
 use crate::ui::icons;
 use crate::ui::theme::{
     BUTTON, CANCEL_BORDER, DIALOG_BODY, DIALOG_TITLE, FIELD_BG, FIELD_BORDER, MENU_BG, MENU_BORDER,
-    META, SECONDARY, TEXT, Width, theme,
+    META, SECONDARY, TEXT, WARNING, Width, theme,
 };
 use crate::ui::widgets::{scrim, toggle};
 
@@ -29,9 +29,20 @@ pub(crate) fn prompt_scrim(s: &Fnav) -> Option<El> {
 
 pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
     let prompt = s.prompt.as_ref()?;
+    let batch_plan = match prompt {
+        Prompt::BatchRename { edit, targets } => {
+            Some(files::batch_rename_plan(&s.dir, targets, &edit.text))
+        }
+        _ => None,
+    };
     let (label, title, confirm) = match prompt {
         Prompt::NewFolder(_) => ("New folder".to_owned(), "New folder".to_owned(), "Create"),
         Prompt::Rename(_) => ("Rename".to_owned(), "Rename".to_owned(), "Rename"),
+        Prompt::BatchRename { .. } => (
+            "Batch rename".to_owned(),
+            "Batch rename".to_owned(),
+            "Rename",
+        ),
         Prompt::Link { kind, .. } => {
             let title = match kind {
                 LinkKind::Symbolic => "New symbolic link",
@@ -68,10 +79,15 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
             "Run command",
         ),
     };
+    let max_w = if matches!(prompt, Prompt::BatchRename { .. }) {
+        560.0
+    } else {
+        454.0
+    };
     let mut sheet = col()
         .key("prompt")
         .w_frac(1.0)
-        .max_w(454.0)
+        .max_w(max_w)
         .padding(24.0)
         .radius(12.0)
         .fill(MENU_BG)
@@ -125,6 +141,12 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
                 submit_prompt,
             ));
         }
+        Prompt::BatchRename { edit, .. } => {
+            sheet = sheet.child(batch_rename_body(
+                edit,
+                batch_plan.as_ref().expect("batch rename plan"),
+            ));
+        }
         Prompt::OpenWith {
             path,
             targets,
@@ -149,7 +171,14 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
             sheet = sheet.child(buttons.child(run_command_button(!edit.text.trim().is_empty())));
         } else {
             let delete = matches!(prompt, Prompt::Delete(_));
-            sheet = sheet.child(buttons.child(confirm_button(confirm, delete)));
+            let enabled = batch_plan.as_ref().is_none_or(|plan| plan.error.is_none());
+            let button = confirm_button(confirm, delete, enabled);
+            let button = if matches!(prompt, Prompt::BatchRename { .. }) {
+                button.key("batch-rename-confirm")
+            } else {
+                button
+            };
+            sheet = sheet.child(buttons.child(button));
         }
     }
     if width == Width::Tiny {
@@ -170,6 +199,74 @@ pub(crate) fn prompt_sheet(s: &Fnav, width: Width) -> Option<El> {
         layer.center()
     };
     Some(layer.child(sheet))
+}
+
+fn batch_rename_body(edit: &TextEdit, plan: &BatchRenamePlan) -> El {
+    let mut list = col()
+        .key("batch-rename-preview")
+        .w_full()
+        .max_h(160.0)
+        .mt(12.0)
+        .gap(4.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    for (index, item) in plan.rows.iter().enumerate() {
+        list = list.child(
+            row()
+                .key(format!("batch-rename-row-{index}"))
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(item.old_name.clone())
+                        .truncate()
+                        .font(DIALOG_BODY)
+                        .color(SECONDARY)
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(text("→").font(DIALOG_BODY).color(SECONDARY))
+                .child(
+                    text(item.new_name.clone())
+                        .truncate()
+                        .font(DIALOG_BODY)
+                        .color(TEXT)
+                        .grow(1.0)
+                        .min_w(0.0),
+                ),
+        );
+    }
+    let mut body = col()
+        .w_full()
+        .child(dialog_input(
+            edit,
+            "batch-rename-pattern",
+            "Pattern",
+            "Pattern using {n}, {name} and {ext}",
+            "e.g. {n}-{name}.{ext}",
+            8.0,
+            submit_prompt,
+        ))
+        .child(
+            text("Use {n} for the number, {name} for the name, and {ext} for the extension")
+                .wrap()
+                .font(META)
+                .color(SECONDARY)
+                .mt(4.0),
+        )
+        .child(list);
+    if let Some(error) = &plan.error {
+        body = body.child(
+            text(error.clone())
+                .key("batch-rename-error")
+                .wrap()
+                .font(META)
+                .color(WARNING)
+                .mt(8.0),
+        );
+    }
+    body
 }
 
 fn open_with_body(path: &PathBuf, targets: &OpenTargets, edit: &TextEdit, remember: bool) -> El {
@@ -363,6 +460,7 @@ fn dialog_input(
 fn prompt_edit(s: &mut Fnav) -> &mut TextEdit {
     match s.prompt.as_mut().expect("the name prompt") {
         Prompt::NewFolder(edit) | Prompt::Rename(edit) | Prompt::Link { edit, .. } => edit,
+        Prompt::BatchRename { edit, .. } => edit,
         Prompt::OpenWith { edit, .. } => edit,
         _ => unreachable!("only name and command prompts have an input"),
     }
@@ -472,7 +570,7 @@ fn close_button() -> El {
 }
 
 /// The one solid control in the app: inverted white, so the default action reads at a glance.
-fn confirm_button(confirm: &'static str, delete: bool) -> El {
+fn confirm_button(confirm: &'static str, delete: bool, enabled: bool) -> El {
     let mut button = el()
         .h(36.0)
         .px(16.0)
@@ -490,9 +588,12 @@ fn confirm_button(confirm: &'static str, delete: bool) -> El {
             .default_button()
             .child(icon(&icons::TRASH, 15.0).mr(8.0).color(Color::BLACK));
     }
-    button
-        .child(text(confirm).font(BUTTON).color(Color::BLACK))
-        .on_press(|s: &mut Fnav| submit_prompt(s))
+    let button = button.child(text(confirm).font(BUTTON).color(Color::BLACK));
+    if enabled {
+        button.on_press(|s: &mut Fnav| submit_prompt(s))
+    } else {
+        button.disabled(true).dim(0.45)
+    }
 }
 
 fn choice_button(label: &'static str, conflict: Conflict) -> El {

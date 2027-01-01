@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -14,8 +14,9 @@ use rune::{Latest, Mods, TextEdit, Tx, Waker};
 use crate::actions::{OpenEvent, OpenLookup};
 use crate::activity::{ActivityBatch, apply_activity, request_activity};
 use crate::files::{
-    self, AddressCandidate, AddressCompletion, DirStats, Entry, FolderActivity, LinkKind, Listing,
-    OpDone, OpIssue, OpProgress, Sort, SortDir, SortKey,
+    self, AddressCandidate, AddressCompletion, DirContents, DirProgress, DirStats, Entry,
+    EntryKind, FileProperties, FolderActivity, LinkKind, Listing, OpDone, OpIssue, OpProgress,
+    Sort, SortDir, SortKey,
 };
 use crate::history::History;
 use crate::keymap::{Action, Keymap};
@@ -27,6 +28,20 @@ use crate::settings::{self, Settings};
 const STATS_SLOTS: usize = 2;
 
 pub(crate) const OP_LOG_LIMIT: usize = 20;
+pub(crate) const ALT_TOGGLE_DELAY: Duration = Duration::from_millis(350);
+
+pub(crate) struct PropertiesPanel {
+    pub(crate) path: PathBuf,
+    pub(crate) properties: Result<FileProperties, String>,
+    pub(crate) contents: Option<FolderContents>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FolderContents {
+    pub(crate) progress: DirProgress,
+    pub(crate) done: bool,
+    pub(crate) error: Option<std::io::ErrorKind>,
+}
 
 /// The app's own copy/cut clipboard; the OS clipboard holds text, not files.
 #[derive(Clone)]
@@ -198,6 +213,10 @@ pub(crate) struct SettingsView {
 pub(crate) enum Prompt {
     NewFolder(TextEdit),
     Rename(TextEdit),
+    BatchRename {
+        edit: TextEdit,
+        targets: Vec<Entry>,
+    },
     Link {
         kind: LinkKind,
         source: PathBuf,
@@ -277,6 +296,12 @@ pub(crate) struct Fnav {
     pub(crate) clip: Option<Clip>,
     pub(crate) menu: Option<Menu>,
     pub(crate) prompt: Option<Prompt>,
+    pub(crate) properties: Option<PropertiesPanel>,
+    pub(crate) alt_held: bool,
+    pub(crate) alt_toggle_due: Option<f64>,
+    pub(crate) contents: Latest<DirContents>,
+    pub(crate) contents_rx: Option<Receiver<DirProgress>>,
+    pub(crate) contents_cancel: Option<Arc<AtomicBool>>,
     pub(crate) op: Latest<OpDone>,
     pub(crate) op_pending: bool,
     pub(crate) op_progress: Option<OpProgress>,
@@ -876,12 +901,180 @@ pub(crate) fn setup(s: &mut Fnav, waker: Waker) {
     s.open_lookup.set_waker(waker.clone());
     s.open_action.set_waker(waker.clone());
     s.activity.set_waker(waker.clone());
+    s.contents.set_waker(waker.clone());
     s.op.set_waker(waker.clone());
     for slot in &mut s.stats {
         slot.latest.set_waker(waker.clone());
     }
     s.waker = Some(waker);
     refresh(s);
+}
+
+pub(crate) fn on_modifiers(s: &mut Fnav, mods: Mods, tx: &mut Tx) {
+    if mods.alt && !s.alt_held {
+        s.alt_held = true;
+        let modal = s.prompt.is_some() || s.settings.is_some() || s.help_open;
+        if !modal && s.page == Page::Folder && s.selected_entry().is_some() {
+            s.alt_toggle_due = Some(tx.clock() + ALT_TOGGLE_DELAY.as_secs_f64());
+            tx.wake_after(ALT_TOGGLE_DELAY);
+        }
+    } else if !mods.alt && s.alt_held {
+        s.alt_held = false;
+        s.alt_toggle_due = None;
+    }
+}
+
+pub(crate) fn show_properties(s: &mut Fnav, path: &Path) {
+    if s.page != Page::Folder {
+        return;
+    }
+    if s.properties
+        .as_ref()
+        .is_some_and(|panel| panel.path == path)
+    {
+        return;
+    }
+    close_properties(s);
+    let properties = files::file_properties(path);
+    let is_folder = matches!(&properties, Ok(props) if props.kind == EntryKind::Folder);
+    s.properties = Some(PropertiesPanel {
+        path: path.to_path_buf(),
+        properties,
+        contents: is_folder.then(FolderContents::default),
+    });
+    if is_folder {
+        start_contents(s, path.to_path_buf());
+    }
+}
+
+pub(crate) fn close_properties(s: &mut Fnav) {
+    s.properties = None;
+    s.contents.cancel();
+    if let Some(cancel) = s.contents_cancel.take() {
+        cancel.store(true, Ordering::Relaxed);
+    }
+    s.contents_rx = None;
+}
+
+pub(crate) fn toggle_properties(s: &mut Fnav) {
+    if s.page != Page::Folder {
+        return;
+    }
+    let Some(path) = s.selected_entry().map(|entry| entry.path.clone()) else {
+        return;
+    };
+    if s.properties
+        .as_ref()
+        .is_some_and(|panel| panel.path == path)
+    {
+        close_properties(s);
+    } else {
+        show_properties(s, &path);
+    }
+}
+
+fn start_contents(s: &mut Fnav, path: PathBuf) {
+    let (tx, rx) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let waker = s.waker.clone();
+    s.contents_rx = Some(rx);
+    s.contents_cancel = Some(Arc::clone(&cancel));
+    s.contents
+        .request((path, cancel, tx, waker), |(path, cancel, tx, waker)| {
+            files::dir_contents(
+                path,
+                |progress| {
+                    if tx.send(progress).is_ok()
+                        && let Some(waker) = &waker
+                    {
+                        waker();
+                    }
+                },
+                &cancel,
+            )
+        });
+}
+
+fn poll_properties(s: &mut Fnav, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    let selected = (s.page == Page::Folder)
+        .then(|| s.selected_entry().map(|entry| entry.path.clone()))
+        .flatten();
+    if let Some(due) = s.alt_toggle_due {
+        if selected.is_none() {
+            s.alt_toggle_due = None;
+        } else if now >= due {
+            s.alt_toggle_due = None;
+            if s.prompt.is_none()
+                && s.settings.is_none()
+                && !s.help_open
+                && let Some(path) = selected.clone()
+            {
+                if s.properties.is_some() {
+                    close_properties(s);
+                } else {
+                    show_properties(s, &path);
+                }
+                changed = true;
+            }
+        } else {
+            tx.wake_at(due);
+        }
+    }
+    if s.properties.is_some() {
+        match selected {
+            Some(path) => {
+                let panel = s.properties.as_ref().expect("a properties panel");
+                if panel.path != path {
+                    show_properties(s, &path);
+                    changed = true;
+                }
+            }
+            None => {
+                close_properties(s);
+                changed = true;
+            }
+        }
+    }
+    if let (Some(panel), Some(rx)) = (s.properties.as_mut(), s.contents_rx.as_ref())
+        && let Some(contents) = panel.contents.as_mut()
+    {
+        for progress in rx.try_iter() {
+            if contents.progress != progress {
+                contents.progress = progress;
+                changed = true;
+            }
+        }
+    }
+    let mut landed = false;
+    if let Some(result) = s.contents.take()
+        && let Some(panel) = s.properties.as_mut()
+        && panel.path == result.path
+        && let Some(contents) = panel.contents.as_mut()
+    {
+        let progress = DirProgress {
+            items: result.items,
+            bytes: result.bytes,
+        };
+        if contents.progress != progress {
+            contents.progress = progress;
+            changed = true;
+        }
+        if !contents.done {
+            contents.done = true;
+            changed = true;
+        }
+        if contents.error != result.error {
+            contents.error = result.error;
+            changed = true;
+        }
+        landed = true;
+    }
+    if landed {
+        s.contents_rx = None;
+        s.contents_cancel = None;
+    }
+    changed
 }
 
 /// Lands a finished scan; a listing for a folder the app already left is dropped untouched.
@@ -1042,7 +1235,7 @@ pub(crate) fn apply_open_event(s: &mut Fnav, event: OpenEvent) -> bool {
     true
 }
 
-pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
+pub(crate) fn poll(s: &mut Fnav, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
 
     if let Some(listing) = s.scan.take() {
@@ -1111,6 +1304,8 @@ pub(crate) fn poll(s: &mut Fnav, _now: f64, tx: &mut Tx) -> bool {
             changed |= s.selected.len() != before;
         }
     }
+
+    changed |= poll_properties(s, now, tx);
 
     // Folder counts land per slot, then the rows in view are kept counted.
     for i in 0..s.stats.len() {

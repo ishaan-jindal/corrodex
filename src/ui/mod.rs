@@ -7,6 +7,7 @@ mod history;
 pub(crate) mod icons;
 pub(crate) mod list;
 mod menu;
+pub(crate) mod properties;
 mod recent;
 mod settings;
 mod sidebar;
@@ -48,6 +49,21 @@ pub(crate) fn view(s: &Fnav, cx: &mut Cx<Fnav>) -> El {
                 .fill(theme::SIDEBAR_SEPARATOR),
         );
     }
+    main = main.child(match s.page {
+        Page::Folder => list::body(s, width),
+        Page::Recent => recent::recent_page(s, width),
+        Page::Frequent => frequent::frequent_page(s, width),
+    });
+    if let Some(panel) = properties::panel(s) {
+        main = main
+            .child(
+                el().key("properties-separator")
+                    .w(1.0)
+                    .h_full()
+                    .fill(theme::SIDEBAR_SEPARATOR),
+            )
+            .child(panel);
+    }
     col()
         .key("root")
         .w_full()
@@ -58,11 +74,7 @@ pub(crate) fn view(s: &Fnav, cx: &mut Cx<Fnav>) -> El {
         .on_secondary_press(menu::open_background)
         .child(toolbar::toolbar(s, width))
         .child(el().h(1.0).w_full().fill(theme::SEPARATOR))
-        .child(main.child(match s.page {
-            Page::Folder => list::body(s, width),
-            Page::Recent => recent::recent_page(s, width),
-            Page::Frequent => frequent::frequent_page(s, width),
-        }))
+        .child(main)
         .child(el().h(1.0).w_full().fill(theme::SEPARATOR))
         .child(status::status_bar(s, width))
         .children(toolbar::address_suggestions(s, address_width))
